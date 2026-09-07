@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Game collage · Runtime experiment</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <span class="mark">▦</span>
+        <div>
+          <h1>Game collage<span> / 01</span></h1>
+          <p>NATIVE → WASM · RUNTIME EXPERIMENT</p>
+        </div>
+      </div>
+      <button id="switch" disabled>
+        <kbd>F1</kbd> Switch game <span>⇄</span>
+      </button>
+    </header>
+    <main>
+      <nav aria-label="Resident games">
+        <button class="game" data-game="doom" disabled>
+          <span class="number">01</span
+          ><span
+            ><strong>DOOM</strong
+            ><small>C / SDL2 · SOFTWARE RENDERER</small></span
+          ><span class="state" id="doom-state">Loading…</span>
+        </button>
+        <button class="game" data-game="neverball" disabled>
+          <span class="number">02</span
+          ><span
+            ><strong>Neverball</strong
+            ><small>C / SDL2 · OPENGL → WEBGL</small></span
+          ><span class="state" id="neverball-state">Loading…</span>
+        </button>
+      </nav>
+      <section class="stage" aria-label="Active game">
+        <iframe
+          id="doom"
+          title="Doom game"
+          src="/doom.html"
+          allow="autoplay"
+          tabindex="-1"
+        ></iframe>
+        <iframe
+          id="neverball"
+          title="Neverball game"
+          src="/neverball.html"
+          allow="autoplay"
+          tabindex="-1"
+        ></iframe>
+        <div id="curtain">
+          <span class="eyebrow">TWO ENGINES. ONE SESSION.</span>
+          <h2>Pick up where you left off.</h2>
+          <p>
+            Both games stay in memory. Switch the view,<br />not the session.
+          </p>
+          <button id="start" disabled>Loading both runtimes…</button>
+          <p id="loading" role="status">
+            Fetching native game builds and assets.
+          </p>
+        </div>
+      </section>
+      <section class="console" aria-label="Runtime diagnostics">
+        <div>
+          <span class="live-dot"></span
+          ><strong id="runtime-status">Preparing runtimes</strong
+          ><span class="muted"> · No reloads. No save/load.</span>
+        </div>
+        <div class="latency">
+          <span>LAST SWITCH</span><strong id="latency">—</strong
+          ><small>host / next frame</small>
+        </div>
+      </section>
+      <div class="bottom">
+        <p id="controls">
+          Desktop keyboard recommended. F1 switches from inside either game.
+        </p>
+        <details>
+          <summary>Switch log <span id="count">0</span></summary>
+          <pre id="log">Waiting for first switch.</pre>
+        </details>
+      </div>
+    </main>
+    <footer>
+      <span>PROOF OF CONCEPT</span
+      ><span>Persistent frames · Explicit pause · Isolated input & audio</span>
+    </footer>
+    <script src="/host.js"></script>
+  </body>
+</html>

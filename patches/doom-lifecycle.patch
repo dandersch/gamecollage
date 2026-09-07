@@ -1,0 +1,201 @@
+diff --git a/configure.ac b/configure.ac
+index ae1320b..16c1a25 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -115,7 +115,7 @@ AS_IF([test "x$with_libpng" != xno], [
+ 
+ # TODO: We currently link everything against libraries that don't need it.
+ # Use the specific library CFLAGS/LIBS variables instead of setting them here.
+-EMFLAGS="-gsource-map -s INVOKE_RUN=1 -s USE_SDL=2 -s USE_SDL_MIXER=2 -s LEGACY_GL_EMULATION=0 -s USE_SDL_NET=2 -s ASSERTIONS=0 -s WASM=1 -s ALLOW_MEMORY_GROWTH=0 -s FORCE_FILESYSTEM=1 -s EXTRA_EXPORTED_RUNTIME_METHODS=[['FS','ccall']] -s SAFE_HEAP=1 -s EXIT_RUNTIME=1 -s STACK_OVERFLOW_CHECK=1 -s PROXY_POSIX_SOCKETS=0 -s USE_PTHREADS=0 -s PROXY_TO_PTHREAD=0 -s TOTAL_MEMORY=64MB -s ERROR_ON_UNDEFINED_SYMBOLS=0 -s ASYNCIFY -O3 --source-map-base /"
++EMFLAGS="-s INVOKE_RUN=1 -s USE_SDL=2 -s USE_SDL_MIXER=2 -s LEGACY_GL_EMULATION=0 -s USE_SDL_NET=2 -s ASSERTIONS=0 -s WASM=1 -s ALLOW_MEMORY_GROWTH=0 -s FORCE_FILESYSTEM=1 -s EXPORTED_RUNTIME_METHODS=['FS','ccall','callMain'] -s SAFE_HEAP=0 -s EXIT_RUNTIME=1 -s STACK_OVERFLOW_CHECK=1 -s PROXY_POSIX_SOCKETS=0 -s USE_PTHREADS=0 -s PROXY_TO_PTHREAD=0 -s INITIAL_MEMORY=64MB -s ERROR_ON_UNDEFINED_SYMBOLS=0 -s ASYNCIFY -O3"
+ 
+ CFLAGS="$CFLAGS $SDL_CFLAGS ${SAMPLERATE_CFLAGS:-} ${PNG_CFLAGS:-} $EMFLAGS"
+ LDFLAGS="$LDFLAGS $SDL_LIBS ${SAMPLERATE_LIBS:-} ${PNG_LIBS:-} $EMFLAGS -lwebsocket.js"
+@@ -215,4 +215,3 @@ textscreen/Makefile
+ textscreen/examples/Makefile
+ textscreen/fonts/Makefile
+ ])
+-
+diff --git a/src/d_loop.c b/src/d_loop.c
+index e5f3a3c..15c863e 100644
+--- a/src/d_loop.c
++++ b/src/d_loop.c
+@@ -663,6 +663,11 @@ void TryRunTics(void)
+ 
+         // Still no tics to run? Sleep until some are available.
+         if (lowtic < gametic / ticdup + counts) {
++            // Single-player browser callbacks must finish before host suspension.
++            // There will be another animation callback when a tic is due.
++            if (!net_client_connected)
++                return;
++
+             // If we're in a netgame, we might spin forever waiting for
+             // new network data to be received. So don't stay in here
+             // forever - give the menu a chance to work.
+diff --git a/src/doom/d_main.c b/src/doom/d_main.c
+index 9a462e2..0de898f 100644
+--- a/src/doom/d_main.c
++++ b/src/doom/d_main.c
+@@ -124,6 +124,7 @@ boolean storedemo;
+ 
+ // If true, the main game loop has started.
+ boolean main_loop_started = false;
++static boolean clip_paused = false;
+ 
+ char wadfile[1024]; // primary wad file
+ char mapdir[1024];  // directory of development maps
+@@ -374,12 +375,14 @@ void D_RunFrame()
+     static int wipestart;
+     static boolean wipe;
+ 
++    if (clip_paused)
++        return;
++
+     if (wipe) {
+-        do {
+-            nowtime = I_GetTime();
+-            tics = nowtime - wipestart;
+-            I_Sleep(1);
+-        } while (tics <= 0);
++        nowtime = I_GetTime();
++        tics = nowtime - wipestart;
++        if (tics <= 0)
++            return; // Yield to the browser instead of keeping an Asyncify stack alive.
+ 
+         wipestart = nowtime;
+         wipe = !wipe_ScreenWipe(wipe_Melt, 0, 0, SCREENWIDTH, SCREENHEIGHT, tics);
+@@ -432,8 +435,6 @@ void D_DoomLoop(void)
+     printf("Running emscripten_set_main_loop()\n");
+     emscripten_set_main_loop(D_RunFrame, 0, 0);
+ 
+-    main_loop_started = true;
+-
+     I_SetWindowTitle(gamedescription);
+     I_GraphicsCheckCommandLine();
+     I_SetGrabMouseCallback(D_GrabMouseCallback);
+@@ -446,12 +447,51 @@ void D_DoomLoop(void)
+     R_ExecuteSetViewSize();
+ 
+     D_StartGameLoop(); // it's not a loop, just an initializer
++    main_loop_started = true;
+ 
+     if (testcontrols) {
+         wipegamestate = gamestate;
+     }
+ }
+ 
++// The embedding page owns activation. Drain synthetic releases before
++// stopping, then rebase I_GetTime on resume so no paused tics catch up.
++EMSCRIPTEN_KEEPALIVE int Doom_ClipPause(void)
++{
++    I_StartTic();
++    D_ProcessEvents();
++    I_PauseClock();
++    clip_paused = true;
++    return gametic;
++}
++
++EMSCRIPTEN_KEEPALIVE int Doom_ClipResume(void)
++{
++    I_ResumeClock();
++    clip_paused = false;
++    return gametic;
++}
++
++EMSCRIPTEN_KEEPALIVE int Doom_ClipGameTic(void)
++{
++    return gametic;
++}
++
++EMSCRIPTEN_KEEPALIVE int Doom_ClipPlayerX(void)
++{
++    return players[consoleplayer].mo ? players[consoleplayer].mo->x : 0;
++}
++
++EMSCRIPTEN_KEEPALIVE int Doom_ClipPlayerY(void)
++{
++    return players[consoleplayer].mo ? players[consoleplayer].mo->y : 0;
++}
++
++EMSCRIPTEN_KEEPALIVE int Doom_ClipReady(void)
++{
++    return main_loop_started;
++}
++
+ //
+ //  DEMO LOOP
+ //
+@@ -1706,4 +1746,3 @@ void D_DoomMain(void)
+ 
+     D_DoomLoop(); // never returns
+ }
+-
+diff --git a/src/i_timer.c b/src/i_timer.c
+index ab9af25..932ef9c 100644
+--- a/src/i_timer.c
++++ b/src/i_timer.c
+@@ -28,12 +28,29 @@
+ //
+ 
+ static Uint32 basetime = 0;
++static Uint32 pausetime = 0;
++
++void I_PauseClock(void)
++{
++    if (pausetime == 0)
++        pausetime = SDL_GetTicks();
++}
++
++void I_ResumeClock(void)
++{
++    if (pausetime != 0)
++    {
++        if (basetime != 0)
++            basetime += SDL_GetTicks() - pausetime;
++        pausetime = 0;
++    }
++}
+ 
+ int  I_GetTime (void)
+ {
+     Uint32 ticks;
+ 
+-    ticks = SDL_GetTicks();
++    ticks = pausetime != 0 ? pausetime : SDL_GetTicks();
+ 
+     if (basetime == 0)
+         basetime = ticks;
+@@ -51,7 +68,7 @@ int I_GetTimeMS(void)
+ {
+     Uint32 ticks;
+ 
+-    ticks = SDL_GetTicks();
++    ticks = pausetime != 0 ? pausetime : SDL_GetTicks();
+ 
+     if (basetime == 0)
+         basetime = ticks;
+@@ -81,4 +98,3 @@ void I_InitTimer(void)
+ 
+     SDL_Init(SDL_INIT_TIMER);
+ }
+-
+diff --git a/src/i_timer.h b/src/i_timer.h
+index 9b3dbb8..20edba6 100644
+--- a/src/i_timer.h
++++ b/src/i_timer.h
+@@ -29,6 +29,10 @@ int I_GetTime (void);
+ // returns current time in ms
+ int I_GetTimeMS (void);
+ 
++// Rebase the game clock after a suspended browser main loop.
++void I_PauseClock(void);
++void I_ResumeClock(void);
++
+ // Pause for a specified number of ms
+ void I_Sleep(int ms);
+ 
+@@ -39,4 +43,3 @@ void I_InitTimer(void);
+ void I_WaitVBL(int count);
+ 
+ #endif
+-

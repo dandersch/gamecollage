@@ -1,0 +1,154 @@
+# Game collage
+
+A small Go static server hosting **Chocolate Doom + Neverball**, two native games
+ported to WebAssembly. Both boot once into persistent same-origin iframes. **F1**
+switches which game is visible, audible, and accepts input. Switching never
+replaces a document, reconstructs a WASM module, or saves/loads game state.
+
+## Run
+
+Prerequisites: Go 1.22+, Bash, Git, curl, unzip, Python 3, a C build toolchain,
+autoconf, automake, and pkg-config. On Debian/Ubuntu the Doom configure script
+also needs the SDL development packages:
+
+```sh
+sudo apt-get install build-essential autoconf automake pkg-config python3 \
+  git curl unzip libsdl2-dev libsdl2-mixer-dev libsdl2-net-dev
+bash scripts/build-doom.sh
+bash scripts/fetch-neverball.sh
+go run .
+```
+
+Open `http://localhost:8080` when running on your own machine. `PORT` changes the
+default port; `go run . -addr :9000 -dir web` also works. No npm dependencies,
+database, WebSocket server, or special isolation headers are needed to run it.
+
+The Doom script installs pinned Emscripten 3.1.51 into `.cache/doom-build`, builds
+the pinned engine revision with `patches/doom-lifecycle.patch`, and verifies the
+shareware v1.9 WAD checksum. The cache is disposable and the script resets its
+own source checkout; do not keep personal edits there. Allow several minutes
+and considerably more disk space for the toolchain than for the game itself.
+
+Neverball uses the **unchanged official deployed JS/WASM/data binaries**, plus
+the Easy level pack. Its fetch script verifies SHA-256 checksums. The upstream
+deployment URLs are mutable: if upstream replaces them, fetching fails rather
+than silently selecting another build. Retain `web/games/neverball` for offline
+reproducibility. To rebuild Neverball itself, follow its
+[official Emscripten workflow](https://github.com/Neverball/neverball/blob/master/.github/workflows/web-deploy.yml)
+(Emscripten 3.1.65, gl4es, native SOL generation, then
+`make -f emscripten/ball.mk BUILD=release`). Rebuilt artifacts must be verified
+with this adapter before updating the checksums.
+
+Generated game files and toolchains are deliberately not in Git. Approximate
+uncompressed runtime payloads are **11.8 MB Doom + 34.1 MB Neverball**, including
+assets; these are not memory-use or compressed-transfer measurements. Once
+loaded, switching fetches no resources. Neverball currently opens the first
+Easy level in standalone mode; Doom opens E1M1.
+
+### Amp portal
+
+```sh
+go build -o collage .
+amp orb service start collage --command './collage' --port 8080 --portal \
+  --title 'Game collage'
+```
+
+Use the portal URL printed by that command. The service is supervised. After
+changing Go code, rebuild and run `amp orb service restart collage`. Changes to
+static files require only a browser reload (which intentionally starts a new
+session). The server serves only `web/`, with correct WASM MIME handling.
+
+## Try it
+
+1. Wait for both runtimes, then click **Enter the collage** to unlock audio.
+2. Move around or fire in Doom. Hold a movement key and press **F1**.
+3. Click inside Neverball to start its level. Tilt using the mouse or arrows.
+4. Press **F1** again. Doom resumes where it was, without the movement key stuck.
+5. Repeat while Neverball's countdown is running: time spent in Doom does not
+   count against the ball's timer.
+
+You can also click the game cards or the switch button. In Doom: W/S move,
+A/D strafe, O/P or left/right arrows turn, Space fires, E uses, Shift runs.
+Esc opens each game's own menu. A game's manual pause/menu state is retained;
+the host does not toggle its pause-menu key.
+
+## Lifecycle design
+
+- `web/host.js`: owns activation, visibility, focus, and bounded switch logs.
+- `web/bridge.js`: one per iframe; the common `Clip.install({pause, resume,
+  snapshot})` boundary. Capture listeners intercept F1 before the game, gate
+  inactive input, and synthesize releases before deactivation. AudioContext
+  construction/resume is intercepted before either engine loads. Inactive
+  contexts are suspended, preserving sound playback position as well as muting.
+- `web/doom-adapter.js` + the small C patch: drain SDL release events, gate the
+  simulation/render callback, and freeze/rebase the 35 Hz game clock. Runtime
+  single-player waiting/wipes yield instead of retaining an asynchronous stack
+  across switches. The lightweight browser scheduler callback remains alive
+  but immediately returns while paused. No inactive game ticks or rendering.
+- `web/neverball-adapter.js`: uses the existing main-loop pause/resume exports.
+  A frame-local virtual `performance.now()` freezes SDL time; this prevents
+  catch-up even for sub-second switches. Its native JS audio ABI is implemented
+  with WebAudio buffers (music too), so suspension freezes the whole audio graph.
+  No Neverball engine source or generated runtime is patched.
+
+This is deliberately **not** a universal "pause any WASM" mechanism. Each
+engine needs a lifecycle adapter and a compatible clock/input boundary.
+Separate iframes isolate JS globals and canvases, not OS processes or threads;
+an expensive main-thread frame can delay the host. They are trusted same-origin
+games, not a security sandbox for untrusted content.
+
+## Diagnostics and verification
+
+```sh
+go test ./...
+# With the server running and agent-browser installed:
+bash scripts/check-browser.sh
+```
+
+The browser check verifies active Doom simulation and native player movement,
+input release, frozen inactive Doom tics, frozen Neverball time/main loop,
+exclusive audio-context state and visible frame, F1 switching ten times, stable
+iframe documents, and no resource fetches during switching. It uses synthetic
+keys for repeatability; ordinary browser keyboard F1 is also tested manually.
+
+In DevTools:
+
+```js
+Collage.snapshot() // ready/active/paused, game tics or frame count, audio states
+Collage.logs       // last 200 switch measurements
+```
+
+The UI and console report **host activation time / next host animation callback**.
+These include lifecycle calls, not just changing CSS. They are not GPU completion
+or input-to-photon measurements. Neverball's first scene is warmed before Ready.
+Software rendering in a headless orb is much slower than normal GPU-backed
+desktop rendering; evaluate perceived latency in your browser.
+
+## Deliberate limitations
+
+- Desktop keyboard/mouse prototype. Gamepad polling is disabled so it cannot
+  bypass focus isolation. Touch, pointer-lock transitions, and mobile are not
+  validated. Doom mouse input and music are disabled; Doom SFX and Neverball
+  music/SFX are enabled.
+- No persistence guarantee across page reloads. The requirement here is live
+  in-memory state during switching, not an external save-state format.
+- Audio requires a browser user gesture. Testing checks actual AudioContext
+  states, not a microphone recording or perceptual silence test.
+- Game exit is reported as a runtime error, not an automatic reload. This
+  prototype does not attempt recovery from WebGL context loss or WASM failure.
+- Download/source availability and asset redistribution terms remain upstream
+  concerns. This is the requested personal proof of concept, not a distribution
+  or licensing clearance.
+
+## Upstream attribution
+
+- [Cloudflare doom-wasm](https://github.com/cloudflare/doom-wasm/tree/65e0d3ae2ffa604155eebd96ed40da6567bd08f4):
+  Chocolate Doom, GPLv2. The shareware Doom v1.9 WAD is separate proprietary id
+  Software game data, not covered by the engine GPL. URLs and hashes are in
+  `scripts/build-doom.sh`.
+- [Neverball](https://github.com/Neverball/neverball) and its
+  [official browser build](https://play.neverball.org/): GPLv2-or-later with
+  [asset/library exceptions](https://github.com/Neverball/neverball/blob/master/LICENSE.md).
+  Runtime binaries captured September 7, 2026; exact content hashes in
+  `scripts/fetch-neverball.sh`. The audio adapter follows the upstream native
+  audio ABI; the original launcher is not embedded.
