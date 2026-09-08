@@ -10,9 +10,12 @@ binary patch was used for this experiment.** Stock `idclev12`, `iddqd`, and
 `idkfa` cheats were used to reach a reproducible test encounter; the kill itself
 was caused by firing the chaingun, not by modifying the counter.
 
-This is an evaluation, not an always-on gameplay feature. The normal app has
-no automatic event rule enabled. The opt-in console experiment below lets you
-repeat it and stop it without changing the host or game files.
+The rule is off by default. After entering the collage, open **Info / log** and
+check **Auto-switch: DOOM monster death → Neverball**. Wait for the status to
+say **On**, then return to Doom and kill a monster. Uncheck it to stop; reloading
+also resets it to off. No game rebuild or console command is needed.
+Enabling verifies the WASM hash before observing memory; an unsupported build
+leaves the checkbox off with an explanation. Historical kills do not trigger it.
 
 ## What made the no-rebuild experiment possible?
 
@@ -41,9 +44,10 @@ metadata do not exist on the inspecting machine.
 Changes to compiler options, source, toolchain, or link order can move it. A
 stripped build might provide neither a field name nor a useful address.
 
-## Repeat the experiment
+## Original console experiment (alternative to the checkbox)
 
-Start a fresh collage session and click Enter. Paste the following into the
+For manual investigation only, leave the UI checkbox off. Start a fresh
+collage session and click Enter. Paste the following into the
 **host page's** DevTools console, not an iframe console. This checks the binary
 hash before using the address. It does not write to WASM memory.
 

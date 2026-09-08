@@ -25,6 +25,18 @@
         <section aria-label="Runtime diagnostics">
           <p id="runtime-status">Preparing runtimes</p>
           <p id="controls">F1 switches from inside either game.</p>
+          <label>
+            <input
+              id="auto-switch"
+              type="checkbox"
+              disabled
+              aria-describedby="auto-switch-status"
+            />
+            Auto-switch: DOOM monster death → Neverball
+          </label>
+          <p id="auto-switch-status" role="status">
+            Off · enable after entering the collage.
+          </p>
           <p>
             Last switch: <strong id="latency">—</strong> (host / next frame)
           </p>

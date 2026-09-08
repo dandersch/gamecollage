@@ -11,6 +11,76 @@
   const logs = [];
   const $ = (id) => document.getElementById(id);
   const api = (id) => frames[id].contentWindow.Clip;
+  let observerVersion = 0;
+  let stopObserver = () => {};
+  function disableAutoSwitch() {
+    observerVersion++;
+    stopObserver();
+    stopObserver = () => {};
+    $("auto-switch").checked = false;
+    $("auto-switch-status").textContent = "Off";
+  }
+  $("auto-switch").onchange = async () => {
+    const enabled = $("auto-switch").checked;
+    disableAutoSwitch();
+    if (!enabled) return;
+    $("auto-switch").checked = true;
+    const version = observerVersion;
+    $("auto-switch-status").textContent = "Checking Doom build…";
+    try {
+      const response = await fetch("/games/doom/doom.wasm");
+      if (!response.ok) throw Error("Cannot read Doom build");
+      const digest = await crypto.subtle.digest(
+        "SHA-256",
+        await response.arrayBuffer(),
+      );
+      const hash = [...new Uint8Array(digest)]
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+      if (version !== observerVersion) return;
+      if (
+        hash !==
+        "51f6677f5374dfb94fb630b9864a66e480a9fb1d23d24b5417d9a1d7c7d5c1db"
+      )
+        throw Error(
+          "Unsupported Doom build: kill-counter address needs revalidation",
+        );
+      const doom = frames.doom.contentWindow;
+      const original = doom.Module.postMainLoop;
+      // Read-only, binary-specific player zero killcount (see docs/event-triggers.md).
+      const readKills = () => doom.HEAP32[0xec2f4 >>> 2];
+      let previous = readKills();
+      doom.Module.postMainLoop = function (...args) {
+        original.apply(this, args);
+        const count = readKills();
+        if (count > previous && current === "doom") {
+          console.info("[collage Doom monster deaths]", {
+            before: previous,
+            after: count,
+          });
+          setTimeout(() => {
+            if (
+              version === observerVersion &&
+              current === "doom" &&
+              !busy &&
+              started
+            )
+              activate("neverball");
+          }, 0);
+        }
+        previous = count;
+      };
+      stopObserver = () => {
+        doom.Module.postMainLoop = original;
+      };
+      $("auto-switch-status").textContent =
+        "On · next Doom monster death switches to Neverball.";
+    } catch (error) {
+      if (version !== observerVersion) return;
+      disableAutoSwitch();
+      $("auto-switch-status").textContent = `Unavailable · ${error.message}`;
+    }
+  };
   const controls = {
     doom: "DOOM · W/S move · A/D strafe · O/P turn · Space fire · E use · Shift run · Esc menu",
     neverball:
@@ -79,6 +149,7 @@
         }
       });
     } catch (error) {
+      disableAutoSwitch();
       $("loading").textContent = String(error);
       $("curtain").hidden = false;
       $("runtime-status").textContent = "Runtime error — reload to restart";
@@ -108,6 +179,8 @@
     )
       return;
     if (m.type === "error") {
+      disableAutoSwitch();
+      $("auto-switch").disabled = true;
       failed = true;
       started = false;
       current = null;
@@ -136,6 +209,8 @@
   });
   $("start").onclick = () => {
     started = true;
+    $("auto-switch").disabled = false;
+    $("auto-switch-status").textContent = "Off";
     $("curtain").hidden = true;
     $("switch").disabled = false;
     document.querySelectorAll(".game").forEach((b) => (b.disabled = false));
