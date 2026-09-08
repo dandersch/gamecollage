@@ -8,6 +8,10 @@ F1 cycles Doom → Neverball → Quake → Doom; the compact toolbar selects any
 directly. The rest of the viewport is the game. Controls and diagnostics are
 under **Info / log**.
 
+For the optional investigation into enemy deaths triggering clip switches,
+see [event-trigger evaluation and the opt-in no-rebuild experiment](docs/event-triggers.md).
+Automatic event switching is not enabled by default.
+
 ## Run
 
 Prerequisites: Go 1.22+, Bash, Git, curl, unzip, Python 3, a C build toolchain,
