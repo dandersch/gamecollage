@@ -72,20 +72,43 @@
       games()[0].playerY === settled.playerY,
     "Doom continued moving after held-key release",
   );
-  for (let i = 0; i < 10; i++) {
+  await Collage.activate("quake");
+  const quakeFrames = games()[2].frames;
+  await sleep(600);
+  assert(games()[2].frames > quakeFrames, "Quake must run while active");
+  send("quake", "keydown", "KeyW", "w", 87);
+  await sleep(200);
+  await Collage.activate("doom");
+  const frozenQuake = games()[2];
+  await sleep(1500);
+  assert(
+    games()[2].frames === frozenQuake.frames,
+    "Inactive Quake ran a frame",
+  );
+  assert(
+    games()[2].virtualTime === frozenQuake.virtualTime,
+    "Inactive Quake clock advanced",
+  );
+  assert(games()[2].heldKeys.length === 0, "Quake held input was not released");
+  for (let i = 0; i < 12; i++) {
     // F1 dispatched inside the focused game, not the host document.
     const from = Collage.snapshot().current;
     send(from, "keydown", "F1", "F1", 112);
     while (Collage.snapshot().busy) await sleep(10);
-    assert(Collage.snapshot().current !== from, "F1 did not switch");
+    const order = ["doom", "neverball", "quake"];
+    assert(
+      Collage.snapshot().current ===
+        order[(order.indexOf(from) + 1) % order.length],
+      "F1 did not cycle in order",
+    );
     const state = games();
     assert(
       state.filter((g) => g.active).length === 1,
       "Exactly one active runtime",
     );
     assert(
-      state.filter((g) => g.paused).length === 1,
-      "Exactly one paused runtime",
+      state.filter((g) => g.paused).length === state.length - 1,
+      "All inactive runtimes must be paused",
     );
     for (const g of state)
       assert(
@@ -124,7 +147,7 @@
   return {
     result: "PASS",
     checks:
-      "active simulation, frozen inactive tics/clock/loop, held-key release, inactive input blocking, F1 x10, exclusive visibility/audio, same documents, no new resource loads",
-    logs: Collage.logs.slice(-10),
+      "three resident engines, active simulation, frozen inactive tics/clock/loop, held-key release, inactive input blocking, ordered F1 x12, exclusive visibility/audio, Neverball gameplay/manual pause preserved, same documents, no new resource loads",
+    logs: Collage.logs.slice(-12),
   };
 })();

@@ -8,7 +8,10 @@
     buttons = new Map(),
     contexts = [];
   const releases = new WeakSet();
-  const id = location.pathname.includes("neverball") ? "neverball" : "doom";
+  const id = location.pathname
+    .split("/")
+    .pop()
+    .replace(/\.html$/, "");
   const notify = (type, extra = {}) =>
     parent.postMessage({ clip: true, id, type, ...extra }, location.origin);
 
@@ -35,6 +38,12 @@
       }
       resume() {
         return active ? super.resume() : Promise.resolve();
+      }
+      close() {
+        // SDL may probe one format, close it, then open another context.
+        const index = contexts.indexOf(this);
+        if (index !== -1) contexts.splice(index, 1);
+        return super.close();
       }
     };
     if (window.webkitAudioContext)

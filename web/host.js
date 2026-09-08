@@ -1,5 +1,5 @@
 (() => {
-  const ids = ["doom", "neverball"];
+  const ids = ["doom", "neverball", "quake"];
   const frames = Object.fromEntries(
     ids.map((id) => [id, document.getElementById(id)]),
   );
@@ -15,6 +15,8 @@
     doom: "DOOM · W/S move · A/D strafe · O/P turn · Space fire · E use · Shift run · Esc menu",
     neverball:
       "NEVERBALL · Mouse or arrow keys tilt · Click / Enter start · Esc menu · F1 switch",
+    quake:
+      "QUAKE · W/S move · A/D strafe · Arrows turn · Ctrl fire · Space jump · Click to capture mouse · Esc menu",
   };
   function render() {
     for (const id of ids) {
@@ -35,8 +37,8 @@
       ? controls[current]
       : $("controls").textContent;
     $("runtime-status").textContent = started
-      ? "2 resident · 1 active · 1 paused"
-      : "Both runtimes ready";
+      ? `${ids.length} resident · 1 active · ${ids.length - 1} frozen`
+      : "All runtimes ready";
   }
   async function activate(id) {
     if (busy || !started || id === current) return;
@@ -86,7 +88,7 @@
     }
   }
   window.Collage = {
-    toggle: () => activate(current === "doom" ? "neverball" : "doom"),
+    toggle: () => activate(ids[(ids.indexOf(current) + 1) % ids.length]),
     activate,
     logs,
     snapshot: () => ({
@@ -124,8 +126,8 @@
     if (m.type !== "ready" || failed) return;
     ready.add(m.id);
     $(m.id + "-state").textContent = "Ⅱ Resident / paused";
-    $("loading").textContent = `${ready.size} / 2 runtimes ready`;
-    if (ready.size === 2) {
+    $("loading").textContent = `${ready.size} / ${ids.length} runtimes ready`;
+    if (ready.size === ids.length) {
       $("start").disabled = false;
       $("start").textContent = "Enter the collage →";
       $("loading").textContent = "Ready. Click to enable game audio.";

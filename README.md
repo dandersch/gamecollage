@@ -1,9 +1,12 @@
 # Game collage
 
-A small Go static server hosting **Chocolate Doom + Neverball**, two native games
-ported to WebAssembly. Both boot once into persistent same-origin iframes. **F1**
+A small Go static server hosting **Chocolate Doom + Neverball + Quake**, three native games
+ported to WebAssembly. All boot once into persistent same-origin iframes. **F1**
 switches which game is visible, audible, and accepts input. Switching never
 replaces a document, reconstructs a WASM module, or saves/loads game state.
+F1 cycles Doom → Neverball → Quake → Doom; the compact toolbar selects any game
+directly. The rest of the viewport is the game. Controls and diagnostics are
+under **Info / log**.
 
 ## Run
 
@@ -13,9 +16,10 @@ also needs the SDL development packages:
 
 ```sh
 sudo apt-get install build-essential autoconf automake pkg-config python3 \
-  git curl unzip libsdl2-dev libsdl2-mixer-dev libsdl2-net-dev
+  git curl unzip p7zip-full libsdl2-dev libsdl2-mixer-dev libsdl2-net-dev
 bash scripts/build-doom.sh
 bash scripts/fetch-neverball.sh
+bash scripts/fetch-quake.sh
 go run .
 ```
 
@@ -39,8 +43,14 @@ reproducibility. To rebuild Neverball itself, follow its
 `make -f emscripten/ball.mk BUILD=release`). Rebuilt artifacts must be verified
 with this adapter before updating the checksums.
 
+Quake uses **unchanged Qwasm WebGL binaries** and the full Quake 1.06 shareware
+episode, starting at E1M1. `fetch-quake.sh` downloads and checksum-verifies the
+existing JS/WASM/data, then extracts the original `quake106.zip` archive with
+7z. No Quake source checkout, compiler, engine patch, or binary rewriting is
+involved. The deployed artifact URLs are mutable, so retain the checked files.
+
 Generated game files and toolchains are deliberately not in Git. Approximate
-uncompressed runtime payloads are **11.8 MB Doom + 34.1 MB Neverball**, including
+uncompressed runtime payloads are **11.8 MB Doom + 34.1 MB Neverball + 20.2 MB Quake**, including
 assets; these are not memory-use or compressed-transfer measurements. Once
 loaded, switching fetches no resources. Neverball currently opens the first
 Easy level in standalone mode; Doom opens E1M1.
@@ -60,17 +70,21 @@ session). The server serves only `web/`, with correct WASM MIME handling.
 
 ## Try it
 
-1. Wait for both runtimes, then click **Enter the collage** to unlock audio.
+1. Wait for all runtimes, then click **Enter the collage** to unlock audio.
 2. Move around or fire in Doom. Hold a movement key and press **F1**.
 3. Click inside Neverball to start its level. Tilt using the mouse or arrows.
-4. Press **F1** again. Doom resumes where it was, without the movement key stuck.
-5. Repeat while Neverball's countdown is running: time spent in Doom does not
+4. Press **F1** again to enter Quake, and again to return to Doom. Doom resumes
+   where it was, without the movement key stuck.
+5. Repeat while Neverball's countdown is running: time spent in other games does not
    count against the ball's timer.
 
 You can also click the game cards or the switch button. In Doom: W/S move,
 A/D strafe, O/P or left/right arrows turn, Space fires, E uses, Shift runs.
 Esc opens each game's own menu. A game's manual pause/menu state is retained;
 the host does not toggle its pause-menu key.
+Quake: W/S move, A/D strafe, arrows turn, Ctrl fires, Space jumps. Click the
+Quake canvas to capture the mouse. Switching releases capture; click again on
+return if you want mouse-look. Keyboard controls do not require capture.
 
 ## Lifecycle design
 
@@ -93,6 +107,18 @@ the host does not toggle its pause-menu key.
   pause-menu request. F1 therefore unfreezes live gameplay; a deliberate Escape
   pause remains paused. Losing the actual browser window still pauses normally.
   No Neverball engine source or generated runtime is patched.
+- `web/quake-adapter.js`: supplies the stock launcher's Module/FS callbacks and
+  uses Emscripten's existing `preMainLoop` hook to skip inactive native frames.
+  Frame-local performance/wall clocks stop while inactive. Shared bridge input
+  release and AudioContext suspension work without game-specific engine exports.
+  SDL closes an audio format-probe context during startup; the common bridge
+  unregisters it before managing the actual playback context.
+
+Quake is the **no-source-build integration proof**: we inspected its public
+launcher and generated JS interface, but the adapter does not need native source
+or native symbol names. This is not the same as embedding an arbitrary remote
+site: cross-origin iframe isolation would prevent these hooks. We self-host the
+existing artifacts so they can cooperate with the host.
 
 This is deliberately **not** a universal "pause any WASM" mechanism. Each
 engine needs a lifecycle adapter and a compatible clock/input boundary.
@@ -109,8 +135,8 @@ bash scripts/check-browser.sh
 ```
 
 The browser check verifies active Doom simulation and native player movement,
-input release, frozen inactive Doom tics, frozen Neverball time/main loop,
-exclusive audio-context state and visible frame, F1 switching ten times, stable
+input release, frozen inactive Doom tics, frozen Neverball/Quake time/main loops,
+exclusive audio-context state and visible frame, ordered F1 switching twelve times, stable
 iframe documents, and no resource fetches during switching. It uses synthetic
 keys for repeatability; ordinary browser keyboard F1 is also tested manually.
 
@@ -155,3 +181,9 @@ desktop rendering; evaluate perceived latency in your browser.
   Runtime binaries captured September 7, 2026; exact content hashes in
   `scripts/fetch-neverball.sh`. The audio adapter follows the upstream native
   audio ABI; the original launcher is not embedded.
+- [Qwasm](https://github.com/GMH-Code/Qwasm), by Gregory Maynard-Hoare, and its
+  [deployed launcher](https://qwasm.m-h.org.uk/): GPL Quake engine, separate
+  proprietary id Software shareware data. Runtime captured September 8, 2026;
+  exact hashes and download origins are in `scripts/fetch-quake.sh`.
+  Quake's shareware license restricts redistribution of extracted assets; the
+  personal PoC requested here is not permission for public redistribution.

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Quake</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+      }
+      canvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        outline: none;
+      }
+      #status {
+        position: absolute;
+        bottom: 6px;
+        left: 8px;
+        color: #bbb;
+        font: 12px monospace;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas
+      id="canvas"
+      tabindex="0"
+      oncontextmenu="event.preventDefault()"
+    ></canvas>
+    <div id="status">Loading Quake…</div>
+    <script src="/bridge.js"></script>
+    <script src="/quake-adapter.js"></script>
+    <script src="/games/quake/qwasm-gl.js"></script>
+  </body>
+</html>

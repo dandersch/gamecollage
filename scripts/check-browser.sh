@@ -11,4 +11,5 @@ agent-browser --session "$SESSION" frame '#neverball'
 agent-browser --session "$SESSION" click '#canvas'
 agent-browser --session "$SESSION" press F1
 agent-browser --session "$SESSION" frame main
+agent-browser --session "$SESSION" wait --fn '!Collage.snapshot().busy'
 agent-browser --session "$SESSION" eval "$(cat "$ROOT/scripts/browser-check.js")"
