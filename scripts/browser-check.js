@@ -5,6 +5,13 @@
     if (!ok) throw Error(message);
   };
   const games = () => Collage.snapshot().games;
+  const neverball = document.getElementById("neverball").contentWindow;
+  let nativePauseFades = 0;
+  const fadeOut = neverball.Neverball.audioMusicFadeOut;
+  neverball.Neverball.audioMusicFadeOut = function (...args) {
+    nativePauseFades++;
+    return fadeOut.apply(this, args);
+  };
   const refs = [...document.querySelectorAll("iframe")].map(
     (f) => f.contentDocument,
   );
@@ -13,17 +20,15 @@
   );
   const send = (id, type, code, key, keyCode) => {
     const w = document.getElementById(id).contentWindow;
-    w.document
-      .querySelector("canvas")
-      .dispatchEvent(
-        new w.KeyboardEvent(type, {
-          code,
-          key,
-          keyCode,
-          which: keyCode,
-          bubbles: true,
-        }),
-      );
+    w.document.querySelector("canvas").dispatchEvent(
+      new w.KeyboardEvent(type, {
+        code,
+        key,
+        keyCode,
+        which: keyCode,
+        bubbles: true,
+      }),
+    );
   };
   await Collage.activate("doom");
   await sleep(500);
@@ -93,6 +98,21 @@
     );
     await sleep(100);
   }
+  assert(
+    nativePauseFades === 0,
+    "Switching opened Neverball's native pause menu",
+  );
+  // A manual pause is different: preserve it, don't blindly send Escape on resume.
+  await Collage.activate("neverball");
+  send("neverball", "keydown", "Escape", "Escape", 27);
+  send("neverball", "keyup", "Escape", "Escape", 27);
+  await sleep(300);
+  assert(nativePauseFades === 1, "Neverball's manual pause no longer works");
+  await Collage.activate("doom");
+  await Collage.activate("neverball");
+  await sleep(200);
+  assert(nativePauseFades === 1, "Switching changed the manual pause state");
+  neverball.Neverball.audioMusicFadeOut = fadeOut;
   [...document.querySelectorAll("iframe")].forEach((f, i) => {
     assert(f.contentDocument === refs[i], "A game document was replaced");
     assert(

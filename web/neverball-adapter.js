@@ -1,6 +1,19 @@
 // Native Neverball's existing JS audio ABI; no engine source modifications.
 (() => {
   const status = document.getElementById("status");
+  // SDL turns blur into FOCUS_LOST, which opens Neverball's pause menu.
+  // Focus moving within our host is a clip switch, not a native pause request.
+  // Register before the module installs SDL listeners; real tab/window blur
+  // while playing still keeps Neverball's upstream pause behavior.
+  window.addEventListener(
+    "blur",
+    (event) => {
+      if (!Clip.snapshot().active || parent.document.hasFocus()) {
+        event.stopImmediatePropagation();
+      }
+    },
+    true,
+  );
   const realNow = performance.now.bind(performance);
   let frozenAt = null,
     offset = 0,

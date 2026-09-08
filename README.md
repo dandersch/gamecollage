@@ -89,6 +89,9 @@ the host does not toggle its pause-menu key.
   A frame-local virtual `performance.now()` freezes SDL time; this prevents
   catch-up even for sub-second switches. Its native JS audio ABI is implemented
   with WebAudio buffers (music too), so suspension freezes the whole audio graph.
+  Host-internal blur is intercepted before SDL can translate it into a native
+  pause-menu request. F1 therefore unfreezes live gameplay; a deliberate Escape
+  pause remains paused. Losing the actual browser window still pauses normally.
   No Neverball engine source or generated runtime is patched.
 
 This is deliberately **not** a universal "pause any WASM" mechanism. Each
