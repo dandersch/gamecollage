@@ -10,12 +10,11 @@ binary patch was used for this experiment.** Stock `idclev12`, `iddqd`, and
 `idkfa` cheats were used to reach a reproducible test encounter; the kill itself
 was caused by firing the chaingun, not by modifying the counter.
 
-The rule is off by default. After entering the collage, open **Info / log** and
-check **Auto-switch: DOOM monster death → Neverball**. Wait for the status to
-say **On**, then return to Doom and kill a monster. Uncheck it to stop; reloading
-also resets it to off. No game rebuild or console command is needed.
-Enabling verifies the WASM hash before observing memory; an unsupported build
-leaves the checkbox off with an explanation. Historical kills do not trigger it.
+The original single-rule checkbox has been replaced by **Challenge mode**, on
+by default, with randomized objectives in all three games. See
+[challenge mode](challenge-mode.md) for usage and the extended telemetry.
+No game rebuild or console command is needed. The original console experiment
+below remains useful for investigating Doom alone; turn Challenge mode off first.
 
 ## What made the no-rebuild experiment possible?
 
@@ -44,7 +43,7 @@ metadata do not exist on the inspecting machine.
 Changes to compiler options, source, toolchain, or link order can move it. A
 stripped build might provide neither a field name nor a useful address.
 
-## Original console experiment (alternative to the checkbox)
+## Original console experiment (disable Challenge mode first)
 
 For manual investigation only, leave the UI checkbox off. Start a fresh
 collage session and click Enter. Paste the following into the

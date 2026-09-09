@@ -8,9 +8,12 @@ F1 cycles Doom → Neverball → Quake → Doom; the compact toolbar selects any
 directly. The rest of the viewport is the game. Controls and diagnostics are
 under **Info / log**.
 
-For the optional investigation into enemy deaths triggering clip switches,
-see [event-trigger evaluation and the opt-in no-rebuild experiment](docs/event-triggers.md).
-Automatic event switching is not enabled by default.
+**Challenge mode is on by default.** Complete a randomized objective to switch
+to a random different game with a fresh challenge. The toolbar checkbox turns
+it off for free play. A compact challenge strip shows the objective, progress,
+and session tally; **Redraw** replaces a task without resetting the game.
+See [challenge mode](docs/challenge-mode.md) for all 14 tasks, detection details,
+and limitations, or [the original event-trigger investigation](docs/event-triggers.md).
 
 ## Run
 
@@ -75,6 +78,8 @@ session). The server serves only `web/`, with correct WASM MIME handling.
 ## Try it
 
 1. Wait for all runtimes, then click **Enter the collage** to unlock audio.
+   Complete the displayed challenge to jump automatically, or uncheck
+   **Challenge mode** to follow the manual-switch checks below.
 2. Move around or fire in Doom. Hold a movement key and press **F1**.
 3. Click inside Neverball to start its level. Tilt using the mouse or arrows.
 4. Press **F1** again to enter Quake, and again to return to Doom. Doom resumes

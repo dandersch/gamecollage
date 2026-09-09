@@ -20,22 +20,23 @@
         </button>
       </nav>
       <button id="switch" disabled><kbd>F1</kbd> Switch</button>
+      <label class="challenge-toggle">
+        <input
+          id="challenge-mode"
+          type="checkbox"
+          checked
+          disabled
+          aria-describedby="challenge-status"
+        />
+        Challenge mode
+      </label>
       <details id="diagnostics">
         <summary>Info / log <span id="count">0</span></summary>
         <section aria-label="Runtime diagnostics">
           <p id="runtime-status">Preparing runtimes</p>
           <p id="controls">F1 switches from inside either game.</p>
-          <label>
-            <input
-              id="auto-switch"
-              type="checkbox"
-              disabled
-              aria-describedby="auto-switch-status"
-            />
-            Auto-switch: DOOM monster death → Neverball
-          </label>
-          <p id="auto-switch-status" role="status">
-            Off · enable after entering the collage.
+          <p id="challenge-status" role="status">
+            Challenge mode starts when you enter the collage.
           </p>
           <p>
             Last switch: <strong id="latency">—</strong> (host / next frame)
@@ -44,6 +45,35 @@
         </section>
       </details>
     </header>
+    <section id="challenge-hud" aria-label="Current challenge" hidden>
+      <div class="challenge-copy">
+        <strong id="challenge-heading" aria-live="polite"
+          >Drawing a challenge…</strong
+        >
+        <p id="challenge-description"></p>
+        <div class="challenge-meter">
+          <progress
+            id="challenge-progress"
+            value="0"
+            max="1"
+            aria-label="Challenge progress"
+          ></progress>
+          <span id="challenge-detail"></span>
+        </div>
+      </div>
+      <div class="challenge-actions">
+        <span id="challenge-score">0 cleared</span>
+        <button
+          id="challenge-redraw"
+          title="Stuck or out of things to collect? Draw a different challenge without resetting the game."
+        >
+          Redraw ↻
+        </button>
+      </div>
+      <p id="challenge-last" role="status">
+        Complete a challenge to jump to a random game. F1 still works.
+      </p>
+    </section>
     <main class="stage" aria-label="Active game">
       <iframe
         id="doom"
@@ -72,6 +102,9 @@
         <p id="loading" role="status">Fetching game builds and assets.</p>
       </div>
     </main>
+    <script src="/challenge-rules.js"></script>
+    <script src="/challenge-telemetry.js"></script>
+    <script src="/challenge-mode.js"></script>
     <script src="/host.js"></script>
   </body>
 </html>
