@@ -74,17 +74,19 @@ these aren't a complete semantic gameplay API. The actual downloaded binary
 has no `.debug_info` section. Reading the save file would be stale and isn't
 needed for switching.
 
-Recommended follow-up: add a small native telemetry export to the source fork,
-rebuild the shareware module, and have the worker publish its result after game
-ticks. Health, XP, gold and dungeon level would enable useful first challenges;
-exact player kills/item events need explicit event hooks or counters.
+For the broader goal of portable challenges, the recommended first experiment
+is to capture the WASM's imported `env.memory` inside the worker and discover
+version-pinned field offsets, as with Quake. That layout discovery has **not**
+been done. Health, XP, gold and dungeon level could enable useful first
+challenges without rebuilding the native module. See
+[portable challenge profiles](challenge-profiles.md) for the proposed format,
+validation requirements and implementation sequence.
 
-A no-rebuild route may also work: capture the WASM instance/memory inside the
-worker and discover version-pinned field offsets, as with Quake. That layout
-discovery has **not** been done. Parsing visible text or recognizing sound IDs
+A small native telemetry export and rebuild remains a fallback if memory
+observation proves impractical. Either approach would publish observations from
+the worker after game ticks. Parsing visible text or recognizing sound IDs
 could support limited experiments, but shouldn't be presented as reliable kill
-or pickup detection. In short: feasible and reasonably contained with a native
-telemetry patch; not a checkbox-only extension to the unchanged build.
+or pickup detection. This is not a checkbox-only extension to the unchanged build.
 
 ## Verification
 
