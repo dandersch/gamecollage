@@ -21,6 +21,11 @@ Neverball is disabled: it is not loaded or selected by the collage. Its integrat
 four challenge definitions, and historical notes below remain for later reuse.
 The active challenge circuit is Doom ↔ Quake, with randomized objectives.
 
+Optional [startup save presets](docs/startup-presets.md) can replace fresh starts
+without rebuilding. Supply native save files; no presets are bundled yet.
+Diablo uses a bounded, best-effort menu continuation attempt rather than a
+native load command. Presets are not reloaded on switches or new challenges.
+
 ## Run
 
 Prerequisites: Go 1.22+, Bash, Git, curl, unzip, Python 3, a C build toolchain,

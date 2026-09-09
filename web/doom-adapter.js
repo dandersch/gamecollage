@@ -43,8 +43,13 @@
         true,
       );
     },
-    onRuntimeInitialized() {
+    async onRuntimeInitialized() {
       try {
+        const save = await StartupSave.load("doom", "doomsav0.dsg");
+        if (save) {
+          Module.FS.mkdirTree("/presets");
+          Module.FS.writeFile("/presets/doomsav0.dsg", save);
+        }
         window.Module.callMain([
           "-iwad",
           "doom1.wad",
@@ -54,9 +59,9 @@
           "-nomouse",
           "-config",
           "default.cfg",
-          "-warp",
-          "1",
-          "1",
+          ...(save
+            ? ["-savedir", "/presets", "-loadgame", "0"]
+            : ["-warp", "1", "1"]),
         ]);
         ready = true;
         const awaitMainLoop = () => {
@@ -80,6 +85,7 @@
             snapshot() {
               return {
                 gameTic: invoke("Doom_ClipGameTic"),
+                preset: save ? "load-requested" : "none",
                 paused,
                 playerX: invoke("Doom_ClipPlayerX"),
                 playerY: invoke("Doom_ClipPlayerY"),

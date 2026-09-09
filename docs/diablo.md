@@ -27,7 +27,8 @@ Mouse coordinates are converted from the scaled canvas to native 640×480.
 This is a desktop mouse/keyboard adapter, not the upstream mobile touch UI.
 
 The worker, character, and native in-memory files stay resident across switches.
-We don't persist save files to IndexedDB or disk: a page reload starts fresh.
+We don't persist save files to IndexedDB or disk. A page reload starts fresh
+unless an optional [startup save preset](startup-presets.md) is supplied.
 No network game is supported; the upstream multiplayer connection is blocked.
 Selecting a multiplayer path can produce an explicit unsupported-mode error.
 

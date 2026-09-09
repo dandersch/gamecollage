@@ -13,6 +13,7 @@
     ready = false,
     loaded = false;
   let currentSave = null;
+  let preset = null;
   const pending = new Map();
   function setPaused(value) {
     return new Promise((resolve, reject) => {
@@ -136,6 +137,7 @@
         Clip.frame();
         virtualTime = m.clipTime;
         workerFrames = m.clipFrames;
+        preset?.frame(virtualTime, ready && Clip.snapshot().active);
         if (loaded && !ready) {
           ready = true;
           status.textContent = "";
@@ -147,6 +149,7 @@
               virtualTime,
               workerFrames,
               currentSave,
+              preset: preset?.snapshot() ?? { state: "none" },
             }),
           }).catch((e) => Clip.fail(e));
         }
@@ -183,6 +186,10 @@
   worker.onerror = (event) => Clip.fail(event.message);
   const call = (func, ...params) =>
     worker.postMessage({ action: "event", func, params });
+  // Stop the one-time menu attempt if the user takes over. Synthetic preset
+  // events go straight to the worker and never pass through these listeners.
+  for (const type of ["keydown", "mousedown"])
+    canvas.addEventListener(type, () => preset?.cancel());
   const mods = (e) =>
     Number(e.shiftKey) | (Number(e.ctrlKey) << 1) | (Number(e.altKey) << 2);
   for (const [type, action] of [
@@ -220,14 +227,23 @@
       if (!r.ok) throw Error("Cannot load Diablo shareware archive");
       return r.arrayBuffer();
     })
-    .then((data) => {
+    .then(async (data) => {
+      const save = await StartupSave.load("diablo", "spawn0.sv");
+      const files = new Map([["spawn.mpq", new Uint8Array(data)]]);
+      if (save) {
+        files.set("spawn0.sv", save);
+        preset = StartupSave.diabloContinue(() => {
+          call("DApi_Key", 0, 0, 13);
+          call("DApi_Key", 1, 0, 13);
+        });
+      }
       worker.postMessage(
         {
           action: "init",
           spawn: true,
           offscreen: false,
           mpq: null,
-          files: new Map([["spawn.mpq", new Uint8Array(data)]]),
+          files,
         },
         [data],
       );

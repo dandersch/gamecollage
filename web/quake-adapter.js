@@ -9,6 +9,7 @@
     offset = 0,
     paused = false,
     warmFrames = 0;
+  let preset = "none";
   const clock = () => (frozenAt ?? realNow()) - offset;
   Object.defineProperty(performance, "now", { value: clock });
   Date.now = () => Math.floor(epoch + clock() - origin);
@@ -27,17 +28,7 @@
   });
   window.Module = {
     canvas,
-    arguments: [
-      "-winsize",
-      "960",
-      "540",
-      "+fov",
-      "106.26",
-      "+skill",
-      "1",
-      "+map",
-      "e1m1",
-    ],
+    arguments: ["-winsize", "960", "540", "+fov", "106.26", "+skill", "1"],
     locateFile: (name) => "/games/quake/" + name,
     preRun: [
       function () {
@@ -49,6 +40,19 @@
           true,
           true,
         );
+        Module.addRunDependency("startup-save");
+        StartupSave.load("quake", "collage.sav")
+          .then((save) => {
+            if (save) {
+              StartupSave.installQuake(FS, save);
+              Module.arguments.push("+load", "collage");
+              preset = "load-requested";
+            } else {
+              Module.arguments.push("+map", "e1m1");
+            }
+            Module.removeRunDependency("startup-save");
+          })
+          .catch((error) => Clip.fail(error));
       },
     ],
     print: (text) => console.log(text),
@@ -72,6 +76,9 @@
     },
     postMainLoop() {
       Clip.frame();
+      // Startup frames spent waiting on IDBFS are not warmed gameplay frames.
+      // Let the queued +load run before announcing a resident, frozen game.
+      if (Module.restore_busy) return;
       if (++warmFrames === 6) {
         status.textContent = "";
         Clip.install({
@@ -87,7 +94,12 @@
             paused = false;
           },
           snapshot() {
-            return { paused, virtualTime: clock(), heapBytes: HEAPU8.length };
+            return {
+              paused,
+              virtualTime: clock(),
+              heapBytes: HEAPU8.length,
+              preset,
+            };
           },
         });
       }
