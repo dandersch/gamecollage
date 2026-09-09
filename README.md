@@ -1,10 +1,10 @@
 # Game collage
 
-A small Go static server hosting **Chocolate Doom + Neverball + Quake + Diablo**, four native games
+A small Go static server hosting **Chocolate Doom + Quake + Diablo**, three native games
 ported to WebAssembly. All boot once into persistent same-origin iframes. **F1**
 switches which game is visible, audible, and accepts input. Switching never
 replaces a document, reconstructs a WASM module, or saves/loads game state.
-F1 cycles Doom → Neverball → Quake → Diablo → Doom; the compact toolbar selects any game
+F1 cycles Doom → Quake → Diablo → Doom; the compact toolbar selects any game
 directly. The rest of the viewport is the game. Controls and diagnostics are
 under **Info / log**.
 
@@ -12,10 +12,14 @@ under **Info / log**.
 to a random different game with a fresh challenge. The toolbar checkbox turns
 it off for free play. A compact challenge strip shows the objective, progress,
 and session tally; **Redraw** replaces a task without resetting the game.
-See [challenge mode](docs/challenge-mode.md) for all 14 tasks, detection details,
+See [challenge mode](docs/challenge-mode.md) for the 10 enabled tasks, detection details,
 and limitations, or [the original event-trigger investigation](docs/event-triggers.md).
 **Diablo is free-play only:** it is never selected by the challenge relay, and
 visiting it manually hides the challenge strip without discarding other tasks.
+
+Neverball is disabled: it is not loaded or selected by the collage. Its integration,
+four challenge definitions, and historical notes below remain for later reuse.
+The active challenge circuit is Doom ↔ Quake, with randomized objectives.
 
 ## Run
 
@@ -27,7 +31,6 @@ also needs the SDL development packages:
 sudo apt-get install build-essential autoconf automake pkg-config python3 \
   git curl unzip p7zip-full libsdl2-dev libsdl2-mixer-dev libsdl2-net-dev
 bash scripts/build-doom.sh
-bash scripts/fetch-neverball.sh
 bash scripts/fetch-quake.sh
 bash scripts/fetch-diablo.sh
 go run .
@@ -91,11 +94,10 @@ session). The server serves only `web/`, with correct WASM MIME handling.
    Complete the displayed challenge to jump automatically, or uncheck
    **Challenge mode** to follow the manual-switch checks below.
 2. Move around or fire in Doom. Hold a movement key and press **F1**.
-3. Click inside Neverball to start its level. Tilt using the mouse or arrows.
-4. Press **F1** again to enter Quake, again for Diablo, and again for Doom.
+3. Move or jump in Quake.
+4. Press **F1** again to enter Diablo, and again for Doom.
    Doom resumes where it was, without the movement key stuck.
-5. Repeat while Neverball's countdown is running: time spent in other games does not
-   count against the ball's timer.
+5. Repeat: inactive games freeze and resume without catching up elapsed time.
 
 You can also click the game cards or the switch button. In Doom: W/S move,
 A/D strafe, O/P or left/right arrows turn, Space fires, E uses, Shift runs.

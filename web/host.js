@@ -1,5 +1,5 @@
 (() => {
-  const ids = ["doom", "neverball", "quake", "diablo"];
+  const ids = ["doom", "quake", "diablo"];
   const frames = Object.fromEntries(
     ids.map((id) => [id, document.getElementById(id)]),
   );

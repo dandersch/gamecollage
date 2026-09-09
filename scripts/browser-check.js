@@ -5,13 +5,8 @@
     if (!ok) throw Error(message);
   };
   const games = () => Collage.snapshot().games;
-  const neverball = document.getElementById("neverball").contentWindow;
-  let nativePauseFades = 0;
-  const fadeOut = neverball.Neverball.audioMusicFadeOut;
-  neverball.Neverball.audioMusicFadeOut = function (...args) {
-    nativePauseFades++;
-    return fadeOut.apply(this, args);
-  };
+  assert(!document.getElementById("neverball"), "Neverball must not load");
+  assert(games().length === 3, "Three resident games expected");
   const refs = [...document.querySelectorAll("iframe")].map(
     (f) => f.contentDocument,
   );
@@ -44,27 +39,16 @@
       games()[0].playerY !== position.playerY,
     "Active key must move the native Doom player",
   );
-  await Collage.activate("neverball");
+  await Collage.activate("quake");
   assert(games()[0].heldKeys.length === 0, "Switch must release held keys");
   const frozenTic = games()[0].gameTic;
   await sleep(2000);
   assert(games()[0].gameTic === frozenTic, "Inactive Doom tics advanced");
   send("doom", "keydown", "KeyW", "w", 87);
   assert(games()[0].heldKeys.length === 0, "Inactive input reached bridge");
-  const neverFrames = games()[1].frames;
-  await sleep(600);
-  assert(games()[1].frames > neverFrames, "Neverball must run while active");
   await Collage.activate("doom");
-  const frozen = games()[1];
+  // Let native movement inertia settle before checking for stuck input.
   await sleep(2000);
-  assert(
-    games()[1].virtualTime === frozen.virtualTime,
-    "Inactive Neverball clock advanced",
-  );
-  assert(
-    games()[1].frames === frozen.frames,
-    "Inactive Neverball loop advanced",
-  );
   const settled = games()[0];
   await sleep(500);
   assert(
@@ -73,56 +57,56 @@
     "Doom continued moving after held-key release",
   );
   await Collage.activate("quake");
-  const quakeFrames = games()[2].frames;
+  const quakeFrames = games()[1].frames;
   await sleep(600);
-  assert(games()[2].frames > quakeFrames, "Quake must run while active");
+  assert(games()[1].frames > quakeFrames, "Quake must run while active");
   send("quake", "keydown", "KeyW", "w", 87);
   await sleep(200);
   await Collage.activate("doom");
-  const frozenQuake = games()[2];
+  const frozenQuake = games()[1];
   await sleep(1500);
   assert(
-    games()[2].frames === frozenQuake.frames,
+    games()[1].frames === frozenQuake.frames,
     "Inactive Quake ran a frame",
   );
   assert(
-    games()[2].virtualTime === frozenQuake.virtualTime,
+    games()[1].virtualTime === frozenQuake.virtualTime,
     "Inactive Quake clock advanced",
   );
-  assert(games()[2].heldKeys.length === 0, "Quake held input was not released");
+  assert(games()[1].heldKeys.length === 0, "Quake held input was not released");
   await Collage.activate("diablo");
   const diablo = document.getElementById("diablo").contentWindow;
-  const diabloFrames = games()[3].workerFrames;
+  const diabloFrames = games()[2].workerFrames;
   await sleep(250);
   assert(
-    games()[3].workerFrames > diabloFrames,
+    games()[2].workerFrames > diabloFrames,
     "Diablo worker must run while active",
   );
   send("diablo", "keydown", "ShiftLeft", "Shift", 16);
   await Collage.activate("doom");
-  const frozenDiablo = games()[3];
+  const frozenDiablo = games()[2];
   const canvas = diablo.document.querySelector("canvas");
   const pixels = canvas.toDataURL();
   send("diablo", "keydown", "Enter", "Enter", 13);
   await sleep(1500);
-  assert(games()[3].heldKeys.length === 0, "Diablo input isolation failed");
+  assert(games()[2].heldKeys.length === 0, "Diablo input isolation failed");
   assert(
-    games()[3].workerFrames === frozenDiablo.workerFrames,
+    games()[2].workerFrames === frozenDiablo.workerFrames,
     "Inactive Diablo worker advanced",
   );
   assert(
-    games()[3].virtualTime === frozenDiablo.virtualTime,
+    games()[2].virtualTime === frozenDiablo.virtualTime,
     "Inactive Diablo clock advanced",
   );
   assert(canvas.toDataURL() === pixels, "Inactive Diablo image changed");
   await Collage.activate("diablo");
   await sleep(250);
   assert(
-    games()[3].workerFrames > frozenDiablo.workerFrames,
+    games()[2].workerFrames > frozenDiablo.workerFrames,
     "Diablo did not resume",
   );
   assert(
-    games()[3].virtualTime - frozenDiablo.virtualTime < 1000,
+    games()[2].virtualTime - frozenDiablo.virtualTime < 1000,
     "Diablo caught up inactive time",
   );
   await Collage.activate("doom");
@@ -131,7 +115,7 @@
     const from = Collage.snapshot().current;
     send(from, "keydown", "F1", "F1", 112);
     while (Collage.snapshot().busy) await sleep(10);
-    const order = ["doom", "neverball", "quake", "diablo"];
+    const order = ["doom", "quake", "diablo"];
     assert(
       Collage.snapshot().current ===
         order[(order.indexOf(from) + 1) % order.length],
@@ -157,21 +141,6 @@
     );
     await sleep(100);
   }
-  assert(
-    nativePauseFades === 0,
-    "Switching opened Neverball's native pause menu",
-  );
-  // A manual pause is different: preserve it, don't blindly send Escape on resume.
-  await Collage.activate("neverball");
-  send("neverball", "keydown", "Escape", "Escape", 27);
-  send("neverball", "keyup", "Escape", "Escape", 27);
-  await sleep(300);
-  assert(nativePauseFades === 1, "Neverball's manual pause no longer works");
-  await Collage.activate("doom");
-  await Collage.activate("neverball");
-  await sleep(200);
-  assert(nativePauseFades === 1, "Switching changed the manual pause state");
-  neverball.Neverball.audioMusicFadeOut = fadeOut;
   [...document.querySelectorAll("iframe")].forEach((f, i) => {
     assert(f.contentDocument === refs[i], "A game document was replaced");
     assert(
@@ -183,7 +152,7 @@
   return {
     result: "PASS",
     checks:
-      "four resident engines, active simulation, frozen inactive tics/clock/loop including Diablo worker and pixels, held-key release, inactive input blocking, ordered F1 x12, exclusive visibility/audio, Neverball gameplay/manual pause preserved, same documents, no new resource loads",
+      "three resident engines, Neverball absent, active simulation, frozen inactive tics/clock/loop including Diablo worker and pixels, held-key release, inactive input blocking, ordered F1 x12, exclusive visibility/audio, same documents, no new resource loads",
     logs: Collage.logs.slice(-12),
   };
 })();

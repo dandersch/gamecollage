@@ -259,6 +259,23 @@ test("relay completes once, switches to a different game, preserves manual-switc
   assert.equal(h.stats().disposed, 1);
   assert.equal(h.get("challenge-hud").hidden, true);
 });
+test("relay never selects disabled Neverball even at the upper random boundary", async () => {
+  const h = host();
+  h.context.Math.random = () => 0.999999;
+  await h.context.ChallengeMode.start();
+  h.samples.doom.kills += 2;
+  h.tick();
+  assert.equal(h.stats().current, "quake");
+  h.tick();
+  for (let i = 0; i < 4; i++) {
+    Object.assign(h.samples.quake, { ground: false, vz: 200 });
+    h.tick();
+    Object.assign(h.samples.quake, { ground: true, vz: 0 });
+    h.tick();
+  }
+  assert.equal(h.context.ChallengeMode.snapshot().completed, 2);
+  assert.equal(h.stats().current, "doom");
+});
 test("Diablo detours do not draw challenges or discard another game's progress", async () => {
   const h = host();
   await h.context.ChallengeMode.start();

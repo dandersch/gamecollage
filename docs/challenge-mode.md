@@ -1,5 +1,10 @@
 # Challenge relay
 
+Currently only Doom and Quake participate (10 tasks). Neverball is disabled in
+the collage; its four rules and notes below are retained for later reuse.
+Diablo remains a manual free-play detour. Destinations therefore alternate
+between Doom and Quake, while objectives remain random.
+
 Enter the collage and play the objective above the game. Challenge mode starts
 checked. Clearing a task adds one to the session tally, logs its name and
 destination, and immediately switches to a uniformly random **different** game

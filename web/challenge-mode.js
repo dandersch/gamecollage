@@ -1,6 +1,6 @@
 (() => {
   const $ = (id) => document.getElementById(id);
-  const names = { doom: "DOOM", quake: "Quake", neverball: "Neverball" };
+  const names = { doom: "DOOM", quake: "Quake" };
   let telemetry,
     timer,
     generation = 0,

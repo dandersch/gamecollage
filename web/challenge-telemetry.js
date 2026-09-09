@@ -29,16 +29,19 @@
       }),
     );
     const games = Object.fromEntries(
-      ["doom", "quake", "neverball"].map((id) => [
+      ["doom", "quake"].map((id) => [
         id,
         document.getElementById(id).contentWindow,
       ]),
     );
     const events = [];
-    const audio = games.neverball.Neverball;
-    const original = audio.audioPlay;
+    // Retain the observer for the optional Neverball integration, without
+    // requiring its iframe or loading any of its assets in the collage.
+    const neverball = document.getElementById("neverball")?.contentWindow;
+    const audio = neverball?.Neverball;
+    const original = audio?.audioPlay;
     const observeAudio = function (name, data, volume) {
-      if (games.neverball.Clip.snapshot().active) {
+      if (neverball.Clip.snapshot().active) {
         if (name === "snd/coin.ogg") events.push("coin");
         if (name === "snd/goal.ogg") events.push("goal");
         if (/\/bump(?:lil|big)?\.ogg$/.test(name) && volume >= 0.25)
@@ -49,10 +52,10 @@
     };
     return {
       start() {
-        audio.audioPlay = observeAudio;
+        if (audio) audio.audioPlay = observeAudio;
       },
       dispose() {
-        audio.audioPlay = original;
+        if (audio) audio.audioPlay = original;
       },
       sample(id) {
         if (id === "neverball")
