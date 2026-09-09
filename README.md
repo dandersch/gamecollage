@@ -1,10 +1,10 @@
 # Game collage
 
-A small Go static server hosting **Chocolate Doom + Neverball + Quake**, three native games
+A small Go static server hosting **Chocolate Doom + Neverball + Quake + Diablo**, four native games
 ported to WebAssembly. All boot once into persistent same-origin iframes. **F1**
 switches which game is visible, audible, and accepts input. Switching never
 replaces a document, reconstructs a WASM module, or saves/loads game state.
-F1 cycles Doom → Neverball → Quake → Doom; the compact toolbar selects any game
+F1 cycles Doom → Neverball → Quake → Diablo → Doom; the compact toolbar selects any game
 directly. The rest of the viewport is the game. Controls and diagnostics are
 under **Info / log**.
 
@@ -14,6 +14,8 @@ it off for free play. A compact challenge strip shows the objective, progress,
 and session tally; **Redraw** replaces a task without resetting the game.
 See [challenge mode](docs/challenge-mode.md) for all 14 tasks, detection details,
 and limitations, or [the original event-trigger investigation](docs/event-triggers.md).
+**Diablo is free-play only:** it is never selected by the challenge relay, and
+visiting it manually hides the challenge strip without discarding other tasks.
 
 ## Run
 
@@ -27,6 +29,7 @@ sudo apt-get install build-essential autoconf automake pkg-config python3 \
 bash scripts/build-doom.sh
 bash scripts/fetch-neverball.sh
 bash scripts/fetch-quake.sh
+bash scripts/fetch-diablo.sh
 go run .
 ```
 
@@ -56,8 +59,15 @@ existing JS/WASM/data, then extracts the original `quake106.zip` archive with
 7z. No Quake source checkout, compiler, engine patch, or binary rewriting is
 involved. The deployed artifact URLs are mutable, so retain the checked files.
 
+Diablo uses **unchanged DiabloWeb shareware WASM and its deployed worker**,
+plus the processed `spawn.mpq` archive. `fetch-diablo.sh` downloads and verifies
+all three files. No native rebuild or generated-worker edits are needed. Its
+wrapper gates worker timers and rebases time, while the iframe implements the
+upstream canvas/audio/input protocol. See [Diablo integration](docs/diablo.md),
+including the assessment of adding gameplay challenges later.
+
 Generated game files and toolchains are deliberately not in Git. Approximate
-uncompressed runtime payloads are **11.8 MB Doom + 34.1 MB Neverball + 20.2 MB Quake**, including
+uncompressed runtime payloads are **11.8 MB Doom + 34.1 MB Neverball + 20.2 MB Quake + 27.3 MB Diablo**, including
 assets; these are not memory-use or compressed-transfer measurements. Once
 loaded, switching fetches no resources. Neverball currently opens the first
 Easy level in standalone mode; Doom opens E1M1.
@@ -82,8 +92,8 @@ session). The server serves only `web/`, with correct WASM MIME handling.
    **Challenge mode** to follow the manual-switch checks below.
 2. Move around or fire in Doom. Hold a movement key and press **F1**.
 3. Click inside Neverball to start its level. Tilt using the mouse or arrows.
-4. Press **F1** again to enter Quake, and again to return to Doom. Doom resumes
-   where it was, without the movement key stuck.
+4. Press **F1** again to enter Quake, again for Diablo, and again for Doom.
+   Doom resumes where it was, without the movement key stuck.
 5. Repeat while Neverball's countdown is running: time spent in other games does not
    count against the ball's timer.
 
@@ -94,6 +104,10 @@ the host does not toggle its pause-menu key.
 Quake: W/S move, A/D strafe, arrows turn, Ctrl fires, Space jumps. Click the
 Quake canvas to capture the mouse. Switching releases capture; click again on
 return if you want mouse-look. Keyboard controls do not require capture.
+Diablo: press Enter to dismiss the title, choose **Single Player**, then start
+the shareware warrior. Left-click to move/attack, right-click to cast, I opens
+inventory, C opens character stats, and 1–8 use belt items. Native saves remain
+in the worker's in-memory filesystem, not across browser reloads.
 
 ## Lifecycle design
 
@@ -122,6 +136,11 @@ return if you want mouse-look. Keyboard controls do not require capture.
   release and AudioContext suspension work without game-specific engine exports.
   SDL closes an audio format-probe context during startup; the common bridge
   unregisters it before managing the actual playback context.
+- `web/diablo-adapter.js` + `diablo-worker.js`: retains the WASM and virtual files
+  in a Web Worker. A pause acknowledgement orders preceding input/render messages
+  before host activation finishes. The 50 ms native render/simulation timer is
+  gated; its clock excludes inactive time. The iframe owns canvas rendering and
+  WebAudio, so the common bridge handles visibility, focus and audio suspension.
 
 Quake is the **no-source-build integration proof**: we inspected its public
 launcher and generated JS interface, but the adapter does not need native source
@@ -139,12 +158,14 @@ games, not a security sandbox for untrusted content.
 
 ```sh
 go test ./...
+node --test scripts/*.test.cjs
 # With the server running and agent-browser installed:
 bash scripts/check-browser.sh
 ```
 
 The browser check verifies active Doom simulation and native player movement,
 input release, frozen inactive Doom tics, frozen Neverball/Quake time/main loops,
+frozen Diablo worker frames/time/pixels and clock rebasing on return,
 exclusive audio-context state and visible frame, ordered F1 switching twelve times, stable
 iframe documents, and no resource fetches during switching. It uses synthetic
 keys for repeatability; ordinary browser keyboard F1 is also tested manually.
@@ -196,3 +217,8 @@ desktop rendering; evaluate perceived latency in your browser.
   exact hashes and download origins are in `scripts/fetch-quake.sh`.
   Quake's shareware license restricts redistribution of extracted assets; the
   personal PoC requested here is not permission for public redistribution.
+- [DiabloWeb](https://github.com/d07RiV/diabloweb), by d07RiV, and its
+  [Devilution fork](https://github.com/d07RiV/devilution): existing browser
+  shareware build, with Blizzard's proprietary Diablo assets. Captured artifacts
+  and hashes are recorded in `scripts/fetch-diablo.sh`. This is a personal PoC,
+  not a redistribution clearance. Multiplayer is not supported by this host.

@@ -259,6 +259,22 @@ test("relay completes once, switches to a different game, preserves manual-switc
   assert.equal(h.stats().disposed, 1);
   assert.equal(h.get("challenge-hud").hidden, true);
 });
+test("Diablo detours do not draw challenges or discard another game's progress", async () => {
+  const h = host();
+  await h.context.ChallengeMode.start();
+  h.samples.doom.kills++;
+  h.tick();
+  h.switch("diablo");
+  h.tick();
+  h.get("challenge-redraw").onclick();
+  assert.equal(h.context.ChallengeMode.snapshot().enabled, true);
+  assert.equal(h.context.ChallengeMode.snapshot().tasks.diablo, undefined);
+  assert.equal(h.get("challenge-hud").hidden, true);
+  h.switch("doom");
+  h.tick();
+  assert.equal(h.context.ChallengeMode.snapshot().tasks.doom.progress, 1);
+  assert.equal(h.get("challenge-hud").hidden, false);
+});
 test("disabling during verification cannot enable stale observers; failure leaves free play", async () => {
   const h = host();
   let resolve;

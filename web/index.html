@@ -18,6 +18,9 @@
         <button class="game" data-game="quake" disabled>
           Quake <span class="state" id="quake-state">Loading…</span>
         </button>
+        <button class="game" data-game="diablo" disabled>
+          Diablo <span class="state" id="diablo-state">Loading…</span>
+        </button>
       </nav>
       <button id="switch" disabled><kbd>F1</kbd> Switch</button>
       <label class="challenge-toggle">
@@ -93,6 +96,13 @@
         id="quake"
         title="Quake game"
         src="/quake.html"
+        allow="autoplay"
+        tabindex="-1"
+      ></iframe>
+      <iframe
+        id="diablo"
+        title="Diablo game"
+        src="/diablo.html"
         allow="autoplay"
         tabindex="-1"
       ></iframe>

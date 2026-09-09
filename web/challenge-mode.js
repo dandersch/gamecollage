@@ -12,7 +12,7 @@
   const checkbox = $("challenge-mode");
   function render() {
     const task = tasks[active];
-    $("challenge-hud").hidden = !telemetry;
+    $("challenge-hud").hidden = !telemetry || !names[active];
     $("challenge-redraw").disabled = !task;
     if (!task) return;
     const heading = `${names[active]} · ${task.title}`;
@@ -46,6 +46,11 @@
   function tick() {
     const state = Collage.snapshot();
     if (!telemetry || state.busy || !state.started || !state.current) return;
+    if (!names[state.current]) {
+      active = state.current;
+      render();
+      return;
+    }
     const game = state.current,
       sample = telemetry.sample(game);
     if (active !== game) {
@@ -115,7 +120,7 @@
   }
   $("challenge-redraw").onclick = () => {
     const state = Collage.snapshot();
-    if (!telemetry || state.busy || !state.current) return;
+    if (!telemetry || state.busy || !names[state.current]) return;
     active = state.current;
     draw(active, telemetry.sample(active));
     render();

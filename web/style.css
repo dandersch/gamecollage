@@ -37,9 +37,10 @@ summary:focus-visible {
 }
 header {
   position: relative;
-  height: 42px;
+  min-height: 42px;
   flex-shrink: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 5px 8px;
@@ -196,9 +197,6 @@ h1 {
 }
 @media (max-width: 500px) {
   header {
-    height: auto;
-    min-height: 42px;
-    flex-wrap: wrap;
     gap: 4px;
     padding-inline: 4px;
   }

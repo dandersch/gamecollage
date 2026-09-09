@@ -1,5 +1,5 @@
 (() => {
-  const ids = ["doom", "neverball", "quake"];
+  const ids = ["doom", "neverball", "quake", "diablo"];
   const frames = Object.fromEntries(
     ids.map((id) => [id, document.getElementById(id)]),
   );
@@ -17,6 +17,8 @@
       "NEVERBALL · Mouse or arrow keys tilt · Click / Enter start · Esc menu · F1 switch",
     quake:
       "QUAKE · W/S move · A/D strafe · Arrows turn · Ctrl fire · Space jump · Click to capture mouse · Esc menu",
+    diablo:
+      "DIABLO · Single Player · Left click move/attack · Right click spell · I inventory · C character · 1–8 belt · Esc menu · Free play only",
   };
   function render() {
     for (const id of ids) {

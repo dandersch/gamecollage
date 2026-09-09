@@ -90,12 +90,48 @@
     "Inactive Quake clock advanced",
   );
   assert(games()[2].heldKeys.length === 0, "Quake held input was not released");
+  await Collage.activate("diablo");
+  const diablo = document.getElementById("diablo").contentWindow;
+  const diabloFrames = games()[3].workerFrames;
+  await sleep(250);
+  assert(
+    games()[3].workerFrames > diabloFrames,
+    "Diablo worker must run while active",
+  );
+  send("diablo", "keydown", "ShiftLeft", "Shift", 16);
+  await Collage.activate("doom");
+  const frozenDiablo = games()[3];
+  const canvas = diablo.document.querySelector("canvas");
+  const pixels = canvas.toDataURL();
+  send("diablo", "keydown", "Enter", "Enter", 13);
+  await sleep(1500);
+  assert(games()[3].heldKeys.length === 0, "Diablo input isolation failed");
+  assert(
+    games()[3].workerFrames === frozenDiablo.workerFrames,
+    "Inactive Diablo worker advanced",
+  );
+  assert(
+    games()[3].virtualTime === frozenDiablo.virtualTime,
+    "Inactive Diablo clock advanced",
+  );
+  assert(canvas.toDataURL() === pixels, "Inactive Diablo image changed");
+  await Collage.activate("diablo");
+  await sleep(250);
+  assert(
+    games()[3].workerFrames > frozenDiablo.workerFrames,
+    "Diablo did not resume",
+  );
+  assert(
+    games()[3].virtualTime - frozenDiablo.virtualTime < 1000,
+    "Diablo caught up inactive time",
+  );
+  await Collage.activate("doom");
   for (let i = 0; i < 12; i++) {
     // F1 dispatched inside the focused game, not the host document.
     const from = Collage.snapshot().current;
     send(from, "keydown", "F1", "F1", 112);
     while (Collage.snapshot().busy) await sleep(10);
-    const order = ["doom", "neverball", "quake"];
+    const order = ["doom", "neverball", "quake", "diablo"];
     assert(
       Collage.snapshot().current ===
         order[(order.indexOf(from) + 1) % order.length],
@@ -147,7 +183,7 @@
   return {
     result: "PASS",
     checks:
-      "three resident engines, active simulation, frozen inactive tics/clock/loop, held-key release, inactive input blocking, ordered F1 x12, exclusive visibility/audio, Neverball gameplay/manual pause preserved, same documents, no new resource loads",
+      "four resident engines, active simulation, frozen inactive tics/clock/loop including Diablo worker and pixels, held-key release, inactive input blocking, ordered F1 x12, exclusive visibility/audio, Neverball gameplay/manual pause preserved, same documents, no new resource loads",
     logs: Collage.logs.slice(-12),
   };
 })();
