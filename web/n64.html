@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Nintendo 64</title>
+    <style>
+      html,
+      body,
+      #game {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        background: #000;
+        overflow: hidden;
+      }
+      #status {
+        position: fixed;
+        bottom: 8px;
+        left: 8px;
+        color: #ccc;
+        font: 13px system-ui;
+        z-index: 10;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="game"></div>
+    <div id="status">Loading Nintendo 64…</div>
+    <script src="/bridge.js"></script>
+    <script src="/n64-adapter.js"></script>
+  </body>
+</html>

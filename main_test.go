@@ -7,7 +7,7 @@ import (
 )
 
 func TestStaticHost(t *testing.T) {
-	for _, path := range []string{"/", "/bridge.js", "/doom.html", "/neverball.html", "/quake.html", "/diablo.html", "/diablo-worker.js"} {
+	for _, path := range []string{"/", "/bridge.js", "/doom.html", "/neverball.html", "/quake.html", "/diablo.html", "/diablo-worker.js", "/n64.html", "/n64-adapter.js", "/n64-games.js"} {
 		r := httptest.NewRecorder()
 		handler("web").ServeHTTP(r, httptest.NewRequest("GET", path, nil))
 		if r.Code != 200 {

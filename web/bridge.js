@@ -8,10 +8,12 @@
     buttons = new Map(),
     contexts = [];
   const releases = new WeakSet();
-  const id = location.pathname
-    .split("/")
-    .pop()
-    .replace(/\.html$/, "");
+  const id =
+    new URLSearchParams(location.search).get("id") ||
+    location.pathname
+      .split("/")
+      .pop()
+      .replace(/\.html$/, "");
   const notify = (type, extra = {}) =>
     parent.postMessage({ clip: true, id, type, ...extra }, location.origin);
 

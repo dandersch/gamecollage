@@ -1,5 +1,31 @@
 (() => {
+  const n64 = window.N64_GAMES || [];
   const ids = ["doom", "quake", "diablo"];
+  for (const game of n64) {
+    if (!/^n64-[a-z0-9-]+$/.test(game.id) || ids.includes(game.id))
+      throw Error("N64 entries need unique n64-* IDs");
+    if (typeof game.title !== "string" || !game.rom?.startsWith("/games/"))
+      throw Error("N64 entries need a title and /games/ ROM URL");
+    ids.push(game.id);
+    const button = document.createElement("button");
+    button.className = "game";
+    button.dataset.game = game.id;
+    button.disabled = true;
+    button.append(document.createTextNode(game.title + " "));
+    const state = document.createElement("span");
+    state.className = "state";
+    state.id = game.id + "-state";
+    state.textContent = "Loading…";
+    button.append(state);
+    document.querySelector("nav").append(button);
+    const frame = document.createElement("iframe");
+    frame.id = game.id;
+    frame.title = game.title;
+    frame.allow = "autoplay";
+    frame.tabIndex = -1;
+    frame.inert = true;
+    document.querySelector(".stage").prepend(frame);
+  }
   const frames = Object.fromEntries(
     ids.map((id) => [id, document.getElementById(id)]),
   );
@@ -36,7 +62,8 @@
           : "Loading…";
     }
     $("controls").textContent = current
-      ? controls[current]
+      ? controls[current] ||
+        "N64 · WASD stick · X A · C B · Z trigger · Q/E L/R · IJKL C-buttons · Arrows D-pad · Enter Start · F1 switch"
       : $("controls").textContent;
     $("runtime-status").textContent = started
       ? `${ids.length} resident · 1 active · ${ids.length - 1} frozen`
@@ -156,4 +183,10 @@
       if (!e.repeat) window.Collage.toggle();
     }
   });
+  // Install readiness/error listeners before starting dynamically added frames.
+  for (const game of n64) {
+    const params = new URLSearchParams({ id: game.id, rom: game.rom });
+    if (game.state) params.set("state", game.state);
+    frames[game.id].src = "/n64.html?" + params;
+  }
 })();

@@ -8,6 +8,12 @@ F1 cycles Doom → Quake → Diablo → Doom; the compact toolbar selects any ga
 directly. The rest of the viewport is the game. Controls and diagnostics are
 under **Info / log**.
 
+**N64 emulation is also integrated:** [add a ROM](docs/n64.md) using
+`web/n64-games.js`, with no game-specific build. Super Mario 64 is configured
+after Diablo in the F1 cycle; supply your own ROM or configure the bundled
+homebrew controller test instead. N64 entries are free-play
+only; each additional ROM gets its own resident emulator.
+
 **Challenge mode is on by default.** Complete a randomized objective to switch
 to a random different game with a fresh challenge. The toolbar checkbox turns
 it off for free play. A compact challenge strip shows the objective, progress,
@@ -38,6 +44,7 @@ sudo apt-get install build-essential autoconf automake pkg-config python3 \
 bash scripts/build-doom.sh
 bash scripts/fetch-quake.sh
 bash scripts/fetch-diablo.sh
+bash scripts/fetch-n64.sh
 go run .
 ```
 

@@ -6,7 +6,7 @@
   };
   const games = () => Collage.snapshot().games;
   assert(!document.getElementById("neverball"), "Neverball must not load");
-  assert(games().length === 3, "Three resident games expected");
+  assert(games().length === 3 + N64_GAMES.length, "Configured resident games expected");
   const refs = [...document.querySelectorAll("iframe")].map(
     (f) => f.contentDocument,
   );
@@ -115,7 +115,7 @@
     const from = Collage.snapshot().current;
     send(from, "keydown", "F1", "F1", 112);
     while (Collage.snapshot().busy) await sleep(10);
-    const order = ["doom", "quake", "diablo"];
+    const order = ["doom", "quake", "diablo", ...N64_GAMES.map(game => game.id)];
     assert(
       Collage.snapshot().current ===
         order[(order.indexOf(from) + 1) % order.length],
@@ -152,7 +152,7 @@
   return {
     result: "PASS",
     checks:
-      "three resident engines, Neverball absent, active simulation, frozen inactive tics/clock/loop including Diablo worker and pixels, held-key release, inactive input blocking, ordered F1 x12, exclusive visibility/audio, same documents, no new resource loads",
+      "configured resident engines, Neverball absent, active simulation, frozen inactive tics/clock/loop including Diablo worker and pixels, held-key release, inactive input blocking, ordered F1 x12, exclusive visibility/audio, same documents, no new resource loads",
     logs: Collage.logs.slice(-12),
   };
 })();
