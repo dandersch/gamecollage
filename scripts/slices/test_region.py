@@ -2,10 +2,18 @@ import re
 import struct
 import unittest
 
-from region import cut_scene, move_spawn, trace_box
+from region import Region, cut_scene, move_spawn, trace_box
 
 
 class RegionTest(unittest.TestCase):
+    def test_distant_sight_cell_keeps_crossing_faces_and_one_neighbor(self):
+        region = Region([(-1, 1)] * 3, [(-5, 0, 9)])
+        self.assertTrue(region.intersects([(0, 0, 0)]))
+        self.assertTrue(region.intersects([(-36, 0, 0), (-36, 0, 95)]))
+        self.assertTrue(region.intersects([(-47.9, 0, 72)]))
+        self.assertFalse(region.intersects([(-48.1, 0, 72)]))
+        self.assertFalse(region.intersects([(36, 0, 72)]))
+
     def test_only_player_translation_changes(self):
         player = (b'[node name="entity_2_Player" parent="QodotMap" instance=ExtResource( 12 )]\n'
                   b'transform = Transform( 0, 0, -1, 0, 1, 0, 1, 0, 0, 5, 7, 9 )\n')

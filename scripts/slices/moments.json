@@ -9,7 +9,7 @@
         "goal": "Follow the road to the next intersection", "axis": 2, "target": 98,
         "approach": [{ "keys": "W", "axis": 2, "target": 40 }, { "ticks": 64 }],
         "route": [{ "keys": "W", "axis": 2, "target": 100 }],
-        "padding": 125
+        "padding": 20
       },
       {
         "id": "island", "game": "Deus Ex", "title": "Liberty Island",
@@ -48,7 +48,7 @@
           { "keys": "W", "axis": 2, "target": 2 }, { "keys": "R", "ticks": 8 },
           { "ticks": 20 }, { "keys": "W", "axis": 2, "target": 5 }
         ],
-        "padding": 40
+        "padding": 20
       }
     ]
   }

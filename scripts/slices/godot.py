@@ -141,8 +141,9 @@ def main():
             media = compact_media(pack, selected, traces, replacements)
         if args.padding is not None:
             box = trace_box(traces, args.padding)
-            replacements[scene], counts = cut_scene(pack.read(scene), box)
-            region = {'box': box, 'counts': counts, 'sourceBytes': pack.entries[scene].size}
+            sight = {tuple(cell) for trace in traces for cell in trace.get('sight', [])}
+            replacements[scene], counts = cut_scene(pack.read(scene), box, sight)
+            region = {'box': box, 'visibleCells': len(sight), 'counts': counts, 'sourceBytes': pack.entries[scene].size}
         if args.spawn:
             replacements[scene] = move_spawn(replacements.get(scene) or pack.read(scene), args.spawn)
         pack.write(selected, args.output, replacements)

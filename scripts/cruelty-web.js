@@ -29,6 +29,26 @@ var tick = 0
 var browser = JavaScript.get_interface("window")
 var channels = []
 var streams = {}
+var tracing = ${window.packSeeks ? "true" : "false"}
+var previous_view = null
+func observe_view(pos):
+    if previous_view != null and previous_view.distance_to(pos) < 4.0 and tick % 90 != 0: return
+    var camera = get_viewport().get_camera()
+    if not camera: return
+    previous_view = pos
+    var origin = camera.global_transform.origin
+    var space = actor.get_world().direct_space_state
+    var cells = []
+    # Cover turns the player didn't make. Sample more densely at the horizon.
+    for i in range(96):
+        var angle = i * TAU / 96.0
+        for slope in [-1.1, -0.42, -0.18, -0.08, -0.035, 0.0, 0.035, 0.08, 0.18, 0.42, 1.1, 2.4]:
+            var end = origin + Vector3(cos(angle), slope, sin(angle)) * 400.0
+            var hit = space.intersect_ray(origin, end, [actor])
+            if not hit.empty():
+                var cell = (hit.position / 8.0).floor()
+                cells.append([cell.x, cell.y, cell.z])
+    browser.sceneSight(JSON.print(cells))
 func observe(node):
     if node is AudioStreamPlayer:
         channels.append(node)
@@ -61,11 +81,12 @@ func _physics_process(_delta):
     tick += 1
     var pos = actor.global_transform.origin
     browser.sceneTick(tick, scene.filename, pos.x, pos.y, pos.z, actor.health, Global.CURRENT_LEVEL)
+    if tracing: observe_view(pos)
 `),
   "observer.gd",
 );
 let bounds, sceneError;
-const streams = new Set();
+const streams = new Set(), sight = new Set();
 window.sceneStream = (path, name) => {
   streams.add(path);
   if (name === "collage:omitted") sceneError = `Missing music: ${path}`;
@@ -73,7 +94,7 @@ window.sceneStream = (path, name) => {
 window.sceneTick = (tick, scene, x, y, z, health, mission) => {
   const position = [x, y, z];
   if (window.packSeeks) {
-    if (window.sceneState?.scene !== scene) bounds = [position.slice(), position.slice()];
+    if (window.sceneState?.scene !== scene) window.resetBounds(position);
     position.forEach((v, i) => {
       bounds[0][i] = Math.min(bounds[0][i], v);
       bounds[1][i] = Math.max(bounds[1][i], v);
@@ -82,13 +103,17 @@ window.sceneTick = (tick, scene, x, y, z, health, mission) => {
   window.sceneState = { tick, scene, mission, position, health, error: sceneError, music: [...streams] };
 };
 if (window.packSeeks) {
-  window.resetBounds = () => {
-    const { position } = window.sceneState;
+  window.sceneSight = cells => {
+    for (const cell of JSON.parse(cells)) sight.add(cell.join(","));
+  };
+  window.resetBounds = (position = window.sceneState.position) => {
+    sight.clear();
     bounds = [position.slice(), position.slice()];
   };
   window.packTrace = () => ({
     scene: window.sceneState.scene,
     bounds,
+    sight: [...sight].map(cell => cell.split(",").map(Number)),
     music: [...streams],
     sha256: window.packDigest,
     seeks: [...window.packSeeks],

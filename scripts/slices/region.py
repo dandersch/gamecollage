@@ -1,6 +1,7 @@
 """Spatial cut for Godot 3 text scenes exported by Qodot, in scene coordinates."""
 
-from math import isfinite
+from itertools import product
+from math import floor, isfinite
 import re
 import struct
 
@@ -16,17 +17,30 @@ def trace_box(traces, padding):
     return [(min(axis) - padding, max(axis) + padding) for axis in zip(*positions)]
 
 
-def intersects(box, points):
-    # Keep whole primitives crossing a face, even when all vertices lie outside.
-    return all(max(axis) >= lo and min(axis) <= hi
-               for (lo, hi), axis in zip(box, zip(*points), strict=True))
+class Region:
+    def __init__(self, box, sight):
+        self.box = box
+        # One cell of slack covers sparse rays and the gap between the
+        # collision surface and the corresponding visible mesh.
+        self.cells = {(x + dx, y + dy, z + dz) for x, y, z in sight
+                      for dx, dy, dz in product((-1, 0, 1), repeat=3)}
+
+    def intersects(self, points):
+        # Keep whole primitives crossing a face, even if all vertices lie outside.
+        axes = [(min(axis), max(axis)) for axis in zip(*points)]
+        if all(b >= lo and a <= hi for (lo, hi), (a, b) in zip(self.box, axes, strict=True)):
+            return True
+        if not self.cells:
+            return False
+        spans = [range(floor(a / 8), floor(b / 8) + 1) for a, b in axes]
+        return any(cell in self.cells for cell in product(*spans))
 
 
-def compact(box, vertices, faces):
+def compact(region, vertices, faces):
     indices = {}
     kept = []
     for face in faces:
-        if intersects(box, [vertices[i] for i in face]):
+        if region.intersects([vertices[i] for i in face]):
             kept.append(tuple(indices.setdefault(i, len(indices)) for i in face))
     return list(indices), kept
 
@@ -48,7 +62,7 @@ def move_spawn(data, position):
     return text.encode()
 
 
-def cut_mesh(block, box, counts):
+def cut_mesh(block, region, counts):
     header, *surfaces = re.split(r'(?m)^surfaces/\d+ = ', block)
     output = [header]
     for surface in surfaces:
@@ -62,7 +76,7 @@ def cut_mesh(block, box, counts):
         if len(data) != int(fields['vertex_count']) * 24 or len(indices) != int(fields['index_count']) * 2:
             raise ValueError('inconsistent ArrayMesh lengths')
         vertices = list(struct.iter_unpack('<3f12x', data))
-        order, faces = compact(box, vertices, struct.iter_unpack('<3H', indices))
+        order, faces = compact(region, vertices, struct.iter_unpack('<3H', indices))
         counts['triangles'][0] += len(indices) // 6
         counts['triangles'][1] += len(faces)
         if not faces:
@@ -87,10 +101,10 @@ def vectors(block):
     return list(zip(values, values, values, strict=True))
 
 
-def cut_navigation(block, box, counts):
+def cut_navigation(block, region, counts):
     vertices = vectors(block)
     faces = [tuple(map(int, face.split(','))) for face in re.findall(r'PoolIntArray\( ([^)]+)\)', block)]
-    order, kept = compact(box, vertices, faces)
+    order, kept = compact(region, vertices, faces)
     if not kept:
         raise ValueError('empty navigation region')
     counts['polygons'] = [len(faces), len(kept)]
@@ -100,7 +114,8 @@ def cut_navigation(block, box, counts):
     return re.sub(r'(?m)^polygons = .*', f'polygons = [ {polygons} ]', block)
 
 
-def cut_scene(data, box):
+def cut_scene(data, box, sight=()):
+    region = Region(box, sight)
     blocks = re.split(r'(?m)(?=^\[(?:node|ext_resource|sub_resource|editable|connection) )', data.decode())
     resources = {int(re.search(r'id=(\d+)', b)[1]): i for i, b in enumerate(blocks) if b.startswith('[sub_resource ')}
     counts = {kind: [0, 0] for kind in ('triangles', 'brushes', 'entities')}
@@ -108,7 +123,7 @@ def cut_scene(data, box):
     for i, block in enumerate(blocks):
         header = block.partition('\n')[0]
         if header.startswith('[sub_resource type="NavigationMesh"'):
-            blocks[i] = cut_navigation(block, box, counts)
+            blocks[i] = cut_navigation(block, region, counts)
         if not header.startswith('[node '):
             continue
         name = re.search(r'name="([^"]+)"', header)[1]
@@ -125,14 +140,14 @@ def cut_scene(data, box):
                 if re.search(r'(?m)^material/\d+ = (?!null)', block):
                     raise ValueError('cannot renumber surfaces with material overrides')
                 mesh = resources[int(re.search(r'mesh = SubResource\( (\d+) \)', block)[1])]
-                blocks[mesh] = cut_mesh(blocks[mesh], box, counts)
+                blocks[mesh] = cut_mesh(blocks[mesh], region, counts)
                 blocks[i] = re.sub(r'(?m)^material/\d+ = null\n', '', block)
             elif 'type="CollisionShape"' in header:
                 shape = resources[int(re.search(r'shape = SubResource\( (\d+) \)', block)[1])]
                 if '\ntransform =' in block or 'type="ConvexPolygonShape"' not in blocks[shape]:
                     raise ValueError(f'unsupported world collision: {name}')
                 counts['brushes'][0] += 1
-                if intersects(box, vectors(blocks[shape])):
+                if region.intersects(vectors(blocks[shape])):
                     counts['brushes'][1] += 1
                 else:
                     blocks[i] = ''
@@ -142,7 +157,7 @@ def cut_scene(data, box):
                 continue
             origin = list(map(float, transform[1].split(',')[-3:]))
             counts['entities'][0] += 1
-            if intersects(box, [origin]):
+            if region.intersects([origin]):
                 counts['entities'][1] += 1
             else:
                 removed.add(name)

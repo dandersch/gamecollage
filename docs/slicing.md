@@ -184,21 +184,30 @@ stream paths, not decoded waveforms or all possible UI text.
 
 ### Cut a smaller region inside a Qodot scene
 
-Add `"padding": 34` to the Pharmakokinetiks scene in a recipe, or pass
-`--padding 34` to `godot.py` with a fresh trace. The observed player bounds
-plus 34 world units on each side define the box. Use a larger margin where
-the player sees farther: 165 in Paradise retained the houses along the road.
-Without this option, the writer keeps the selected map intact.
+Add `"padding": 20` to a scene in a recipe, or pass `--padding 20` to
+`godot.py` with a fresh trace. The observed player bounds plus 20 world
+units on each side define the area for local interactions. Without this
+option, the writer keeps the selected map intact.
+
+The profile also casts rays from the camera in all directions, even behind
+the player. It samples every four units of travel or 90 physics ticks,
+using 96 bearings and 12 slopes. The trace stores the eight-unit grid
+cells hit by those rays. Outside the local box, the writer keeps those
+cells and one layer of neighbors. This retains distant scenery on an open
+street without requiring the same large margin inside a courtyard. Older
+traces without `sight` use the box alone.
 
 The cut preserves whole intersecting triangles and brushes, compacts vertex
 and navigation indices and culls distant instanced entities. It leaves the
 player, objective actors, global scripts and non-worldspawn meshes alone.
 `region.counts` in the report gives `[original, retained]` for these sets.
-In one alley trace, the slice kept 2,734 of 10,520 world triangles and 252
-of 896 collision brushes. The player still reached the end of the alley.
+In one courtyard trace, the slice kept 3,964 of 10,520 world triangles
+and 358 of 896 collision brushes. The player still opened the patterned
+door and walked inside.
 
 This pass expects the identity transforms and specific packed ArrayMesh
-format of these Qodot exports. It isn't a visibility solver. Inspect both
+format of these Qodot exports. Collision rays can miss transparent surfaces,
+thin objects or views through doors that weren't opened. Inspect both
 views and play past the checkpoint before choosing a margin. Distant scenery,
 off-route AI and navigation outside the box can change. The box itself isn't
 a physical wall; use the uncut version for unrestricted exploration.
