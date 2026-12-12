@@ -56,6 +56,27 @@
       games()[0].playerY === settled.playerY,
     "Doom continued moving after held-key release",
   );
+  document.getElementById("capture").click();
+  for (let i = 0; i < 100 && document.getElementById("capture").disabled; i++)
+    await sleep(50);
+  const link = new URL(document.getElementById("moment-url").value);
+  const response = await fetch(`/moments/${link.searchParams.get("moment")}`);
+  assert(response.ok, "Shared Doom save must be available");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const saved = document.getElementById("doom").contentWindow.Module.FS.readFile("/moment.dsg");
+  assert(
+    bytes.length === saved.length && bytes.every((b, i) => b === saved[i]),
+    "Shared save differs from native capture",
+  );
+  send("doom", "keydown", "KeyS", "s", 83);
+  await sleep(350);
+  send("doom", "keyup", "KeyS", "s", 83);
+  assert(games()[0].playerY !== settled.playerY, "Must move away before restart");
+  document.getElementById("restart").click();
+  assert(
+    games()[0].playerX === settled.playerX && games()[0].playerY === settled.playerY,
+    "Restart must restore the captured position",
+  );
   await Collage.activate("quake");
   const quakeFrames = games()[1].frames;
   await sleep(600);

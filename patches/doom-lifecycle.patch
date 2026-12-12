@@ -33,7 +33,7 @@ index e5f3a3c..15c863e 100644
              // new network data to be received. So don't stay in here
              // forever - give the menu a chance to work.
 diff --git a/src/doom/d_main.c b/src/doom/d_main.c
-index 9a462e2..0de898f 100644
+index 9a462e2..4474b41 100644
 --- a/src/doom/d_main.c
 +++ b/src/doom/d_main.c
 @@ -124,6 +124,7 @@ boolean storedemo;
@@ -73,13 +73,15 @@ index 9a462e2..0de898f 100644
      I_SetWindowTitle(gamedescription);
      I_GraphicsCheckCommandLine();
      I_SetGrabMouseCallback(D_GrabMouseCallback);
-@@ -446,12 +447,51 @@ void D_DoomLoop(void)
+@@ -446,12 +447,52 @@ void D_DoomLoop(void)
      R_ExecuteSetViewSize();
  
      D_StartGameLoop(); // it's not a loop, just an initializer
 +    main_loop_started = true;
  
-     if (testcontrols) {
+-    if (testcontrols) {
++    // Never reveal the boot level through a pending wipe after a restore.
++    if (testcontrols || gamestate == GS_LEVEL) {
          wipegamestate = gamestate;
      }
  }
@@ -125,9 +127,100 @@ index 9a462e2..0de898f 100644
  //
  //  DEMO LOOP
  //
-@@ -1706,4 +1746,3 @@ void D_DoomMain(void)
+@@ -1706,4 +1747,3 @@ void D_DoomMain(void)
  
      D_DoomLoop(); // never returns
+ }
+-
+diff --git a/src/doom/g_game.c b/src/doom/g_game.c
+index f23586b..1d4719b 100644
+--- a/src/doom/g_game.c
++++ b/src/doom/g_game.c
+@@ -15,6 +15,7 @@
+ // DESCRIPTION:  none
+ //
+
++#include <emscripten/emscripten.h>
+ #include <emscripten/websocket.h>
+ #include <math.h>
+ #include <stdlib.h>
+@@ -1419,6 +1420,55 @@ void G_SaveGame(int slot, char *description)
+     sendsave = true;
+ }
+
++static void WriteSave(char *description)
++{
++    savegame_error = false;
++    P_WriteSaveGameHeader(description);
++    P_ArchivePlayers();
++    P_ArchiveWorld();
++    P_ArchiveThinkers();
++    P_ArchiveSpecials();
++    P_WriteSaveGameEOF();
++}
++
++EMSCRIPTEN_KEEPALIVE int Doom_ClipCapture(void)
++{
++    if (gamestate != GS_LEVEL || gameaction != ga_nothing || !usergame
++        || players[consoleplayer].playerstate != PST_LIVE || demoplayback)
++        return 0;
++
++    save_stream = fopen("/moment.dsg", "wb");
++    if (!save_stream) return 0;
++    WriteSave("Game collage");
++    return fclose(save_stream) == 0 && !savegame_error;
++}
++
++EMSCRIPTEN_KEEPALIVE void Doom_ClipRestore(void)
++{
++    unsigned int i;
++    for (i = 0; i < numlumps; ++i)
++        lumpinfo[i]->observed = false;
++    EM_ASM({ Module['lumps'].length = 0; });
++    menuactive = false;
++    G_LoadGame("/moment.dsg");
++    G_DoLoadGame();
++    wipegamestate = gamestate;
++}
++
++// Expose game fields by name instead of relying on linker addresses.
++EMSCRIPTEN_KEEPALIVE void Doom_ClipStats(void)
++{
++    player_t *p = &players[consoleplayer];
++    EM_ASM({
++        Module['clipStats'] = ({
++            valid: !!$0, level: $1, time: $2, health: $3, armor: $4,
++            kills: $5, loot: $6, secrets: $7, ammo: [$8, $9, $10, $11]
++        });
++    }, gamestate == GS_LEVEL && !paused && !menuactive, gamemap, leveltime,
++       p->health, p->armorpoints, p->killcount, p->itemcount, p->secretcount,
++       p->ammo[0], p->ammo[1], p->ammo[2], p->ammo[3]);
++}
++
+ void G_DoSaveGame(void)
+ {
+     char *savegame_file;
+@@ -1446,16 +1496,7 @@ void G_DoSaveGame(void)
+         }
+     }
+
+-    savegame_error = false;
+-
+-    P_WriteSaveGameHeader(savedescription);
+-
+-    P_ArchivePlayers();
+-    P_ArchiveWorld();
+-    P_ArchiveThinkers();
+-    P_ArchiveSpecials();
+-
+-    P_WriteSaveGameEOF();
++    WriteSave(savedescription);
+
+     // Enforce the same savegame size limit as in Vanilla Doom,
+     // except if the vanilla_savegame_limit setting is turned off.
+@@ -2058,4 +2099,3 @@ boolean G_CheckDemoStatus(void)
+
+     return false;
  }
 -
 diff --git a/src/i_timer.c b/src/i_timer.c
@@ -199,3 +292,60 @@ index 9b3dbb8..20edba6 100644
  
  #endif
 -
+diff --git a/src/w_wad.c b/src/w_wad.c
+index ebf8967..867abc7 100644
+--- a/src/w_wad.c
++++ b/src/w_wad.c
+@@ -19,6 +19,7 @@
+
+
+
++#include <emscripten/emscripten.h>
+ #include <ctype.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -343,6 +344,16 @@ int W_LumpLength(lumpindex_t lump)
+ // Loads the lump into the given buffer,
+ //  which must be >= W_LumpLength().
+ //
++static void ObserveLump(lumpindex_t index)
++{
++    lumpinfo_t *l = lumpinfo[index];
++    if (l->observed) return;
++    l->observed = true;
++    EM_ASM({
++        Module['lumps'].push({index: $0, name: UTF8ToString($1, 8), bytes: $2});
++    }, index, l->name, l->size);
++}
++
+ void W_ReadLump(lumpindex_t lump, void *dest)
+ {
+     int c;
+@@ -354,6 +365,7 @@ void W_ReadLump(lumpindex_t lump, void *dest)
+     }
+
+     l = lumpinfo[lump];
++    ObserveLump(lump);
+
+     V_BeginRead(l->size);
+
+@@ -392,6 +404,7 @@ void *W_CacheLumpNum(lumpindex_t lumpnum, int tag)
+     }
+
+     lump = lumpinfo[lumpnum];
++    ObserveLump(lumpnum);
+
+     // Get the pointer to return.  If the lump is in a memory-mapped
+     // file, we can just return a pointer to within the memory-mapped
+diff --git a/src/w_wad.h b/src/w_wad.h
+index ae5977a..ccf1a29 100644
+--- a/src/w_wad.h
++++ b/src/w_wad.h
+@@ -44,6 +44,7 @@ struct lumpinfo_s
+     int		position;
+     int		size;
+     void       *cache;
++    boolean     observed;
+
+     // Used for hash table lookups
+     lumpindex_t next;

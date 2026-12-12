@@ -30,11 +30,19 @@
         />
         Challenge mode
       </label>
+      <div id="moments" hidden>
+        <button id="capture">Capture moment</button>
+        <button id="restart" hidden>Restart moment</button>
+        <button id="copy" hidden>Copy link</button>
+        <input id="moment-url" aria-label="Moment link" readonly hidden />
+        <span id="moment-status" role="status"></span>
+      </div>
       <details id="diagnostics">
         <summary>Info / log <span id="count">0</span></summary>
         <section aria-label="Runtime diagnostics">
           <p id="runtime-status">Preparing runtimes</p>
           <p id="controls">F1 switches from inside either game.</p>
+          <p id="trace"></p>
           <p id="challenge-status" role="status">
             Challenge mode starts when you enter the collage.
           </p>
@@ -100,6 +108,7 @@
         <h1>Game collage</h1>
         <button id="start" disabled>Loading games…</button>
         <p id="loading" role="status">Fetching game builds and assets.</p>
+        <a id="fresh" href="/" hidden>Start a fresh game</a>
       </div>
     </main>
     <script src="/challenge-rules.js"></script>

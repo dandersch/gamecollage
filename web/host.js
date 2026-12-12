@@ -37,6 +37,62 @@
   const logs = [];
   const $ = (id) => document.getElementById(id);
   const api = (id) => frames[id].contentWindow.Clip;
+  const shared = new URLSearchParams(location.search).get("moment");
+  if (shared !== null) $("challenge-mode").checked = false;
+  const doom = frames.doom.contentWindow;
+  const link = $("moment-url");
+  const status = $("moment-status");
+  let moment;
+
+  function setMoment(bytes, id) {
+    moment = bytes;
+    link.value = `${location.origin}/?moment=${id}`;
+    link.hidden = true;
+    $("restart").hidden = $("copy").hidden = false;
+  }
+  $("capture").onclick = async () => {
+    $("capture").disabled = true;
+    status.textContent = "Saving…";
+    try {
+      const bytes = doom.Doom.capture();
+      doom.focus();
+      const response = await fetch("/moments", {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: bytes,
+      });
+      if (!response.ok) throw Error("Save failed. Try again.");
+      setMoment(bytes, await response.text());
+      status.textContent = "Saved for this session";
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      $("capture").disabled = false;
+    }
+  };
+  $("copy").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(link.value);
+      status.textContent = "Link copied";
+      if (current === "doom") doom.focus();
+    } catch {
+      link.hidden = false;
+      link.select();
+      status.textContent = "Copy the selected link";
+    }
+  };
+  $("restart").onclick = () => {
+    $("challenge-mode").checked = false;
+    ChallengeMode.start();
+    doom.Doom.restore(moment);
+    status.textContent = "Restarted · free play";
+  };
+  $("diagnostics").ontoggle = () => {
+    const lumps = doom.Module?.lumps;
+    if (lumps)
+      $("trace").textContent =
+        `Doom · ${lumps.length} unique WAD entries since boot or restart`;
+  };
   const controls = {
     doom: "DOOM · W/S move · A/D strafe · O/P turn · Space fire · E use · Shift run · Esc menu",
     neverball:
@@ -47,6 +103,7 @@
       "DIABLO · Single Player · Left click move/attack · Right click spell · I inventory · C character · 1–8 belt · Esc menu · Free play only",
   };
   function render() {
+    $("moments").hidden = current !== "doom";
     for (const id of ids) {
       const on = id === current;
       frames[id].classList.toggle("active", on);
@@ -128,7 +185,7 @@
       games: ids.map((id) => api(id)?.snapshot()),
     }),
   };
-  window.addEventListener("message", (e) => {
+  window.addEventListener("message", async (e) => {
     const m = e.data;
     if (
       e.origin !== location.origin ||
@@ -159,13 +216,31 @@
     $(m.id + "-state").textContent = "Ⅱ Resident / paused";
     $("loading").textContent = `${ready.size} / ${ids.length} runtimes ready`;
     if (ready.size === ids.length) {
+      if (shared !== null) {
+        $("fresh").hidden = false;
+        document.querySelector("h1").textContent = "Doom moment";
+        try {
+          if (!/^[a-f0-9]{32}$/.test(shared)) throw Error("Invalid moment link.");
+          const response = await fetch(`/moments/${shared}`);
+          if (!response.ok) throw Error("This moment expired or is unavailable.");
+          setMoment(new Uint8Array(await response.arrayBuffer()), shared);
+          if (failed) return;
+        } catch (error) {
+          $("loading").textContent = error.message;
+          $("start").hidden = true;
+          return;
+        }
+      }
       $("start").disabled = false;
-      $("start").textContent = "Enter the collage →";
-      $("loading").textContent = "Ready. Click to enable game audio.";
+      $("start").textContent = moment ? "Play moment →" : "Enter the collage →";
+      $("loading").textContent = moment
+        ? "Free play · Only load saves from people you trust."
+        : "Ready. Click to enable game audio.";
       render();
     }
   });
   $("start").onclick = () => {
+    if (moment) doom.Doom.restore(moment);
     started = true;
     $("curtain").hidden = true;
     $("switch").disabled = false;

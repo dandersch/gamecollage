@@ -47,7 +47,7 @@ when fewer than two monsters remain. Other feasibility isn't inferred from the
 whole level: Redraw is the escape hatch. Neverball starts the same Easy level as
 before; click to start/retry. Coin value doesn't multiply the pickup count.
 
-## No-rebuild detection
+## Challenge detection
 
 `web/challenge-telemetry.js` separates game-specific observation from the pure
 rules in `challenge-rules.js` and the host controller in `challenge-mode.js`.
@@ -55,23 +55,14 @@ The controller samples only the active game, every 50 ms, outside native call
 stacks, and doesn't sample while host activation is in progress. It uses the
 existing `Collage.activate` lifecycle, with the existing latency logging.
 
-Doom and Quake WASM hashes are checked before any memory observations. A mismatch
-disables challenge mode with a message; manual switching remains available.
-Offsets are only for these exact local artifacts:
-
-| Build | SHA-256 |
-| --- | --- |
-| Doom | `51f6677f5374dfb94fb630b9864a66e480a9fb1d23d24b5417d9a1d7c7d5c1db` |
-| Qwasm | `8406a96dfcf23894cfa45fe004c572752a984177c3ca9b6c46f1f83ffebc4885` |
-
-**Doom:** retained DWARF identifies `players` at `0xec220`. Player fields: health
-`+0x28`, armor `+0x2c`, ammo `+0xa4`, kills/items/secrets `+0xd4/+0xd8/+0xdc`.
-`gamestate=0xec1b4`, `gamemap=0xec1f0`, `leveltime=0xeef6c`, `paused=0xec6b0`,
-`menuactive=0xed288`. Position comes from the existing lifecycle exports, converted
+**Doom:** `Doom_ClipStats` reads player stats and level state directly so a
+rebuild can move the underlying fields without breaking challenges. Position
+comes from the existing lifecycle exports, converted
 from 16.16 fixed point. A movement jump of 256+ units in a sample is discarded as
 a discontinuity rather than courier progress.
 
-**Quake:** stripped binary, no debug symbols or new exports. The contiguous
+**Quake:** the host verifies the WASM SHA-256 before using fixed offsets.
+A mismatch disables challenges but leaves manual switching available. The contiguous
 client stat block was found at `0x3304c` in active E1M1 memory using the initial
 health/ammo signature, and validated against the HUD and actual moving jumps.
 The client base is `0x33030`; offsets match

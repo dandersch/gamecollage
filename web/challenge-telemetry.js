@@ -1,10 +1,6 @@
-// Read-only telemetry for the exact shipped builds. No game binary patches.
+// Doom exports named stats. Quake still requires an exact binary match.
 (() => {
   const builds = {
-    doom: [
-      "doom.wasm",
-      "51f6677f5374dfb94fb630b9864a66e480a9fb1d23d24b5417d9a1d7c7d5c1db",
-    ],
     quake: [
       "qwasm-gl.wasm",
       "8406a96dfcf23894cfa45fe004c572752a984177c3ca9b6c46f1f83ffebc4885",
@@ -63,20 +59,9 @@
         const w = games[id],
           h = w.HEAP32;
         if (id === "doom") {
-          const p = 0xec220,
-            at = (offset) => h[(p + offset) >>> 2];
           const state = w.Clip.snapshot();
           return {
-            valid:
-              h[0xec1b4 >>> 2] === 0 && !h[0xec6b0 >>> 2] && !h[0xed288 >>> 2],
-            level: h[0xec1f0 >>> 2],
-            time: h[0xeef6c >>> 2],
-            health: at(0x28),
-            armor: at(0x2c),
-            kills: at(0xd4),
-            loot: at(0xd8),
-            secrets: at(0xdc),
-            ammo: [0, 1, 2, 3].map((i) => at(0xa4 + i * 4)),
+            ...w.Doom.stats(),
             x: state.playerX / 65536,
             y: state.playerY / 65536,
           };

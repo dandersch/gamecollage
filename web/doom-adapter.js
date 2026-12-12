@@ -19,6 +19,7 @@
 
   window.Module = {
     noInitialRun: true,
+    lumps: [],
     canvas,
     postMainLoop() {
       renderedFrames++;
@@ -68,6 +69,22 @@
           if (!invoke("Doom_ClipReady") || renderedFrames < 3)
             return requestAnimationFrame(awaitMainLoop);
           status.textContent = "";
+          window.Doom = {
+            capture() {
+              if (!invoke("Doom_ClipCapture"))
+                throw Error("Capture during a live Doom level.");
+              return Module.FS.readFile("/moment.dsg");
+            },
+            restore(bytes) {
+              Module.FS.writeFile("/moment.dsg", bytes);
+              invoke("Doom_ClipRestore");
+              canvas.focus();
+            },
+            stats() {
+              invoke("Doom_ClipStats");
+              return Module.clipStats;
+            },
+          };
           window.Clip.install({
             pause() {
               if (!paused) {

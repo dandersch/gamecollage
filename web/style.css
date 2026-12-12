@@ -67,6 +67,18 @@ kbd {
   color: #d4f589;
   margin-right: 5px;
 }
+#moments:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+#capture, #fresh, #moment-status {
+  color: #d4f589;
+}
+#moment-status {
+  font-size: 12px;
+}
 #diagnostics {
   margin-left: auto;
 }

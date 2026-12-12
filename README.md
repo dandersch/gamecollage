@@ -1,6 +1,6 @@
 # Game collage
 
-A small Go static server hosting **Chocolate Doom + Quake + Diablo**, three native games
+A small Go server hosting **Chocolate Doom + Quake + Diablo**, three native games
 ported to WebAssembly. All boot once into persistent same-origin iframes. **F1**
 switches which game is visible, audible, and accepts input. Switching never
 replaces a document, reconstructs a WASM module, or saves/loads game state.
@@ -31,6 +31,27 @@ Optional [startup save presets](docs/startup-presets.md) can replace fresh start
 without rebuilding. Supply native save files; no presets are bundled yet.
 Diablo uses a bounded, best-effort menu continuation attempt rather than a
 native load command. Presets are not reloaded on switches or new challenges.
+
+## Share a playable Doom moment
+
+During a live level, click **Capture moment**, then **Copy link**. Anyone with
+access to the same server can open it and click **Play moment**. **Restart
+moment** returns to the latest capture or shared save in free play. It clears
+active challenges. Neither action reloads the running engine.
+
+Rebuild Doom with `bash scripts/build-doom.sh` if you have an older build.
+The snapshot uses Doom's native save format, including player, world and level
+state. It isn't a frame-exact replay: random sequences and monster targeting
+can change. The recipient still loads the full game. The Go server keeps the
+last 128 distinct saves in memory until restart. Anyone with a link can read
+the save. Use this on a trusted server with trusted players only: the server
+checks size, header and end marker, not the full native save contents.
+
+**Info / log** counts unique WAD entries requested since boot or the latest
+restore. Inspect `document.getElementById("doom").contentWindow.Module.lumps`
+for their indices, names and byte sizes in first-access order. This includes
+preloads and cache lookups, and misses assets used through existing pointers.
+It measures one playthrough, not everything a player might need.
 
 ## Run
 
@@ -98,7 +119,7 @@ amp orb service start collage --command './collage' --port 8080 --portal \
 Use the portal URL printed by that command. The service is supervised. After
 changing Go code, rebuild and run `amp orb service restart collage`. Changes to
 static files require only a browser reload (which intentionally starts a new
-session). The server serves only `web/`, with correct WASM MIME handling.
+session). The server serves `web/` and the `/moments` save API.
 
 ## Try it
 
