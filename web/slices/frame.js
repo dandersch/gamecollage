@@ -54,6 +54,7 @@
       return Clip.fail(document.querySelector("#gate-message").textContent);
     }
     const sample = state();
+    if (sample?.error) return Clip.fail(sample.error);
     // Let Godot's opening camera interpolation settle before freezing.
     if (sample?.position && (window.sceneState ? sample.tick >= 48 : ++warm >= 3)) {
       if (window.deusExViewer) {

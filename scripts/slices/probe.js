@@ -1,6 +1,7 @@
 // Evaluated by the build driver in a standalone browser tab. These samples
 // come from the running simulation, not from the input or rendering layer.
 window.sample = (game = window) => {
+  if (game.sceneState?.error) throw Error(game.sceneState.error);
   if (game.sceneState) return game.sceneState;
   const state = game.deusExViewer?.status();
   if (!state?.ready) return null;

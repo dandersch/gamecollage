@@ -134,6 +134,38 @@ must stay as private as the standalone builds.
 
 ## Godot 3: observe file seeks, follow references, rebuild the pack
 
+### Use a different game without writing a launcher
+
+For an ordinary Godot 3 export, set `engine` to `godot3`, `pack` to a PCK
+path relative to the recipe, `entry` to the `res://` scene, and `actor` to
+the player node path relative to that scene. The observer reads the node's
+world position each physics tick. No game code or editor project is needed.
+The compiler removes the local pack path before publishing the recipe.
+
+For example, export `3d/kinematic_character` and `3d/platformer` from the
+[Godot demos](https://github.com/godotengine/godot-demo-projects/tree/023845b0dd31bd37e8cda16b607b3d979c4f52bb/3d)
+as standalone Linux/X11 PCKs with Godot 3.5.2. Put `kinematic_character-linux.pck`
+and `platformer-linux.pck` together in `.cache/demos/` and run:
+
+```sh
+cp scripts/slices/godot-demos.json .cache/demos/
+python3 scripts/slices/compile.py .cache/platforms --recipe .cache/demos/godot-demos.json
+go run . -dir .cache/platforms/site -addr 127.0.0.1:8080
+# In another terminal:
+bash scripts/slices/check.sh
+```
+
+The example uses two small, mostly single-level games. The compiler kept
+17 of 21 and 49 of 56 resources respectively. Most of their data is needed
+even for a short walk. The same route, frame and switching checks apply.
+Use only trusted games. The WebAssembly engine runs their scripts, including
+any calls they make to browser APIs. It needs a directly playable scene, a
+`Spatial` actor, GLES2-compatible rendering and no mandatory native plugins.
+The mission setup, `approach`, `padding` and `--compact` passes below are
+specific to Cruelty Squad.
+
+### Profile Cruelty Squad by hand
+
 To record Cruelty Squad's first mission, run:
 
 ```sh
@@ -216,8 +248,8 @@ This is a conservative scene slice, not proof of minimality. Preloaded data
 counts as touched even if never displayed. Compressed references and computed
 paths can escape the scan. Check `sceneState` and the console while trying
 different routes in the output. Transitions to omitted maps aren't supported.
-The pack reader targets standalone format-1 Godot 3 exports. The browser
-template, Steam shim and player observer are specific to this game build.
+The pack reader targets standalone format-1 Godot 3 exports. The Steam shim
+and mission observer are specific to this game build.
 
 ## Deus Ex: observe UE1 exports and pack only retained byte ranges
 

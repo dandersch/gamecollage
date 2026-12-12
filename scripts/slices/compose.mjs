@@ -23,6 +23,7 @@ for (const pair of pairs) {
       throw Error(`Missing moment: ${scene.id}`);
     }
     delete scene.moment; // The original save path belongs only in the local recipe.
+    delete scene.pack;
     delete scene.approach;
     scene.cover = readdirSync(dir).includes("cover.webp");
     const files = entries.filter(f => f.isFile()).map(f => join(f.parentPath, f.name))

@@ -1,0 +1,22 @@
+[
+  {
+    "id": "platforms",
+    "title": "Platforms",
+    "scenes": [
+      {
+        "id": "cubio", "game": "Kinematic Character 3D", "title": "Cubio",
+        "engine": "godot3", "pack": "kinematic_character-linux.pck",
+        "entry": "res://level.tscn", "actor": "Cubio",
+        "goal": "Move forward across the tiles", "axis": 0, "target": -2.5,
+        "route": [{ "keys": "W", "axis": 0, "target": -2.6 }]
+      },
+      {
+        "id": "stage", "game": "3D Platformer", "title": "Stage",
+        "engine": "godot3", "pack": "platformer-linux.pck",
+        "entry": "res://stage/stage.tscn", "actor": "Player",
+        "goal": "Run forward into the valley", "axis": 0, "target": -3,
+        "route": [{ "keys": "W", "axis": 0, "target": -2.9 }]
+      }
+    ]
+  }
+]

@@ -3,8 +3,8 @@
 (async () => {
   const frames = [...document.querySelectorAll("iframe")];
   const docs = frames.map(f => f.contentDocument);
-  const [first, second] = frames.map(f => f.id);
-  const win = id => document.getElementById(id).contentWindow;
+  const [first, second] = frames.map(f => f.dataset.scene);
+  const win = id => frames.find(f => f.dataset.scene === id).contentWindow;
   const game = id => win(id).Clip.snapshot();
   const assert = (condition, why) => { if (!condition) throw Error(why); };
   async function until(predicate, why) {
@@ -39,7 +39,7 @@
   }
   frames.forEach((frame, i) => {
     assert(frame.contentDocument === docs[i], "Scene reloaded");
-    const state = game(frame.id), misses = frame.contentWindow.packageTrace?.().misses;
+    const state = game(frame.dataset.scene), misses = frame.contentWindow.packageTrace?.().misses;
     assert(!state.error && !state.renderErrors && !misses?.length, JSON.stringify({ state, misses }));
   });
   const blocks = frames.flatMap(f => f.contentWindow.performance.getEntriesByType("resource"))

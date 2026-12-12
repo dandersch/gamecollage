@@ -16,7 +16,7 @@ from threading import Thread
 
 
 HERE = Path(__file__).resolve().parent
-GODOT = HERE.parent / 'prepare-cruelty-squad.sh'
+GODOT = HERE.parent / 'prepare-godot.sh'
 DEUS = HERE / 'deus.mjs'
 
 
@@ -59,7 +59,7 @@ def playing(directory):
             browser('open', 'about:blank')
             browser('set', 'viewport', '512', '288', '2')
             browser('open', url)
-            ready = 'window.sceneState?.tick >= 48 || window.deusExViewer?.status().ready'
+            ready = 'window.sceneState?.error || window.sceneState?.tick >= 48 || window.deusExViewer?.status().ready'
             try:
                 browser('wait', '--fn', ready)
             except subprocess.CalledProcessError:
@@ -138,20 +138,28 @@ def compile_scene(scene, args, output, work):
     print(f'Profiling {name}: {entry}', flush=True)
     trace = work / f'{name}.json'
     before, after = work / f'{name}-source.png', work / f'{name}-slice.png'
-    godot = scene['game'] == 'Cruelty Squad'
+    cruelty = scene['game'] == 'Cruelty Squad'
+    godot = cruelty or scene.get('engine') == 'godot3'
     approach, route = scene.get('approach'), scene.get('route')
-    deus = ['node', DEUS, args.deus, entry]
-    if 'moment' in scene:
-        if scene['game'] != 'Deus Ex' or approach:
-            raise ValueError(f'{name}: a moment replaces the approach and requires Deus Ex')
-        deus.extend(['--save', args.recipe.parent / scene['moment']])
+    if 'moment' in scene and (godot or approach):
+        raise ValueError(f'{name}: a moment replaces the approach and requires Deus Ex')
     with TemporaryDirectory(dir=work) as temp:
         profile = Path(temp) / 'profile'
         if godot:
-            level = Path(entry).stem
-            subprocess.run(['bash', GODOT, args.pack, profile, level], check=True,
+            if not cruelty and (approach or 'padding' in scene):
+                raise ValueError(f'{name}: spatial cutting and repositioning require the Qodot adapter')
+            source = args.pack if cruelty else args.recipe.parent / scene['pack']
+            if not source:
+                raise ValueError('missing Cruelty Squad pack')
+            actor = '--cruelty-squad' if cruelty else scene['actor']
+            subprocess.run(['bash', GODOT, source, profile, entry, actor], check=True,
                            env=dict(os.environ, TRACE='1'))
         elif scene['game'] == 'Deus Ex':
+            if not args.deus:
+                raise ValueError('missing Deus Ex directory')
+            deus = ['node', DEUS, args.deus, entry]
+            if 'moment' in scene:
+                deus.extend(['--save', args.recipe.parent / scene['moment']])
             if approach:
                 # SaveCurrentLevel renumbers objects. Profile the saved world
                 # in a clean browser, never reuse offsets from the approach.
@@ -173,12 +181,12 @@ def compile_scene(scene, args, output, work):
         options = ['--padding', str(scene['padding'])] if 'padding' in scene else []
         if approach:
             options.extend(['--spawn', *map(str, reference['start']['position'])])
-        if args.compact:
-            options.append('--compact')
-        subprocess.run([sys.executable, HERE / 'godot.py', args.pack, pack, trace,
-                        '--boundary', 'res://Levels/*.tscn', '--boundary', 'res://Cutscenes/*.tscn',
-                        *options], check=True)
-        subprocess.run(['bash', GODOT, pack, output, level], env=dict(os.environ, TRACE='0'), check=True)
+        if cruelty:
+            options.extend(['--boundary', 'res://Levels/*.tscn', '--boundary', 'res://Cutscenes/*.tscn'])
+            if args.compact:
+                options.append('--compact')
+        subprocess.run([sys.executable, HERE / 'godot.py', source, pack, trace, *options], check=True)
+        subprocess.run(['bash', GODOT, pack, output, entry, actor], env=dict(os.environ, TRACE='0'), check=True)
     else:
         subprocess.run([*deus, output, trace], check=True)
     candidate = capture(output, after, route=route)
@@ -194,8 +202,8 @@ def compile_scene(scene, args, output, work):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('pack', type=Path, help='crueltysquad.pck')
-    parser.add_argument('deus', type=Path, help='Deus Ex install directory')
+    parser.add_argument('pack', type=Path, nargs='?', help='crueltysquad.pck')
+    parser.add_argument('deus', type=Path, nargs='?', help='Deus Ex install directory')
     parser.add_argument('destination', type=Path, help='new private build directory')
     parser.add_argument('--recipe', type=Path, default=HERE / 'pairs.json')
     parser.add_argument('--compact', action='store_true', help='trim Cruelty Squad music and UI font preloads')

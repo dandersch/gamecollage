@@ -18,6 +18,7 @@ function library(pairs) {
     });
     $("pairs").append(card);
   });
+  $("source").hidden = !$("source").hasAttribute("href");
   $("library").hidden = false;
   $("curtain").hidden = true;
 }
@@ -114,7 +115,7 @@ function play({ title, scenes }, index) {
   for (const scene of scenes) {
     const frame = scene.frame = document.createElement("iframe");
     frame.title = `${scene.game} · ${scene.title}`;
-    frame.id = scene.id;
+    frame.dataset.scene = scene.id;
     frame.inert = true;
     frame.allow = "autoplay";
     frame.src = `${scene.id}/?id=${scene.id}`;
