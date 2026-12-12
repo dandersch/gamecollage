@@ -1,0 +1,169 @@
+"""Trace installed games, repack each scene, compare it to the source and compose a site."""
+
+import argparse
+from contextlib import contextmanager
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
+from math import dist, hypot
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+
+
+HERE = Path(__file__).resolve().parent
+GODOT = HERE.parent / 'prepare-cruelty-squad.sh'
+DEUS = HERE / 'deus.mjs'
+
+
+class LocalFiles(SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == '/favicon.ico':
+            self.send_response(204)
+            self.end_headers()
+        else:
+            super().do_GET()
+
+    def log_request(self, *args):
+        pass
+
+
+@contextmanager
+def preview(directory):
+    # Never serve the installation root or expose a profiling origin on the LAN.
+    handler = partial(LocalFiles, directory=str(directory))
+    with ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield f'http://127.0.0.1:{server.server_port}/'
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def browser(*args):
+    return subprocess.check_output(['agent-browser', '--session', f'trace-{os.getpid()}', *args],
+                                   env=dict(os.environ, AGENT_BROWSER_DEFAULT_TIMEOUT='150000'),
+                                   text=True, timeout=180)
+
+
+def capture(directory, screenshot, trace=None):
+    with preview(directory) as url:
+        try:
+            browser('open', 'about:blank')
+            browser('set', 'viewport', '512', '288', '2')
+            browser('open', url)
+            ready = 'window.sceneState?.tick >= 48 || window.deusExViewer?.status().ready'
+            try:
+                browser('wait', '--fn', ready)
+            except subprocess.CalledProcessError:
+                # A synchronous WASM boot can outlast CDP's 30 s evaluation.
+                if browser('eval', f'Boolean({ready})').strip() != 'true':
+                    print(browser('console')[-2000:], file=sys.stderr)
+                    raise
+            browser('eval', (HERE / 'probe.js').read_text())
+            browser('eval', 'sample()')
+            browser('screenshot', screenshot.resolve())
+            samples = json.loads(browser('eval', 'probe()'))
+            if trace:
+                trace.write_text(browser('eval', 'window.packTrace ? packTrace() : packageTrace()'))
+            else:
+                misses = json.loads(browser('eval', 'window.packageTrace?.().misses ?? []'))
+                if misses:
+                    raise ValueError(f'omitted exports read during playback: {misses[:5]}')
+            return samples
+        finally:
+            browser('close')
+
+
+def check(entry, source, candidate):
+    directions = []
+    for run in (source, candidate):
+        a, b = run['start'], run['end']
+        if a['scene'] != entry or b['scene'] != entry or b['tick'] <= a['tick']:
+            raise ValueError(f'wrong or stalled scene: {run}')
+        delta = [y - x for x, y in zip(a['position'], b['position'], strict=True)]
+        length = hypot(*delta)
+        if length < 0.25:
+            raise ValueError(f'no player movement: {run}')
+        directions.append([v / length for v in delta])
+    a, b = source['start'], candidate['start']
+    if dist(a['position'], b['position']) > 0.5 or a.get('health') != b.get('health'):
+        raise ValueError(f'spawn mismatch: {a} vs {b}')
+    # Software rendering changes elapsed time per frame, hence distance.
+    if dist(*directions) > 0.5:
+        raise ValueError(f'movement direction changed: {directions}')
+
+
+def frame_difference(before, after):
+    frames = [subprocess.check_output(['magick', path, '-depth', '8', 'rgb:-']) for path in (before, after)]
+    return sum(abs(a - b) for a, b in zip(*frames, strict=True)) / (255 * len(frames[0]))
+
+
+def compile_scene(scene, args, output, work):
+    entry, name = scene['entry'], scene['id']
+    print(f'Profiling {name}: {entry}', flush=True)
+    trace = work / f'{name}.json'
+    before, after = work / f'{name}-source.png', work / f'{name}-slice.png'
+    godot = scene['game'] == 'Cruelty Squad'
+    with TemporaryDirectory(dir=work) as temp:
+        profile = Path(temp) / 'profile'
+        if godot:
+            level = Path(entry).stem
+            subprocess.run(['bash', GODOT, args.pack, profile, level], check=True,
+                           env=dict(os.environ, TRACE='1'))
+        elif scene['game'] == 'Deus Ex':
+            subprocess.run(['node', DEUS, args.deus, entry, profile], check=True)
+        else:
+            raise ValueError(f"no launcher for {scene['game']}")
+        reference = capture(profile, before, trace)
+
+    if godot:
+        output.mkdir()
+        pack = output / 'godot.pck'
+        subprocess.run([sys.executable, HERE / 'godot.py', args.pack, pack, trace,
+                        '--boundary', 'res://Levels/*.tscn', '--boundary', 'res://Cutscenes/*.tscn'], check=True)
+        subprocess.run(['bash', GODOT, pack, output, level], env=dict(os.environ, TRACE='0'), check=True)
+    else:
+        subprocess.run(['node', DEUS, args.deus, entry, output, trace], check=True)
+    candidate = capture(output, after)
+    error = frame_difference(before, after)
+    results = {'reference': reference, 'slice': candidate, 'meanAbsoluteRgbError': error}
+    (work / f'{name}-comparison.json').write_text(json.dumps(results, indent=2) + '\n')
+    check(entry, reference, candidate)
+    if error > 0.04:
+        raise ValueError(f'{name}: starting frames differ by {error:.2%}; inspect {before} and {after}')
+    subprocess.run(['magick', after, '-quality', '82', output / 'cover.webp'], check=True)
+    print(f'Checked {name}: spawn, movement and {error:.2%} mean RGB error', flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('pack', type=Path, help='crueltysquad.pck')
+    parser.add_argument('deus', type=Path, help='Deus Ex install directory')
+    parser.add_argument('destination', type=Path, help='new private build directory')
+    parser.add_argument('--recipe', type=Path, default=HERE / 'pairs.json')
+    args = parser.parse_args()
+    scenes = args.destination / 'scenes'
+    work = args.destination / 'evidence'
+    site = args.destination / 'site'
+    args.destination.mkdir(parents=True)
+    scenes.mkdir()
+    work.mkdir()
+    for pair in json.loads(args.recipe.read_text()):
+        for scene in pair['scenes']:
+            name = scene['id']
+            if not name.isascii() or not name.replace('-', '').isalnum():
+                raise ValueError(f'invalid scene id: {name}')
+            if not (scenes / name).exists():
+                compile_scene(scene, args, scenes / name, work)
+    subprocess.run(['node', HERE / 'compose.mjs', scenes, site, args.recipe], check=True)
+    print(f'Serve only {site}. Compare source and slice screenshots and traces in {work}.')
+
+
+if __name__ == '__main__':
+    main()

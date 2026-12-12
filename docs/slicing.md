@@ -5,6 +5,40 @@ compiled scripts. The repo contains only the tools. Use a separate output
 directory for each scene, outside the input tree. For asset-free tests run
 `python3 -B -m unittest discover -s scripts/slices` (Python 3.11+).
 
+## Build from two installations
+
+On Linux, install Python 3.11+, Node 22.12+, npm, rustup, `agent-browser`
+with Chrome, ImageMagick 7, curl and unzip. Run the engine build once, then
+give the compiler the two inputs and a **new** build directory:
+
+```sh
+bash scripts/build-deus-ex.sh
+python3 scripts/slices/compile.py '/path/to/Cruelty Squad/crueltysquad.pck' \
+  '/path/to/Deus Ex' .cache/build
+go run . -dir .cache/build/site -addr 127.0.0.1:8080
+# In another terminal:
+bash scripts/slices/check.sh
+```
+
+The compiler opens each source on a temporary loopback server, walks forward,
+records its reads and rebuilds it. A fresh browser on a new origin runs the
+same probe with access only to the slice. `evidence/` keeps each trace,
+pair of screenshots and comparison. `scenes/` keeps the standalone builds.
+Serve only `site/`. A failed build leaves the evidence for inspection.
+
+The comparison checks scene identity, starting position, health when
+available, advancing simulation and movement in the same direction. It stops
+if the mean absolute difference across 8-bit RGB channels in the opening
+frames exceeds 4% of full scale. This is a smoke test: it tolerates animation
+and frame-rate differences and can miss small defects. Both runs use the
+browser engine. They do not measure fidelity against native Windows playback.
+
+Use `--recipe my-pairs.json` with a copy of `scripts/slices/pairs.json` to
+try different maps in the supported games. Use the manual steps below for
+routes the forward probe can't cover. The compiler reuses the two engines'
+own serializers and readers; a new engine still needs a compatible browser
+runtime, a way to observe dependencies and a writer for its slice format.
+
 ## Compose the two collages
 
 Use the procedures below with these scene names and destinations. The last
