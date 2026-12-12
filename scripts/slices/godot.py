@@ -99,10 +99,11 @@ class Pack:
             try:
                 output.write(self.header + struct.pack('<I', len(paths)))
                 for name, path in paths.items():
-                    entry = self.entries[name]
                     if name in replacements:
                         payload = replacements[name]
                         entry = Entry(offset, len(payload), hashlib.md5(payload).digest())
+                    else:
+                        entry = self.entries[name]
                     output.write(struct.pack('<I', len(path)) + path)
                     output.write(struct.pack('<QQ16s', offset, entry.size, entry.digest))
                     offset += entry.size + (-entry.size % 16)
@@ -124,14 +125,19 @@ def main():
     parser.add_argument('--boundary', action='append', default=[],
                         help='only include observed files matching this resource glob')
     parser.add_argument('--padding', type=float, help='cut Qodot geometry to the player bounds plus this margin')
+    parser.add_argument('--compact', action='store_true', help='trim Cruelty Squad music and UI font preloads')
     args = parser.parse_args()
     traces = [json.loads(path.read_text()) for path in args.trace]
     scene = traces[0]['scene']
     replacements = {}
     region = None
+    media = None
     with args.pack.open('rb') as source:
         pack = Pack(source)
         selected = pack.select(traces, scene, args.boundary)
+        if args.compact:
+            from cruelty import compact_media
+            media = compact_media(pack, selected, traces, replacements)
         if args.padding is not None:
             box = trace_box(traces, args.padding)
             replacements[scene], counts = cut_scene(pack.read(scene), box)
@@ -139,7 +145,7 @@ def main():
         pack.write(selected, args.output, replacements)
     report = {
         'scene': scene, 'sourceBytes': pack.size, 'outputBytes': args.output.stat().st_size,
-        'sourceCount': len(pack.entries), 'boundaries': args.boundary, 'region': region,
+        'sourceCount': len(pack.entries), 'boundaries': args.boundary, 'region': region, 'media': media,
         'resources': [{'path': name, 'via': via,
                        'bytes': len(replacements[name]) if name in replacements else pack.entries[name].size}
                       for name, via in selected.items()],

@@ -84,6 +84,8 @@ def check(entry, source, candidate):
     directions = []
     for run in (source, candidate):
         a, b = run['start'], run['end']
+        if a.get('error') or b.get('error'):
+            raise ValueError(a.get('error') or b.get('error'))
         if a['scene'] != entry or b['scene'] != entry or b['tick'] <= a['tick']:
             raise ValueError(f'wrong or stalled scene: {run}')
         delta = [y - x for x, y in zip(a['position'], b['position'], strict=True)]
@@ -94,6 +96,9 @@ def check(entry, source, candidate):
     a, b = source['start'], candidate['start']
     if dist(a['position'], b['position']) > 0.5 or a.get('health') != b.get('health'):
         raise ValueError(f'spawn mismatch: {a} vs {b}')
+    if (a.get('mission') != b.get('mission') or
+            set(source['end'].get('music', [])) != set(candidate['end'].get('music', []))):
+        raise ValueError('mission or audio streams changed')
     # Software rendering changes elapsed time per frame, hence distance.
     if dist(*directions) > 0.5:
         raise ValueError(f'movement direction changed: {directions}')
@@ -130,10 +135,12 @@ def compile_scene(scene, args, output, work):
     if godot:
         output.mkdir()
         pack = output / 'godot.pck'
-        region = ['--padding', str(scene['padding'])] if 'padding' in scene else []
+        options = ['--padding', str(scene['padding'])] if 'padding' in scene else []
+        if args.compact:
+            options.append('--compact')
         subprocess.run([sys.executable, HERE / 'godot.py', args.pack, pack, trace,
                         '--boundary', 'res://Levels/*.tscn', '--boundary', 'res://Cutscenes/*.tscn',
-                        *region], check=True)
+                        *options], check=True)
         subprocess.run(['bash', GODOT, pack, output, level], env=dict(os.environ, TRACE='0'), check=True)
     else:
         subprocess.run([*deus, output, trace], check=True)
@@ -154,6 +161,7 @@ def main():
     parser.add_argument('deus', type=Path, help='Deus Ex install directory')
     parser.add_argument('destination', type=Path, help='new private build directory')
     parser.add_argument('--recipe', type=Path, default=HERE / 'pairs.json')
+    parser.add_argument('--compact', action='store_true', help='trim Cruelty Squad music and UI font preloads')
     args = parser.parse_args()
     scenes = args.destination / 'scenes'
     work = args.destination / 'evidence'

@@ -111,6 +111,22 @@ observed scenes in those branches, without cutting off dependencies elsewhere.
 other entries name the first parent that brought them in. The new PCK has
 its own directory and checksummed payloads. It doesn't fetch missing entries.
 
+### Trim mission preloads
+
+Install `fonttools==4.69.1` in the Python environment and add `--compact`
+to `compile.py` or `godot.py` for Cruelty Squad. Direct launches look up
+the mission in `Global.LEVEL_META` so they don't play the headquarters
+soundtrack. The observer records Vorbis streams assigned to 2D mixer
+channels. The writer keeps the union across traces, plus songs referenced
+outside the manager. Instead of deleting the other preloads and breaking
+script initialization, it supplies a marked, silent sample. Assigning one
+of those samples fails the comparison and stops the player. Record a longer
+trace or turn off `--compact` for routes that trigger different music.
+
+This mode also subsets the ExtB font to the Basic Multilingual Plane. Skip
+it if you need supplementary characters. The compiler compares mission and
+stream paths, not decoded waveforms or all possible UI text.
+
 ### Cut a smaller region inside a Qodot scene
 
 Add `"padding": 34` to the Pharmakokinetiks scene in a recipe, or pass

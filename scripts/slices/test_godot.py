@@ -4,6 +4,7 @@ import struct
 import tempfile
 import unittest
 
+from cruelty import compact_media
 from godot import Pack
 
 
@@ -60,6 +61,30 @@ class PackTest(unittest.TestCase):
             output = Pack(f)
             self.assertEqual({name: output.read(name) for name in output.entries},
                              self.data | {self.scene: b'cut'})
+
+    def test_compact_keeps_either_trace_and_non_manager_references(self):
+        songs = [f'res://Sfx/Music/{s}.ogg' for s in ('first', 'second', 'radio', 'unused')]
+        data = {'res://Entities/Game_Manager.gdc': '\0'.join(songs).encode(),
+                self.scene: songs[2].encode()}
+        for i, song in enumerate(songs):
+            data[song + '.import'] = f'path="res://{i}.oggstr"'.encode()
+            data[f'res://{i}.oggstr'] = song.encode()
+        with self.source.open('rb') as f:
+            Pack(f).write(data, self.output, data)
+        with self.output.open('rb') as f:
+            selected, replacements = dict.fromkeys(data), {}
+            pack = Pack(f)
+            with self.assertRaisesRegex(ValueError, 'music'):
+                compact_media(pack, selected, [{}], replacements)
+            compact_media(pack, selected, [{'music': [song]} for song in songs[:2]], replacements)
+            pack.write(selected, self.source, replacements)
+        with self.source.open('rb') as f:
+            pack = Pack(f)
+            for i in range(3):
+                self.assertEqual(pack.read(f'res://{i}.oggstr'), songs[i].encode())
+            self.assertNotIn('res://3.oggstr', pack.entries)
+            stub, = pack.dependencies(songs[3] + '.import')
+            self.assertIn(b'collage:omitted', pack.read(stub))
 
     def test_reject_wrong_trace_and_incomplete_boot(self):
         with self.source.open('rb') as f:
