@@ -54,6 +54,11 @@ if (window.packSeeks) {
 
 // The desktop game tries to capture the pointer before the first gesture.
 const canvas = document.getElementById("canvas");
+const lock = canvas.requestPointerLock?.bind(canvas);
+canvas.requestPointerLock = () => {
+  if (navigator.userActivation?.isActive === false) return;
+  return lock?.()?.catch(error => console.warn("Mouse capture unavailable", error));
+};
 canvas.addEventListener("click", () => {
   if (!document.pointerLockElement) canvas.requestPointerLock();
 });

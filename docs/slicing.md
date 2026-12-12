@@ -5,6 +5,44 @@ compiled scripts. The repo contains only the tools. Use a separate output
 directory for each scene, outside the input tree. For asset-free tests run
 `python3 -B -m unittest discover -s scripts/slices` (Python 3.11+).
 
+## Compose the two collages
+
+Use the procedures below with these scene names and destinations. The last
+column is the game data retained in one test build, not a download estimate
+including browser engines or compression.
+
+| Destination under `.cache/scenes/` | Launch argument | Game data |
+| --- | --- | ---: |
+| `paradise` | `Level2` | 211 MB of 535 MB |
+| `island` | `01_NYC_UNATCOIsland` | 99 MB of 738 MB |
+| `training` | `00_Training` | 83 MB of 738 MB |
+| `pharma` | `Level1` | 200 MB of 535 MB |
+
+Optionally put a screenshot named `cover.webp` in each scene directory.
+Only include files you intend to serve. Build the site, then serve that
+directory alone:
+
+```sh
+node scripts/slices/compose.mjs .cache/scenes .cache/pairs
+go run . -dir .cache/pairs -addr 127.0.0.1:8080
+```
+
+On a desktop browser, choose a pair and click Play once both scenes are
+ready. Use WASD and click for mouse look. After hours cuts at a point on
+the path; in Liberty Island, walk along the dock until Paul talks to you.
+In Orientation, walk up to the door, right-click, then walk through. Finish
+by leaving the alley. F1 switches at any time. Switches release held inputs,
+suspend audio and freeze animation frames and clocks in the inactive scene.
+Both engines stay in memory. Restart reloads both. This pause method requires
+main-thread, frame-driven engines; timers and workers are not suspended.
+
+`scripts/slices/pairs.json` defines the scene order and checkpoint conditions.
+`bash scripts/slices/check.sh` drives both routes with agent-browser against
+the running server. It checks that the native conversation and door actually
+trigger, the inactive frame stays frozen, audio follows focus, and neither
+engine reloads on repeated switches. Pass the site URL as the first argument
+for a different port.
+
 ## Godot 3: observe file seeks, follow references, rebuild the pack
 
 To record Cruelty Squad's first mission, run:

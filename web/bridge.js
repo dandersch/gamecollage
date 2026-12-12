@@ -6,6 +6,7 @@
     frames = 0;
   const keys = new Map(),
     buttons = new Map(),
+    pointers = new Map(),
     contexts = [];
   const releases = new WeakSet();
   const id =
@@ -71,6 +72,9 @@
     if (event.type === "keyup") keys.delete(event.code);
     if (event.type === "mousedown") buttons.set(event.button, event);
     if (event.type === "mouseup") buttons.delete(event.button);
+    if (event.type === "pointerdown") pointers.set(event.pointerId, event);
+    if (event.type === "pointerup" || event.type === "pointercancel")
+      pointers.delete(event.pointerId);
   }
   for (const type of [
     "keydown",
@@ -84,6 +88,7 @@
     "wheel",
     "pointerdown",
     "pointerup",
+    "pointercancel",
     "pointermove",
     "touchstart",
     "touchmove",
@@ -103,12 +108,22 @@
       releases.add(up);
       (e.target || document).dispatchEvent(up);
     }
+    for (const e of pointers.values()) {
+      const cancel = new PointerEvent("pointercancel", {
+        pointerId: e.pointerId,
+        pointerType: e.pointerType,
+        bubbles: true,
+      });
+      releases.add(cancel);
+      (e.target || document).dispatchEvent(cancel);
+    }
     for (const e of buttons.values()) {
       const up = new MouseEvent("mouseup", { button: e.button, bubbles: true });
       releases.add(up);
       (e.target || document).dispatchEvent(up);
     }
     keys.clear();
+    pointers.clear();
     buttons.clear();
   }
   window.Clip = {

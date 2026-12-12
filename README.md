@@ -53,6 +53,14 @@ for their indices, names and byte sizes in first-access order. This includes
 preloads and cache lookups, and misses assets used through existing pointers.
 It measures one playthrough, not everything a player might need.
 
+## Collages from installed games
+
+[Build two playable collages](docs/slicing.md) from your copies of Cruelty
+Squad and Deus Ex (2000). **After hours** pairs Paradise with Liberty Island;
+**Orientation** pairs UNATCO Training with Pharmakokinetiks. Both cut between
+live scenes at gameplay checkpoints. They have their own static site and
+require neither the original installations nor a game server at playback.
+
 ## Standalone browser experiments
 
 These launch separately from the collage. Both still need your game files.

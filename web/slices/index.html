@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Game collage</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="style.css" />
+    <script src="player.js" type="module"></script>
+  </head>
+  <body>
+    <main id="library" hidden>
+      <div class="mast"><span class="mark" aria-hidden="true"></span> Game collage</div>
+      <h1>Pick a collage</h1>
+      <p>Play two scenes back to back. Reach a checkpoint to switch, or press <kbd>F1</kbd> anytime.</p>
+      <nav id="pairs" aria-label="Collages"></nav>
+      <footer>
+        <span>Desktop · Keyboard &amp; mouse</span>
+        <a id="source">Deus Ex runtime source</a>
+      </footer>
+    </main>
+    <main id="player" hidden>
+      <header>
+        <a href="./" class="back" aria-label="Back to collages">←</a>
+        <nav id="tabs" aria-label="Scenes"></nav>
+        <button id="switch" disabled><kbd>F1</kbd> Switch</button>
+        <button id="restart" title="Reload both scenes">Restart</button>
+      </header>
+      <div id="stage"></div>
+      <footer>
+        <label><input type="checkbox" id="auto" checked /> Auto-switch</label>
+        <strong id="goal" role="status"></strong>
+        <span class="hint">WASD move · Click to look · Esc release</span>
+      </footer>
+    </main>
+    <section id="curtain">
+      <div id="loading">
+        <div class="kicker" id="number">Game collage</div>
+        <h2 id="title">Opening collection…</h2>
+        <div id="progress" aria-live="polite"></div>
+        <button id="start" disabled>Loading scenes…</button>
+        <a class="return" href="./">Back to collages</a>
+      </div>
+    </section>
+    <template id="card">
+      <a class="card">
+        <div class="art"><div></div><div></div></div>
+        <div class="card-body">
+          <div class="kicker"></div>
+          <h2></h2>
+          <div class="line"></div>
+          <div class="line"></div>
+          <span class="play" aria-hidden="true">▶</span>
+        </div>
+      </a>
+    </template>
+  </body>
+</html>
