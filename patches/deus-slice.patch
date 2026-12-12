@@ -1,0 +1,39 @@
+diff --git a/src/unreal/assets.mjs b/src/unreal/assets.mjs
+--- a/src/unreal/assets.mjs
++++ b/src/unreal/assets.mjs
+@@ -76,6 +76,7 @@
+         const input = await file.read();
+         const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+         const pkg = parsePackage(bytes);
++        file.file?.observeExports?.(pkg.exports);
+         pkg.nameSpelling = this.nameSpelling;
+         // a startup package's names are entered once, for the life of the store; a map's enter when its level begins (createGame: LoadMap) and DeusExConText's when a
+         // level's start loads it (prepareConversations), not when this cache first parses them (name-spelling.mjs)
+diff --git a/src/runtime/script-datalink-live.mjs b/src/runtime/script-datalink-live.mjs
+--- a/src/runtime/script-datalink-live.mjs
++++ b/src/runtime/script-datalink-live.mjs
+@@ -144,8 +144,9 @@
+     else if(kind==='State')await runtime.prepareState(deusEx,index);
+   }
+   if(!spawnWorldPrepared)await prepareLiveActorSpawnWorld({runtime,engine,deusEx,level,levelInfo});
+-  const catalog=await loadTrainingDataLinkCatalog(assets);
+-  await runtime.prepareDynamicLoadObject(catalog.speaker.portrait.objectName);
++  // Training's diagnostic catalog is absent in a slice of another mission.
++  const catalog=assets.files.has('00_training')?await loadTrainingDataLinkCatalog(assets):null;
++  if(catalog)await runtime.prepareDynamicLoadObject(catalog.speaker.portrait.objectName);
+   // Login's original ConBindEvents supplies all of the player's conversations.
+   // Mission00.Timer also starts DataLinks (for example DL_Lockpick after crate
+   // destruction), so the map's 18 trigger routes are not a preparation boundary.
+@@ -184,10 +185,10 @@
+     }
+   }
+   for(const name of portraitNames)
+-    if(portraits.exportsByPath.has(name.toLowerCase())&&`infoportraits.${name.toLowerCase()}`!==catalog.speaker.portrait.objectName.toLowerCase())
++    if(portraits.exportsByPath.has(name.toLowerCase())&&`infoportraits.${name.toLowerCase()}`!==catalog?.speaker.portrait.objectName.toLowerCase())
+       await runtime.prepareDynamicLoadObject(`InfoPortraits.${name}`);
+   const routes=[];
+-  for(const route of catalog.routes){
++  for(const route of catalog?.routes??[]){
+     const conversation=await runtime.objects.resolve(conText,route.conversation.exportIndex);
+     await runtime.prepareObject(conversation);
+     const speech=get(runtime,conversation,'eventList');await runtime.prepareObject(speech);

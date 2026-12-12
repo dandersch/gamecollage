@@ -45,3 +45,54 @@ paths can escape the scan. Check `sceneState` and the console while trying
 different routes in the output. Transitions to omitted maps aren't supported.
 The pack reader targets standalone format-1 Godot 3 exports. The browser
 template, Steam shim and player observer are specific to this game build.
+
+## Deus Ex: observe UE1 exports and pack only retained byte ranges
+
+Build the pinned [deus_ex_web](https://github.com/Rydgel/deus_ex_web) browser
+runtime with Node 22.12+, npm and rustup. Choose a map by its exact basename
+without `.dx`. The profiling directory links to the source data. Never serve
+it publicly.
+
+```sh
+bash scripts/build-deus-ex.sh
+GAME='/path/to/Deus Ex'
+MAP=01_NYC_UNATCOIsland
+node scripts/slices/deus.mjs "$GAME" "$MAP" .cache/island-profile
+go run . -addr 127.0.0.1:8081 -dir .cache/island-profile
+```
+
+Play through the area. In Chrome DevTools, verify
+`deusExViewer.status().mode === 'play'` (Inspect mode is just a map viewer).
+Save `copy(JSON.stringify(packageTrace()))` as `.cache/island.json`. Stop
+the profiling server. Use a fresh destination for each build:
+
+```sh
+node scripts/slices/deus.mjs "$GAME" "$MAP" .cache/island .cache/island.json
+go run . -addr 127.0.0.1:8082 -dir .cache/island
+node --test scripts/slices/*.test.mjs
+```
+
+The reader records file opens and zero-based export indices when the runtime
+looks up an object's serialized offset. It captures both rendering and
+simulation by running them in the same browser frame. The engine patch also
+skips the Training diagnostic catalog if its map isn't installed. Without
+that change the runtime silently falls back to Inspect on Liberty Island.
+The generated site includes the engine's AGPL license, original source
+archive, patch and build command. DLL names participate in package lookup;
+the build never reads their contents.
+
+`scene.json` records each retained file's source hash and original byte
+ranges. The slicer keeps one map, the package tables, executable script
+objects, observed exports, direct map imports in those packages and some
+families that vary across runs, such as player sounds. It removes unobserved
+media payloads and unused packages. The reader expands the ranges at their
+original addresses in memory, because UE1 embeds offsets inside objects.
+This reduces download size, not peak memory. The denominator counts eligible
+game files, excluding the engine, native binaries, saves and manuals.
+
+Try a different route. Inspect `packageTrace().misses`, `deusExViewer.status()`
+and the console. Pass multiple traces to merge coverage, including a trace
+of the failing slice to add missed exports. For a missing whole package,
+record that path on the original profile. A clean trace covers the tested
+route only. The browser runtime is an independent implementation; it does
+not guarantee desktop fidelity.
