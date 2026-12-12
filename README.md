@@ -53,6 +53,37 @@ for their indices, names and byte sizes in first-access order. This includes
 preloads and cache lookups, and misses assets used through existing pointers.
 It measures one playthrough, not everything a player might need.
 
+## Standalone browser experiments
+
+These launch separately from the collage. Both still need your game files.
+Keep the servers private: their clients can download the original game data.
+
+**Cruelty Squad** boots straight into the first mission using Godot 3.5.2's
+WebAssembly runtime. The script links the original pack without modifying it.
+Keep it in place. The browser loads about 510 MiB of game data on first use.
+Click the canvas for mouse capture. Steam achievements are unavailable, and
+Godot reports a navigation mesh warning on this map.
+
+```sh
+bash scripts/prepare-cruelty-squad.sh '/path/to/Cruelty Squad/crueltysquad.pck'
+go run . -addr 127.0.0.1:8081 -dir .cache/cruelty-squad
+```
+
+**Deus Ex (2000)** uses [Rydgel's browser runtime](https://github.com/Rydgel/deus_ex_web)
+to execute the installed game's UnrealScript. Use Node 22.12+ and Rust with
+rustup. Run in a separate checkout outside `.cache` (the dev server excludes
+that directory). The default page starts the original intro. Open `/?debug=1`
+on the same server to start Training and choose a map from the toolbar.
+
+```sh
+git clone https://github.com/Rydgel/deus_ex_web.git
+cd deus_ex_web
+git checkout 8ce96b398852ca28359934ae725ac0ddf0c9c678
+rustup target add wasm32-unknown-unknown
+npm ci --ignore-scripts
+DEUS_EX_GAME_DIR='/path/to/Deus Ex' npm run dev
+```
+
 ## Run
 
 Prerequisites: Go 1.22+, Bash, Git, curl, unzip, Python 3, a C build toolchain,
