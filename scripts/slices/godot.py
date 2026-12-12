@@ -11,6 +11,8 @@ import struct
 from tempfile import NamedTemporaryFile
 from typing import NamedTuple
 
+from region import cut_scene, trace_box
+
 
 class Entry(NamedTuple):
     offset: int
@@ -82,9 +84,10 @@ class Pack:
                 queue.append(child)
         return selected
 
-    def write(self, selected, destination):
+    def write(self, selected, destination, replacements=None):
         if destination.resolve() == Path(self.source.name).resolve():
             raise ValueError('output would replace the original pack')
+        replacements = replacements or {}
         paths = {}
         for name in sorted(selected):
             path = name.encode()
@@ -97,12 +100,15 @@ class Pack:
                 output.write(self.header + struct.pack('<I', len(paths)))
                 for name, path in paths.items():
                     entry = self.entries[name]
+                    if name in replacements:
+                        payload = replacements[name]
+                        entry = Entry(offset, len(payload), hashlib.md5(payload).digest())
                     output.write(struct.pack('<I', len(path)) + path)
                     output.write(struct.pack('<QQ16s', offset, entry.size, entry.digest))
                     offset += entry.size + (-entry.size % 16)
                 output.write(bytes(-output.tell() % 16))
                 for name in paths:
-                    output.write(self.read(name))
+                    output.write(replacements[name] if name in replacements else self.read(name))
                     output.write(bytes(-output.tell() % 16))
                 output.close()
                 temp.replace(destination)
@@ -117,17 +123,25 @@ def main():
     parser.add_argument('trace', type=Path, nargs='+')
     parser.add_argument('--boundary', action='append', default=[],
                         help='only include observed files matching this resource glob')
+    parser.add_argument('--padding', type=float, help='cut Qodot geometry to the player bounds plus this margin')
     args = parser.parse_args()
     traces = [json.loads(path.read_text()) for path in args.trace]
     scene = traces[0]['scene']
+    replacements = {}
+    region = None
     with args.pack.open('rb') as source:
         pack = Pack(source)
         selected = pack.select(traces, scene, args.boundary)
-        pack.write(selected, args.output)
+        if args.padding is not None:
+            box = trace_box(traces, args.padding)
+            replacements[scene], counts = cut_scene(pack.read(scene), box)
+            region = {'box': box, 'counts': counts, 'sourceBytes': pack.entries[scene].size}
+        pack.write(selected, args.output, replacements)
     report = {
         'scene': scene, 'sourceBytes': pack.size, 'outputBytes': args.output.stat().st_size,
-        'sourceCount': len(pack.entries), 'boundaries': args.boundary,
-        'resources': [{'path': name, 'bytes': pack.entries[name].size, 'via': via}
+        'sourceCount': len(pack.entries), 'boundaries': args.boundary, 'region': region,
+        'resources': [{'path': name, 'via': via,
+                       'bytes': len(replacements[name]) if name in replacements else pack.entries[name].size}
                       for name, via in selected.items()],
     }
     args.output.with_name(args.output.name + '.json').write_text(json.dumps(report, indent=2) + '\n')

@@ -41,12 +41,22 @@ func _physics_process(_delta):
 `),
   "observer.gd",
 );
+let bounds;
 window.sceneTick = (tick, scene, x, y, z, health) => {
-  window.sceneState = { tick, scene, position: [x, y, z], health };
+  const position = [x, y, z];
+  if (window.packSeeks) {
+    if (window.sceneState?.scene !== scene) bounds = [position.slice(), position.slice()];
+    position.forEach((v, i) => {
+      bounds[0][i] = Math.min(bounds[0][i], v);
+      bounds[1][i] = Math.max(bounds[1][i], v);
+    });
+  }
+  window.sceneState = { tick, scene, position, health };
 };
 if (window.packSeeks) {
   window.packTrace = () => ({
     scene: window.sceneState.scene,
+    bounds,
     sha256: window.packDigest,
     seeks: [...window.packSeeks],
   });

@@ -111,6 +111,27 @@ observed scenes in those branches, without cutting off dependencies elsewhere.
 other entries name the first parent that brought them in. The new PCK has
 its own directory and checksummed payloads. It doesn't fetch missing entries.
 
+### Cut a smaller region inside a Qodot scene
+
+Add `"padding": 34` to the Pharmakokinetiks scene in a recipe, or pass
+`--padding 34` to `godot.py` with a fresh trace. The observed player bounds
+plus 34 world units on each side define the box. Use a larger margin where
+the player sees farther: 165 in Paradise retained the houses along the road.
+Without this option, the writer keeps the selected map intact.
+
+The cut preserves whole intersecting triangles and brushes, compacts vertex
+and navigation indices and culls distant instanced entities. It leaves the
+player, objective actors, global scripts and non-worldspawn meshes alone.
+`region.counts` in the report gives `[original, retained]` for these sets.
+In one alley trace, the slice kept 2,734 of 10,520 world triangles and 252
+of 896 collision brushes. The player still reached the end of the alley.
+
+This pass expects the identity transforms and specific packed ArrayMesh
+format of these Qodot exports. It isn't a visibility solver. Inspect both
+views and play past the checkpoint before choosing a margin. Distant scenery,
+off-route AI and navigation outside the box can change. The box itself isn't
+a physical wall; use the uncut version for unrestricted exploration.
+
 This is a conservative scene slice, not proof of minimality. Preloaded data
 counts as touched even if never displayed. Compressed references and computed
 paths can escape the scan. Check `sceneState` and the console while trying

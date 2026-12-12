@@ -53,6 +53,14 @@ class PackTest(unittest.TestCase):
                 self.assertEqual(pack.read(name), self.data[name])
         self.assertNotIn(b'not for this scene', self.output.read_bytes())
 
+    def test_changed_scene_size_rebases_following_resources(self):
+        with self.source.open('rb') as f:
+            Pack(f).write(self.data, self.output, {self.scene: b'cut'})
+        with self.output.open('rb') as f:
+            output = Pack(f)
+            self.assertEqual({name: output.read(name) for name in output.entries},
+                             self.data | {self.scene: b'cut'})
+
     def test_reject_wrong_trace_and_incomplete_boot(self):
         with self.source.open('rb') as f:
             pack = Pack(f)

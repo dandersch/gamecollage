@@ -130,8 +130,10 @@ def compile_scene(scene, args, output, work):
     if godot:
         output.mkdir()
         pack = output / 'godot.pck'
+        region = ['--padding', str(scene['padding'])] if 'padding' in scene else []
         subprocess.run([sys.executable, HERE / 'godot.py', args.pack, pack, trace,
-                        '--boundary', 'res://Levels/*.tscn', '--boundary', 'res://Cutscenes/*.tscn'], check=True)
+                        '--boundary', 'res://Levels/*.tscn', '--boundary', 'res://Cutscenes/*.tscn',
+                        *region], check=True)
         subprocess.run(['bash', GODOT, pack, output, level], env=dict(os.environ, TRACE='0'), check=True)
     else:
         subprocess.run([*deus, output, trace], check=True)

@@ -1,5 +1,6 @@
 .cache/
 .amp/
+__pycache__/
 web/games/
 web/presets/
 collage
