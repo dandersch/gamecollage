@@ -108,6 +108,30 @@ trigger, the inactive frame stays frozen, audio follows focus, and neither
 engine reloads on repeated switches. Pass the site URL as the first argument
 for a different port.
 
+### Share downloads across collages
+
+The standalone builds keep their native files. The composed site splits
+game data and Godot WASM on content-defined boundaries. Inserting one
+resource doesn't shift every later chunk. The packer groups chunks needed
+by the same set of files, compresses each group in batches and uses the
+SHA-256 of the result as its URL. The browser can reuse blocks across scenes
+without downloading data that belongs only to another scene.
+
+One `moments.json` build packed 462,205,686 bytes from 148 files into
+152,668,695 bytes in 163 blocks. The loading screen counts compressed
+blocks, including any already cached. A cold start needs about 130 MB of
+blocks for After hours or 121 MB for Orientation. Both totals exclude
+ordinary web files, including the Deus Ex runtime. The browser test reports
+actual block transfers and cache hits from Resource Timing. The browser
+still reconstructs full files in RAM. Serve `.bin` files as ordinary binary
+data, without setting `Content-Encoding: gzip` on them.
+
+This step is engine-independent. `packFiles` takes file paths and returns
+copy ranges. `blocks.js` reconstructs them with `DecompressionStream` on
+the engine's plain `fetch(path)` calls. Workers, range requests and other
+loaders would need a different hook. These blocks contain game data and
+must stay as private as the standalone builds.
+
 ## Godot 3: observe file seeks, follow references, rebuild the pack
 
 To record Cruelty Squad's first mission, run:

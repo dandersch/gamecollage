@@ -137,10 +137,7 @@ function play({ title, scenes }, index) {
       for (const scene of scenes) {
         if (ready.has(scene)) continue;
         const w = scene.frame.contentWindow;
-        const bar = w.document.querySelector("#status-progress-inner");
-        const percent = bar ? parseFloat(bar.style.width) : 100 * w.performance
-          .getEntriesByType("resource").filter(e => e.name.includes("/data/"))
-          .reduce((total, e) => total + e.decodedBodySize, 0) / scene.bytes;
+        const percent = 100 * w.archiveLoaded / scene.bytes;
         if (percent > 0) scene.status.textContent = percent >= 99.5
           ? "Starting…" : `${Math.floor(percent)}% · ${mb(scene.bytes)}`;
       }

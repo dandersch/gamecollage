@@ -42,7 +42,11 @@
     const state = game(frame.id), misses = frame.contentWindow.packageTrace?.().misses;
     assert(!state.error && !state.renderErrors && !misses?.length, JSON.stringify({ state, misses }));
   });
-  return { completed: Collage.snapshot().completed, switches: 6 };
+  const blocks = frames.flatMap(f => f.contentWindow.performance.getEntriesByType("resource"))
+    .filter(e => e.name.includes("/blocks/"));
+  const transferred = blocks.reduce((sum, e) => sum + e.transferSize, 0);
+  const cached = blocks.filter(e => e.transferSize === 0).length;
+  return { completed: Collage.snapshot().completed, switches: 6, blocks: blocks.length, cached, transferred };
 })().then(value => window.result = value, error => window.result = { error: error.message });
 // The driver waits for result separately; don't hold a CDP evaluation open.
 void 0;
