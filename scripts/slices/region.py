@@ -35,6 +35,19 @@ def numbers(values):
     return ', '.join(map(str, values))
 
 
+def move_spawn(data, position):
+    if len(position) != 3 or not all(map(isfinite, position)):
+        raise ValueError('invalid position')
+    # The actor moves relative to an instanced spawn. Translate the parent
+    # so the camera rig and player use the same frame of reference.
+    pattern = (r'(?m)^(\[node name="[^"\n]+_Player" parent="QodotMap" instance=ExtResource\( \d+ \)\]\n'
+               r'transform = Transform\( (?:[^,\n]+, ){9})[^)\n]+\)')
+    text, count = re.subn(pattern, lambda m: m[1] + numbers(position) + ' )', data.decode())
+    if count != 1:
+        raise ValueError('expected one Qodot player spawn')
+    return text.encode()
+
+
 def cut_mesh(block, box, counts):
     header, *surfaces = re.split(r'(?m)^surfaces/\d+ = ', block)
     output = [header]

@@ -20,8 +20,8 @@ go run . -dir .cache/build/site -addr 127.0.0.1:8080
 bash scripts/slices/check.sh
 ```
 
-The compiler opens each source on a temporary loopback server, walks forward,
-records its reads and rebuilds it. A fresh browser on a new origin runs the
+The compiler opens each source on a temporary loopback server, plays the
+recipe, records its reads and rebuilds it. A fresh browser on a new origin runs the
 same probe with access only to the slice. `evidence/` keeps each trace,
 pair of screenshots and comparison. `scenes/` keeps the standalone builds.
 Serve only `site/`. A failed build leaves the evidence for inspection.
@@ -33,11 +33,42 @@ frames exceeds 4% of full scale. This is a smoke test: it tolerates animation
 and frame-rate differences and can miss small defects. Both runs use the
 browser engine. They do not measure fidelity against native Windows playback.
 
-Use `--recipe my-pairs.json` with a copy of `scripts/slices/pairs.json` to
-try different maps in the supported games. Use the manual steps below for
-routes the forward probe can't cover. The compiler reuses the two engines'
-own serializers and readers; a new engine still needs a compatible browser
-runtime, a way to observe dependencies and a writer for its slice format.
+### Start the collages partway through a level
+
+Add `--recipe scripts/slices/moments.json --compact` to the compiler command
+above, with `fonttools==4.69.1` installed. This builds both collages from
+the installations alone. No hand-made save files or DevTools steps required.
+
+| Scene | Start | Checkpoint | Game data in one build |
+| --- | --- | --- | ---: |
+| Paradise | Partway down the road | Walk to the intersection | 129 MB |
+| Liberty Island | Original pier spawn | Meet Paul | 99 MB |
+| UNATCO Training | Saved world with the first door open | Walk down the hall | 82 MB |
+| Pharmakokinetiks | Across the courtyard from the patterned door | Approach it, press R and walk in | 125 MB |
+
+To author a different cut, copy the recipe and change the two sequences:
+
+* `approach` runs once during extraction. For Deus Ex the compiler saves the
+  world, reopens it and traces the saved package. For Cruelty Squad it moves
+  the spawn in the scene file to the observed player position. This preserves
+  the original heading but **not** changed world state, messages or elapsed
+  time. End the approach standing still on level ground. The geometry box
+  starts here, excluding the walk to the new spawn.
+* `route` runs on the reference and slice. The browser test also plays it
+  on the composed site. It never runs during normal playback. Each step
+  holds `keys` (uppercase letters) until the player crosses `target` on
+  `axis` (0, 1, 2 for X, Y, Z) or until `ticks` elapse. Omit `keys` to
+  wait. Deus Ex also supports `use` (right-click and wait for the named
+  mover to open) and `conversation` (wait for a specific dialogue). A
+  missing route defaults to 45 ticks of W in the compiler and walking
+  straight to the checkpoint in the site test.
+
+The evidence includes the state at each step. The walks can overshoot by a
+frame. Check the actual result: restoring a save farther along the pier
+restored the view and position but failed to trigger Paul's conversation.
+The recipe keeps the original Island spawn for that reason. A new engine
+still needs a compatible browser runtime, a way to observe dependencies
+and a writer for its slice format.
 
 ## Compose the two collages
 

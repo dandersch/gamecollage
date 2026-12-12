@@ -82,6 +82,10 @@ window.sceneTick = (tick, scene, x, y, z, health, mission) => {
   window.sceneState = { tick, scene, mission, position, health, error: sceneError, music: [...streams] };
 };
 if (window.packSeeks) {
+  window.resetBounds = () => {
+    const { position } = window.sceneState;
+    bounds = [position.slice(), position.slice()];
+  };
   window.packTrace = () => ({
     scene: window.sceneState.scene,
     bounds,

@@ -4,14 +4,31 @@
     "title": "After hours",
     "scenes": [
       { "id": "paradise", "game": "Cruelty Squad", "title": "Paradise", "entry": "res://Levels/Level2.tscn", "goal": "Walk straight past the fork", "axis": 2, "target": 20 },
-      { "id": "island", "game": "Deus Ex", "title": "Liberty Island", "entry": "01_NYC_UNATCOIsland", "goal": "Meet Paul on the pier", "conversation": "MeetPaul" }
+      {
+        "id": "island", "game": "Deus Ex", "title": "Liberty Island", "entry": "01_NYC_UNATCOIsland",
+        "goal": "Meet Paul on the pier", "conversation": "MeetPaul",
+        "route": [
+          { "keys": "WD", "axis": 0, "target": -4180 },
+          { "keys": "W", "axis": 1, "target": 10330 },
+          { "keys": "WD", "axis": 0, "target": -2700 },
+          { "keys": "WA", "axis": 1, "target": 9190 },
+          { "conversation": "MeetPaul" }
+        ]
+      }
     ]
   },
   {
     "id": "orientation",
     "title": "Orientation",
     "scenes": [
-      { "id": "training", "game": "Deus Ex", "title": "UNATCO Training", "entry": "00_Training", "goal": "Right-click the door up close, then walk through", "axis": 0, "target": -140 },
+      {
+        "id": "training", "game": "Deus Ex", "title": "UNATCO Training", "entry": "00_Training",
+        "goal": "Right-click the door up close, then walk through", "axis": 0, "target": -140,
+        "route": [
+          { "keys": "W", "axis": 0, "target": -245 }, { "use": "DeusExMover16" },
+          { "keys": "W", "axis": 0, "target": -140 }
+        ]
+      },
       { "id": "pharma", "game": "Cruelty Squad", "title": "Pharmakokinetiks", "entry": "res://Levels/Level1.tscn", "goal": "Walk out of the alley", "axis": 2, "target": -17 }
     ]
   }

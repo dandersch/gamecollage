@@ -2,10 +2,20 @@ import re
 import struct
 import unittest
 
-from region import cut_scene, trace_box
+from region import cut_scene, move_spawn, trace_box
 
 
 class RegionTest(unittest.TestCase):
+    def test_only_player_translation_changes(self):
+        player = (b'[node name="entity_2_Player" parent="QodotMap" instance=ExtResource( 12 )]\n'
+                  b'transform = Transform( 0, 0, -1, 0, 1, 0, 1, 0, 0, 5, 7, 9 )\n')
+        bystander = player.replace(b'_Player', b'_Civilian')
+        self.assertEqual(move_spawn(player + bystander, [-3, 0, 1.5]),
+                         player.replace(b'5, 7, 9', b'-3, 0, 1.5') + bystander)
+        for data in [bystander, player * 2]:
+            with self.assertRaisesRegex(ValueError, 'one Qodot'):
+                move_spawn(data, [-3, 0, 1.5])
+
     def test_union_extends_each_axis_and_rejects_untracked_runs(self):
         first = {'bounds': [[-3, 2, 1], [1, 2, 3]]}
         last = {'bounds': [[0, -1, 2], [7, 1, 9]]}

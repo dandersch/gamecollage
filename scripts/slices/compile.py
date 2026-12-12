@@ -1,6 +1,7 @@
 """Trace installed games, repack each scene, compare it to the source and compose a site."""
 
 import argparse
+from base64 import b64decode
 from contextlib import contextmanager
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -51,7 +52,8 @@ def browser(*args):
                                    text=True, timeout=180)
 
 
-def capture(directory, screenshot, trace=None):
+@contextmanager
+def playing(directory):
     with preview(directory) as url:
         try:
             browser('open', 'about:blank')
@@ -67,17 +69,39 @@ def capture(directory, screenshot, trace=None):
                     raise
             browser('eval', (HERE / 'probe.js').read_text())
             browser('eval', 'sample()')
-            browser('screenshot', screenshot.resolve())
-            samples = json.loads(browser('eval', 'probe()'))
-            if trace:
-                trace.write_text(browser('eval', 'window.packTrace ? packTrace() : packageTrace()'))
-            else:
-                misses = json.loads(browser('eval', 'window.packageTrace?.().misses ?? []'))
-                if misses:
-                    raise ValueError(f'omitted exports read during playback: {misses[:5]}')
-            return samples
+            yield
         finally:
             browser('close')
+
+
+def follow(steps):
+    # Don't hold a single CDP evaluation open across a multi-leg walk.
+    route = json.dumps(steps) if steps else ''
+    browser('eval', f'window.run = null; probe({route}).then(v => window.run = v, '
+                    'e => window.run = {error: e.message}); void 0')
+    browser('wait', '--fn', '!!window.run')
+    result = json.loads(browser('eval', 'window.run'))
+    if 'error' in result:
+        raise ValueError(result['error'])
+    return result
+
+
+def capture(directory, screenshot, trace=None, *, route=None, approach=None):
+    with playing(directory):
+        if approach:
+            path = follow(approach)
+            screenshot.with_suffix('.json').write_text(json.dumps(path, indent=2) + '\n')
+            # Only observations from this point should determine the playable region.
+            browser('eval', 'window.resetBounds()')
+        browser('screenshot', screenshot.resolve())
+        samples = follow(route)
+        if trace:
+            trace.write_text(browser('eval', 'window.packTrace ? packTrace() : packageTrace()'))
+        else:
+            misses = json.loads(browser('eval', 'window.packageTrace?.().misses ?? []'))
+            if misses:
+                raise ValueError(f'omitted exports read during playback: {misses[:5]}')
+        return samples
 
 
 def check(entry, source, candidate):
@@ -115,10 +139,11 @@ def compile_scene(scene, args, output, work):
     trace = work / f'{name}.json'
     before, after = work / f'{name}-source.png', work / f'{name}-slice.png'
     godot = scene['game'] == 'Cruelty Squad'
+    approach, route = scene.get('approach'), scene.get('route')
     deus = ['node', DEUS, args.deus, entry]
     if 'moment' in scene:
-        if scene['game'] != 'Deus Ex':
-            raise ValueError(f'{name}: only Deus Ex supports saved levels')
+        if scene['game'] != 'Deus Ex' or approach:
+            raise ValueError(f'{name}: a moment replaces the approach and requires Deus Ex')
         deus.extend(['--save', args.recipe.parent / scene['moment']])
     with TemporaryDirectory(dir=work) as temp:
         profile = Path(temp) / 'profile'
@@ -127,15 +152,27 @@ def compile_scene(scene, args, output, work):
             subprocess.run(['bash', GODOT, args.pack, profile, level], check=True,
                            env=dict(os.environ, TRACE='1'))
         elif scene['game'] == 'Deus Ex':
+            if approach:
+                # SaveCurrentLevel renumbers objects. Profile the saved world
+                # in a clean browser, never reuse offsets from the approach.
+                origin, save = Path(temp) / 'entrance', work / f'{name}.dxs'
+                subprocess.run([*deus, origin], check=True)
+                with playing(origin):
+                    path = follow(approach)
+                    save.write_bytes(b64decode(json.loads(browser('eval', 'captureLevel().toBase64()'))))
+                    (work / f'{name}-source.json').write_text(json.dumps(path, indent=2) + '\n')
+                deus.extend(['--save', save])
             subprocess.run([*deus, profile], check=True)
         else:
             raise ValueError(f"no launcher for {scene['game']}")
-        reference = capture(profile, before, trace)
+        reference = capture(profile, before, trace, route=route, approach=approach if godot else None)
 
     if godot:
         output.mkdir()
         pack = output / 'godot.pck'
         options = ['--padding', str(scene['padding'])] if 'padding' in scene else []
+        if approach:
+            options.extend(['--spawn', *map(str, reference['start']['position'])])
         if args.compact:
             options.append('--compact')
         subprocess.run([sys.executable, HERE / 'godot.py', args.pack, pack, trace,
@@ -144,7 +181,7 @@ def compile_scene(scene, args, output, work):
         subprocess.run(['bash', GODOT, pack, output, level], env=dict(os.environ, TRACE='0'), check=True)
     else:
         subprocess.run([*deus, output, trace], check=True)
-    candidate = capture(output, after)
+    candidate = capture(output, after, route=route)
     error = frame_difference(before, after)
     results = {'reference': reference, 'slice': candidate, 'meanAbsoluteRgbError': error}
     (work / f'{name}-comparison.json').write_text(json.dumps(results, indent=2) + '\n')

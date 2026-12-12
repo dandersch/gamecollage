@@ -1,0 +1,55 @@
+[
+  {
+    "id": "after-hours",
+    "title": "After hours",
+    "scenes": [
+      {
+        "id": "paradise", "game": "Cruelty Squad", "title": "Paradise",
+        "entry": "res://Levels/Level2.tscn",
+        "goal": "Follow the road to the next intersection", "axis": 2, "target": 98,
+        "approach": [{ "keys": "W", "axis": 2, "target": 40 }, { "ticks": 64 }],
+        "route": [{ "keys": "W", "axis": 2, "target": 100 }],
+        "padding": 125
+      },
+      {
+        "id": "island", "game": "Deus Ex", "title": "Liberty Island",
+        "entry": "01_NYC_UNATCOIsland",
+        "goal": "Meet Paul on the pier", "conversation": "MeetPaul",
+        "route": [
+          { "keys": "WD", "axis": 0, "target": -4180 },
+          { "keys": "W", "axis": 1, "target": 10330 },
+          { "keys": "WD", "axis": 0, "target": -2700 },
+          { "keys": "WA", "axis": 1, "target": 9190 },
+          { "conversation": "MeetPaul" }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "orientation",
+    "title": "Orientation",
+    "scenes": [
+      {
+        "id": "training", "game": "Deus Ex", "title": "UNATCO Training",
+        "entry": "00_Training",
+        "goal": "Walk through the open door and down the hall", "axis": 0, "target": 360,
+        "approach": [{ "keys": "W", "axis": 0, "target": -245 }, { "use": "DeusExMover16" }],
+        "route": [{ "keys": "W", "axis": 0, "target": 380 }]
+      },
+      {
+        "id": "pharma", "game": "Cruelty Squad", "title": "Pharmakokinetiks",
+        "entry": "res://Levels/Level1.tscn",
+        "goal": "Press R at the patterned door and walk inside", "axis": 2, "target": 5,
+        "approach": [
+          { "keys": "W", "axis": 2, "target": -11 }, { "ticks": 20 },
+          { "keys": "A", "axis": 0, "target": -3 }, { "ticks": 64 }
+        ],
+        "route": [
+          { "keys": "W", "axis": 2, "target": 2 }, { "keys": "R", "ticks": 8 },
+          { "ticks": 20 }, { "keys": "W", "axis": 2, "target": 5 }
+        ],
+        "padding": 40
+      }
+    ]
+  }
+]

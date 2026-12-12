@@ -11,7 +11,7 @@ import struct
 from tempfile import NamedTemporaryFile
 from typing import NamedTuple
 
-from region import cut_scene, trace_box
+from region import cut_scene, move_spawn, trace_box
 
 
 class Entry(NamedTuple):
@@ -125,6 +125,7 @@ def main():
     parser.add_argument('--boundary', action='append', default=[],
                         help='only include observed files matching this resource glob')
     parser.add_argument('--padding', type=float, help='cut Qodot geometry to the player bounds plus this margin')
+    parser.add_argument('--spawn', type=float, nargs=3, help='place the Qodot player at this position')
     parser.add_argument('--compact', action='store_true', help='trim Cruelty Squad music and UI font preloads')
     args = parser.parse_args()
     traces = [json.loads(path.read_text()) for path in args.trace]
@@ -142,9 +143,12 @@ def main():
             box = trace_box(traces, args.padding)
             replacements[scene], counts = cut_scene(pack.read(scene), box)
             region = {'box': box, 'counts': counts, 'sourceBytes': pack.entries[scene].size}
+        if args.spawn:
+            replacements[scene] = move_spawn(replacements.get(scene) or pack.read(scene), args.spawn)
         pack.write(selected, args.output, replacements)
     report = {
         'scene': scene, 'sourceBytes': pack.size, 'outputBytes': args.output.stat().st_size,
+        'spawn': args.spawn,
         'sourceCount': len(pack.entries), 'boundaries': args.boundary, 'region': region, 'media': media,
         'resources': [{'path': name, 'via': via,
                        'bytes': len(replacements[name]) if name in replacements else pack.entries[name].size}

@@ -14,44 +14,20 @@
       await new Promise(resolve => setTimeout(resolve, 50));
     }
   }
-  function send(id, type, code = "KeyW") {
-    const w = win(id), keyCode = code === "F1" ? 112 : code.charCodeAt(3);
-    w.document.querySelector("#canvas, #scene").dispatchEvent(new w.KeyboardEvent(type, {
-      code, key: code === "F1" ? code : code[3].toLowerCase(), keyCode,
-      which: keyCode, bubbles: true, cancelable: true,
-    }));
-  }
-  async function walk(id, predicate, ...codes) {
-    if (!codes.length) codes.push("KeyW");
-    for (const code of codes) send(id, "keydown", code);
-    try { await until(() => predicate(game(id)), `Walk in ${id}`); }
-    finally { for (const code of codes) send(id, "keyup", code); }
-  }
   const active = id => !Collage.snapshot().busy && game(id).active;
-  const cut = () => active(second);
-  if (first === "training") {
-    await walk(first, s => s.position[0] > -243);
-    const w = win(first), canvas = w.document.querySelector("#scene");
-    for (const type of ["pointerdown", "pointerup"]) {
-      canvas.dispatchEvent(new w.PointerEvent(type, { button: 2, bubbles: true,
-        clientX: canvas.clientWidth / 2, clientY: canvas.clientHeight / 2 }));
-    }
-    await until(() => w.deusExViewer.status().gameplay.doors.movers
-      .some(m => m.name === "DeusExMover16" && m.alpha === 1), "Open the Training door");
+  const pairs = await fetch("pairs.json").then(r => r.json());
+  const pair = pairs.find(p => p.id === new URLSearchParams(location.search).get("play"));
+  for (const { id, route, axis, target } of pair.scenes) {
+    await until(() => active(id), `Activate ${id}`);
+    await probe(route ?? [{ keys: "W", axis, target }], win(id));
+    await until(() => Collage.snapshot().completed.includes(id), `Finish ${id}`);
   }
-  await walk(first, cut);
   assert(!game(first).heldKeys.length, "Held input survived the automatic cut");
-  if (second === "island") {
-    // The initial camera faces diagonally across the L-shaped dock. Follow
-    // the two legs, then stop and let Paul approach instead of running past.
-    await walk(second, s => s.position[0] > -2610 || s.conversation, "KeyW", "KeyD");
-    await walk(second, s => s.position[1] < 9190 || s.conversation, "KeyW", "KeyA");
-    await until(() => Collage.snapshot().completed.length === 2, "Meet Paul");
-  } else await walk(second, () => Collage.snapshot().completed.length === 2);
   assert(!document.getElementById("auto").checked, "Expected free play");
   for (let n = 0; n < 6; n++) {
     const [from, to] = n % 2 ? [first, second] : [second, first];
-    send(from, "keydown", "F1");
+    const w = win(from);
+    w.dispatchEvent(new w.KeyboardEvent("keydown", { code: "F1", key: "F1", cancelable: true }));
     await until(() => active(to), "F1 switch");
     const prev = game(from), tick = game(to).tick;
     await until(() => game(to).tick > tick + 3, "Active engine did not advance");
