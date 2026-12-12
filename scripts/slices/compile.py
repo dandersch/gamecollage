@@ -151,8 +151,8 @@ def compile_scene(scene, args, output, work):
             source = args.pack if cruelty else args.recipe.parent / scene['pack']
             if not source:
                 raise ValueError('missing Cruelty Squad pack')
-            actor = '--cruelty-squad' if cruelty else scene['actor']
-            subprocess.run(['bash', GODOT, source, profile, entry, actor], check=True,
+            launch = [entry, '--cruelty-squad' if cruelty else scene['actor'], scene.get('button', '')]
+            subprocess.run(['bash', GODOT, source, profile, *launch], check=True,
                            env=dict(os.environ, TRACE='1'))
         elif scene['game'] == 'Deus Ex':
             if not args.deus:
@@ -186,7 +186,7 @@ def compile_scene(scene, args, output, work):
             if args.compact:
                 options.append('--compact')
         subprocess.run([sys.executable, HERE / 'godot.py', source, pack, trace, *options], check=True)
-        subprocess.run(['bash', GODOT, pack, output, entry, actor], env=dict(os.environ, TRACE='0'), check=True)
+        subprocess.run(['bash', GODOT, pack, output, *launch], env=dict(os.environ, TRACE='0'), check=True)
     else:
         subprocess.run([*deus, output, trace], check=True)
     candidate = capture(output, after, route=route)

@@ -182,9 +182,25 @@ forward axis. The compiler still has to reach it on both builds.
 
 The two demo packs above work with filenames `a.pck` and `b.pck` and no
 scene, node or checkpoint hints. The output is a starting point for editing,
-not an inferred mission objective. Menus, blocked starts, other controls or
-multiple bodies moving together can prevent discovery. In those cases,
-choose the scene and actor explicitly.
+not an inferred mission objective. Blocked starts, other controls or multiple
+bodies moving together can prevent discovery. In those cases, choose the
+scene and actor explicitly.
+
+If the first screen has buttons but no bodies, discovery lists the enabled,
+visible Godot buttons and stops. Choose one by its node path. For example,
+the `3d/truck_town` demo starts at a vehicle selector:
+
+```sh
+python3 scripts/slices/discover.py truck-town.pck second.pck .cache/drive.json --first-button MiniVan
+python3 scripts/slices/compile.py .cache/drive --recipe .cache/drive.json
+```
+
+Use `--second-button` for the other game. The recipe stores the selection
+as `button`. On every launch the observer opens the main scene and emits
+that button's `pressed` signal once, so the game's own setup runs. In Truck
+Town this creates the town alongside the menu. Discovery follows the vehicle
+outside the menu's subtree and derives a driving checkpoint. This handles a
+single Godot button, not multi-step menus or custom controls.
 
 ### Profile Cruelty Squad by hand
 

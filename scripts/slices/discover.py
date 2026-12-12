@@ -43,32 +43,42 @@ def identify(forward, backward):
     return matches[0]
 
 
-def discover(pack, directory, name):
+def discover(pack, directory, name, button):
     print(f'Observing {pack}', flush=True)
     with TemporaryDirectory(dir=directory) as profile:
-        subprocess.run(['bash', GODOT, pack, profile, '--discover'], check=True)
+        subprocess.run(['bash', GODOT, pack, profile, '--discover', button], check=True)
         runs = []
         for key in ('W', 'S'):
             with playing(profile):
                 runs.append(follow([{'ticks': 60}, {'keys': key, 'ticks': 92}]))
+                state = runs[-1]['end']
+                if not state['bodies'] and state['buttons']:
+                    raise ValueError(f"select a start button with --{name}-button from {state['buttons']}")
     actor, axis, target = identify(*runs)
     state = runs[0]['start']
     entry = state['scene']
     print(f'  {entry}: {actor}, axis {axis} → {target:.3f}', flush=True)
-    return {
+    scene = {
         'id': name, 'game': state['game'], 'title': Path(entry).stem.replace('_', ' ').title(),
         'engine': 'godot3', 'pack': os.path.relpath(pack, directory), 'entry': entry, 'actor': actor,
         'goal': 'Hold W to move forward', 'axis': axis, 'target': target,
         'route': [{'keys': 'W', 'axis': axis, 'target': target}],
     }
+    if button:
+        scene['button'] = button
+        scene['title'] = button.split('/')[-1]
+    return scene
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('packs', type=Path, nargs=2)
     parser.add_argument('recipe', type=Path, help='new private output JSON file')
+    parser.add_argument('--first-button', default='', help='initial menu button path in the first pack')
+    parser.add_argument('--second-button', default='', help='initial menu button path in the second pack')
     args = parser.parse_args()
-    scenes = [discover(pack, args.recipe.parent, name) for pack, name in zip(args.packs, ('first', 'second'))]
+    scenes = [discover(args.packs[0], args.recipe.parent, 'first', args.first_button),
+              discover(args.packs[1], args.recipe.parent, 'second', args.second_button)]
     with args.recipe.open('x') as output:
         json.dump([{'id': 'first-steps', 'title': 'First steps', 'scenes': scenes}], output, indent=2)
         output.write('\n')
