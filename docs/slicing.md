@@ -164,6 +164,28 @@ any calls they make to browser APIs. It needs a directly playable scene, a
 The mission setup, `approach`, `padding` and `--compact` passes below are
 specific to Cruelty Squad.
 
+### Find the player from inputs alone
+
+For games that boot straight into play you can skip the hand-written recipe:
+
+```sh
+python3 scripts/slices/discover.py first.pck second.pck .cache/walk.json
+python3 scripts/slices/compile.py .cache/walk --recipe .cache/walk.json
+```
+
+Discovery runs each game twice from a fresh start, observes an idle period,
+then holds W in one run and S in the other. It looks for exactly one 3D
+kinematic or rigid body with a stable start and opposing horizontal motions.
+This distinguishes the player from falling objects, lifts and moving NPCs.
+The recipe places a checkpoint three quarters of the way along the dominant
+forward axis. The compiler still has to reach it on both builds.
+
+The two demo packs above work with filenames `a.pck` and `b.pck` and no
+scene, node or checkpoint hints. The output is a starting point for editing,
+not an inferred mission objective. Menus, blocked starts, other controls or
+multiple bodies moving together can prevent discovery. In those cases,
+choose the scene and actor explicitly.
+
 ### Profile Cruelty Squad by hand
 
 To record Cruelty Squad's first mission, run:

@@ -4,20 +4,27 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PACK=${1:?Pass a Godot 3 pack}
 OUT=${2:?Pass a build directory}
-SCENE=${3:?Pass a res:// scene path}
-ACTOR=${4:?Pass the player node path relative to the scene root}
+SCENE=${3:?Pass a res:// scene path or --discover}
 TEMPLATES="$ROOT/.cache/godot-3.5.2.tpz"
 SHA=0271440ccfe141ddbc941d131d13e95dbfcb065defae3e107ff67a83d6285e7b
 
 test -f "$PACK" || { echo "Missing game pack: $PACK" >&2; exit 1; }
-[[ $SCENE =~ ^res://[A-Za-z0-9_./\ -]+\.(tscn|scn)$ ]] || { echo 'Invalid scene path' >&2; exit 1; }
-if [[ $ACTOR == --cruelty-squad ]]; then
-  ADAPTER=cruelty-web.js
-  TITLE='Cruelty Squad'
+TITLE='Godot scene'
+ARGS="'--video-driver','GLES2'"
+if [[ $SCENE == --discover ]]; then
+  ADAPTER=godot-discover.js
+  ACTOR=''
 else
-  [[ $ACTOR =~ ^[A-Za-z0-9_./\ -]+$ ]] || { echo 'Invalid player path' >&2; exit 1; }
-  ADAPTER=godot-web.js
-  TITLE='Godot scene'
+  [[ $SCENE =~ ^res://[A-Za-z0-9_./\ -]+\.(tscn|scn)$ ]] || { echo 'Invalid scene path' >&2; exit 1; }
+  ARGS+=",'$SCENE'"
+  ACTOR=${4:?Pass the player node path relative to the scene root}
+  if [[ $ACTOR == --cruelty-squad ]]; then
+    ADAPTER=cruelty-web.js
+    TITLE='Cruelty Squad'
+  else
+    [[ $ACTOR =~ ^[A-Za-z0-9_./\ -]+$ ]] || { echo 'Invalid player path' >&2; exit 1; }
+    ADAPTER=godot-web.js
+  fi
 fi
 mkdir -p "$OUT" "$ROOT/.cache"
 if ! echo "$SHA  $TEMPLATES" | sha256sum -c --status 2>/dev/null; then
@@ -46,5 +53,5 @@ unzip -p "$ROOT/.cache/godot-web.zip" godot.html | sed \
   -e "s/\$GODOT_PROJECT_NAME/$TITLE/g" \
   -e 's/\$GODOT_HEAD_INCLUDE//g' \
   -e 's/\$GODOT_URL/godot.js/g' \
-  -e "s@\$GODOT_CONFIG@{executable:'godot', canvasResizePolicy:2, args:['--video-driver','GLES2','$SCENE'], fileSizes:{'godot.pck':$(wc -c < "$PACK"),'godot.wasm':$(wc -c < "$OUT/godot.wasm")}}@" \
+  -e "s@\$GODOT_CONFIG@{executable:'godot', canvasResizePolicy:2, args:[$ARGS], fileSizes:{'godot.pck':$(wc -c < "$PACK"),'godot.wasm':$(wc -c < "$OUT/godot.wasm")}}@" \
   -e "/var engine = new Engine/r $ROOT/scripts/$ADAPTER" | sed "s@__PLAYER_PATH__@$ACTOR@g" > "$OUT/index.html"
