@@ -1,6 +1,26 @@
 # Game collage
 
-A small Go server hosting **Chocolate Doom + Quake + Diablo**, three native games
+Play scenes from different games back to back in one browser tab. Reach a
+gameplay checkpoint to switch automatically or press **F1** to switch and
+return without reloading.
+
+## Build a collage from installed games
+
+[Build two playable collages](docs/slicing.md) from your copies of Cruelty
+Squad and Deus Ex (2000). **After hours** pairs Paradise with Liberty Island;
+**Orientation** pairs UNATCO Training with Pharmakokinetiks. The compiler
+plays each route, records the resources used and tests a smaller build in a
+fresh browser. The resulting static site runs locally in the browser. Keep
+it private: it contains game data. No source installation is needed to play.
+
+For other compatible Godot 3 exports, try [finding the player from inputs
+alone](docs/slicing.md#find-the-player-from-inputs-alone). The compiler can
+draft a pair of walking checkpoints from two PCKs. Each new engine still
+needs a compatible browser runtime and an adapter.
+
+## Run whole games together
+
+The default Go server hosts **Chocolate Doom + Quake + Diablo**, three native games
 ported to WebAssembly. All boot once into persistent same-origin iframes. **F1**
 switches which game is visible, audible, and accepts input. Switching never
 replaces a document, reconstructs a WASM module, or saves/loads game state.
@@ -52,14 +72,6 @@ restore. Inspect `document.getElementById("doom").contentWindow.Module.lumps`
 for their indices, names and byte sizes in first-access order. This includes
 preloads and cache lookups, and misses assets used through existing pointers.
 It measures one playthrough, not everything a player might need.
-
-## Collages from installed games
-
-[Build two playable collages](docs/slicing.md) from your copies of Cruelty
-Squad and Deus Ex (2000). **After hours** pairs Paradise with Liberty Island;
-**Orientation** pairs UNATCO Training with Pharmakokinetiks. Both cut between
-live scenes at gameplay checkpoints. They have their own static site and
-require neither the original installations nor a game server at playback.
 
 ## Standalone browser experiments
 

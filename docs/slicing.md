@@ -7,14 +7,17 @@ directory for each scene, outside the input tree. For asset-free tests run
 
 ## Build from two installations
 
-On Linux, install Python 3.11+, Node 22.12+, npm, rustup, `agent-browser`
-with Chrome, ImageMagick 7, curl and unzip. Run the engine build once, then
-give the compiler the two inputs and a **new** build directory:
+On Linux, install Python 3.11+ with venv, Node 22.12+, npm, rustup, Go 1.22+,
+Git, `agent-browser` with Chrome, ImageMagick 7, curl and unzip. Run the
+engine build once, then give the compiler the two inputs and a **new** build
+directory. These commands build the mid-level versions of both collages:
 
 ```sh
 bash scripts/build-deus-ex.sh
-python3 scripts/slices/compile.py '/path/to/Cruelty Squad/crueltysquad.pck' \
-  '/path/to/Deus Ex' .cache/build
+python3 -m venv .cache/slice-env
+.cache/slice-env/bin/python -m pip install fonttools==4.69.1
+.cache/slice-env/bin/python scripts/slices/compile.py '/path/to/Cruelty Squad/crueltysquad.pck' \
+  '/path/to/Deus Ex' .cache/build --recipe scripts/slices/moments.json --compact
 go run . -dir .cache/build/site -addr 127.0.0.1:8080
 # In another terminal:
 bash scripts/slices/check.sh
@@ -35,16 +38,17 @@ browser engine. They do not measure fidelity against native Windows playback.
 
 ### Start the collages partway through a level
 
-Add `--recipe scripts/slices/moments.json --compact` to the compiler command
-above, with `fonttools==4.69.1` installed. This builds both collages from
-the installations alone. No hand-made save files or DevTools steps required.
+The `moments.json` recipe needs no hand-made saves or DevTools steps. For
+the original map entrances and uncut geometry, omit `--recipe` and its
+argument. Omit `--compact` to retain the full font and mission music library;
+that version doesn't require fonttools.
 
 | Scene | Start | Checkpoint | Game data in one build |
 | --- | --- | --- | ---: |
-| Paradise | Partway down the road | Walk to the intersection | 129 MB |
+| Paradise | Partway down the road | Walk to the intersection | 127 MB |
 | Liberty Island | Original pier spawn | Meet Paul | 99 MB |
 | UNATCO Training | Saved world with the first door open | Walk down the hall | 82 MB |
-| Pharmakokinetiks | Across the courtyard from the patterned door | Approach it, press R and walk in | 125 MB |
+| Pharmakokinetiks | Across the courtyard from the patterned door | Approach it, press R and walk in | 124 MB |
 
 To author a different cut, copy the recipe and change the two sequences:
 
@@ -117,10 +121,11 @@ by the same set of files, compresses each group in batches and uses the
 SHA-256 of the result as its URL. The browser can reuse blocks across scenes
 without downloading data that belongs only to another scene.
 
-One `moments.json` build packed 462,205,686 bytes from 148 files into
-152,668,695 bytes in 163 blocks. The loading screen counts compressed
+One `moments.json` build packed 459,686,695 bytes from 148 files into
+152,383,382 bytes in 163 blocks. The loading screen counts compressed
 blocks, including any already cached. A cold start needs about 130 MB of
-blocks for After hours or 121 MB for Orientation. Both totals exclude
+blocks for After hours or 121 MB for Orientation. Playing Orientation after
+After hours required only 23 MB of additional blocks in Chrome. These totals exclude
 ordinary web files, including the Deus Ex runtime. The browser test reports
 actual block transfers and cache hits from Resource Timing. The browser
 still reconstructs full files in RAM. Serve `.bin` files as ordinary binary
