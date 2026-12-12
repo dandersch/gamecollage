@@ -57,6 +57,8 @@ It measures one playthrough, not everything a player might need.
 
 These launch separately from the collage. Both still need your game files.
 Keep the servers private: their clients can download the original game data.
+See [building playable slices](docs/slicing.md) to trace a scene and package
+it without the rest of the campaign.
 
 **Cruelty Squad** boots straight into the first mission using Godot 3.5.2's
 WebAssembly runtime. The script links the original pack without modifying it.

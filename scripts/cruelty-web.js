@@ -17,6 +17,41 @@ func storeStats():
   "no_achievements.gd",
 );
 
+// Read the live KinematicBody, not the stationary player spawn marker.
+engine.preloadFile(
+  enc.encode('[autoload]\nCollageObserver="*res://observer.gd"\n'),
+  "override.cfg",
+);
+engine.preloadFile(
+  enc.encode(`extends Node
+var actor
+var tick = 0
+var browser = JavaScript.get_interface("window")
+func _physics_process(_delta):
+    var scene = get_tree().current_scene
+    if not scene: return
+    if not is_instance_valid(actor):
+        var spawn = scene.find_node("*_Player", true, false)
+        if not spawn: return
+        actor = spawn.get_node_or_null("Player")
+        if not actor: return
+    tick += 1
+    var pos = actor.global_transform.origin
+    browser.sceneTick(tick, scene.filename, pos.x, pos.y, pos.z, actor.health)
+`),
+  "observer.gd",
+);
+window.sceneTick = (tick, scene, x, y, z, health) => {
+  window.sceneState = { tick, scene, position: [x, y, z], health };
+};
+if (window.packSeeks) {
+  window.packTrace = () => ({
+    scene: window.sceneState.scene,
+    sha256: window.packDigest,
+    seeks: [...window.packSeeks],
+  });
+}
+
 // The desktop game tries to capture the pointer before the first gesture.
 const canvas = document.getElementById("canvas");
 canvas.addEventListener("click", () => {

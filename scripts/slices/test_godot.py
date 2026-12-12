@@ -1,0 +1,72 @@
+import hashlib
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+
+from godot import Pack
+
+
+class PackTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.source = Path(temp.name) / 'fixture.pck'
+        self.output = Path(temp.name) / 'slice.pck'
+        self.scene = 'res://maps/start.tscn'
+        self.data = {
+            'res://project.binary': b'\x00res://logic.gd\x00',
+            self.scene: b'path="res://art.png"',
+            'res://logic.gd.remap': b'path="res://logic.gdc"',
+            'res://logic.gdc': b'res://maps/next.tscn\x00res://logic.gd\x00',
+            'res://maps/next.tscn': b'not for this scene',
+            'res://art.png.import': b'path="res://.import/art.stex"',
+            'res://.import/art.stex': b'pixels',
+            'res://maps/extra.tscn': b'observed dynamically',
+        }
+        # Lay out the source at fixed strides, independently of the repacker.
+        with self.source.open('wb') as f:
+            f.write(struct.pack('<4s4I64xI', b'GDPC', 1, 3, 5, 2, len(self.data)))
+            for index, (name, data) in enumerate(self.data.items(), 1):
+                f.write(struct.pack('<I32sQQ16s', 32, name.encode(), index * 1024,
+                                    len(data), hashlib.md5(data).digest()))
+            for index, data in enumerate(self.data.values(), 1):
+                f.seek(index * 1024)
+                f.write(data)
+        self.trace = {'sha256': hashlib.sha256(self.source.read_bytes()).hexdigest(),
+                      'seeks': [1024, 2048], 'scene': self.scene}
+
+    def test_union_closure_and_repack(self):
+        later = dict(self.trace, seeks=[8192])
+        with self.source.open('rb') as f:
+            pack = Pack(f)
+            selected = pack.select([self.trace, later], self.scene, ['res://maps/*'])
+            self.assertEqual(selected['res://logic.gdc'], 'res://logic.gd.remap')
+            self.assertIsNone(selected['res://maps/extra.tscn'])
+            pack.write(selected, self.output)
+        self.source.unlink()
+        with self.output.open('rb') as f:
+            pack = Pack(f)
+            self.assertEqual(set(pack.entries), self.data.keys() - {'res://maps/next.tscn'})
+            for name, entry in pack.entries.items():
+                self.assertEqual(entry.offset % 16, 0)
+                self.assertEqual(pack.read(name), self.data[name])
+        self.assertNotIn(b'not for this scene', self.output.read_bytes())
+
+    def test_reject_wrong_trace_and_incomplete_boot(self):
+        with self.source.open('rb') as f:
+            pack = Pack(f)
+            for bad in [dict(sha256='old'), dict(scene='wrong'), dict(seeks=[1024])]:
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    pack.select([dict(self.trace, **bad)], self.scene, [])
+            with self.assertRaises(ValueError):
+                pack.write(self.data, self.source)
+
+    def test_corrupt_resource_does_not_replace_last_good_build(self):
+        self.output.write_bytes(b'previous')
+        with self.source.open('r+b') as f:
+            f.seek(2048)
+            f.write(b'x')
+            with self.assertRaisesRegex(ValueError, 'checksum'):
+                Pack(f).write(self.data, self.output)
+        self.assertEqual(self.output.read_bytes(), b'previous')
