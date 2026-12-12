@@ -110,6 +110,11 @@ def compile_scene(scene, args, output, work):
     trace = work / f'{name}.json'
     before, after = work / f'{name}-source.png', work / f'{name}-slice.png'
     godot = scene['game'] == 'Cruelty Squad'
+    deus = ['node', DEUS, args.deus, entry]
+    if 'moment' in scene:
+        if scene['game'] != 'Deus Ex':
+            raise ValueError(f'{name}: only Deus Ex supports saved levels')
+        deus.extend(['--save', args.recipe.parent / scene['moment']])
     with TemporaryDirectory(dir=work) as temp:
         profile = Path(temp) / 'profile'
         if godot:
@@ -117,7 +122,7 @@ def compile_scene(scene, args, output, work):
             subprocess.run(['bash', GODOT, args.pack, profile, level], check=True,
                            env=dict(os.environ, TRACE='1'))
         elif scene['game'] == 'Deus Ex':
-            subprocess.run(['node', DEUS, args.deus, entry, profile], check=True)
+            subprocess.run([*deus, profile], check=True)
         else:
             raise ValueError(f"no launcher for {scene['game']}")
         reference = capture(profile, before, trace)
@@ -129,7 +134,7 @@ def compile_scene(scene, args, output, work):
                         '--boundary', 'res://Levels/*.tscn', '--boundary', 'res://Cutscenes/*.tscn'], check=True)
         subprocess.run(['bash', GODOT, pack, output, level], env=dict(os.environ, TRACE='0'), check=True)
     else:
-        subprocess.run(['node', DEUS, args.deus, entry, output, trace], check=True)
+        subprocess.run([*deus, output, trace], check=True)
     candidate = capture(output, after)
     error = frame_difference(before, after)
     results = {'reference': reference, 'slice': candidate, 'meanAbsoluteRgbError': error}

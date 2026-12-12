@@ -17,6 +17,8 @@ for (const pair of pairs) {
     const godot = scene.entry.startsWith("res://");
     const report = JSON.parse(readFileSync(join(dir, godot ? "godot.pck.json" : "scene.json")));
     if (report.profile || report.scene !== scene.entry) throw Error(`Wrong build: ${scene.id}`);
+    if (scene.moment && !report.files?.some(f => f.savedLevel)) throw Error(`Missing moment: ${scene.id}`);
+    delete scene.moment; // The original save path belongs only in the local recipe.
     scene.bytes = report.outputBytes;
     scene.cover = readdirSync(dir).includes("cover.webp");
     scenes.set(scene.id, dir);

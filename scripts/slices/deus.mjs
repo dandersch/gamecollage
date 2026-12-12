@@ -1,12 +1,17 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, cpSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import { parsePackage } from "../../.cache/deus-ex-web/src/unreal/package.mjs";
+import { readObject } from "../../.cache/deus-ex-web/src/unreal/objects.mjs";
 import { retained } from "./unreal.mjs";
 
 const engine = resolve(import.meta.dirname, "../../.cache/deus-ex-web");
-const [root, scene, output, ...traces] = process.argv.slice(2);
-if (!output) throw Error("usage: node deus.mjs GAME MAP OUTPUT [TRACE.json ...]");
+const { positionals, values: { save } } = parseArgs({
+  options: { save: { type: "string" } }, allowPositionals: true,
+});
+const [root, scene, output, ...traces] = positionals;
+if (!output) throw Error("usage: node deus.mjs [--save LEVEL.dxs] GAME MAP OUTPUT [TRACE.json ...]");
 const profile = !traces.length;
 const observed = new Map();
 for (const trace of traces) {
@@ -36,9 +41,23 @@ for (const dir of ["Maps", "Textures", "System", "Sounds", "Music"]) {
     files.push({ path, size });
   }
 }
-if (!files.some(f => f.path === `Maps/${scene}.dx`)) throw Error(`Missing map: ${scene}`);
+const level = files.find(f => f.path === `Maps/${scene}.dx`);
+if (!level) throw Error(`Missing map: ${scene}`);
 if (files.length !== observed.size && !profile) throw Error("Trace refers to missing files");
-const map = parsePackage(readFileSync(join(root, "Maps", `${scene}.dx`)));
+const levelBytes = readFileSync(save ?? join(root, level.path));
+const map = parsePackage(levelBytes);
+if (save) {
+  const exports = [...map.exports];
+  const info = exports.findIndex(e => e.className === "DeusExLevelInfo");
+  if (info < 0 || readObject(map, levelBytes, info + 1).values.MapName?.toLowerCase() !== scene.toLowerCase()) {
+    throw Error(`Save belongs to another map, expected ${scene}`);
+  }
+  if (!exports.some(e => e.className === "JCDentonMale")) {
+    throw Error("Expected a saved level containing the player");
+  }
+  level.savedLevel = `Save/${scene}.dxs`;
+  level.size = levelBytes.length;
+}
 const imports = new Set([...map.imports].map(entry => entry.path.toLowerCase()));
 
 // A fresh destination prevents old packages or profile links surviving a rebuild.
@@ -51,10 +70,10 @@ writeFileSync(index, readFileSync(index, "utf8").replace("<head>", '<head>\n  <s
 
 let outputBytes = 0;
 for (const file of files) {
-  const source = resolve(root, file.path);
-  const target = join(output, "data", file.path);
+  const source = file.savedLevel ? resolve(save) : resolve(root, file.path);
+  const target = join(output, "data", file.savedLevel ?? file.path);
   mkdirSync(dirname(target), { recursive: true });
-  const bytes = readFileSync(source);
+  const bytes = file === level ? levelBytes : readFileSync(source);
   file.sha256 = createHash("sha256").update(bytes).digest("hex");
   if (profile) {
     symlinkSync(source, target);

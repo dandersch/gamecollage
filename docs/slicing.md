@@ -168,3 +168,27 @@ of the failing slice to add missed exports. For a missing whole package,
 record that path on the original profile. A clean trace covers the tested
 route only. The browser runtime is an independent implementation; it does
 not guarantee desktop fidelity.
+
+### Start at a saved moment instead of the map entrance
+
+Rebuild the patched engine first. In a standalone Deus Ex profile, play up
+to the moment, then run `downloadMoment()` in the browser console. This uses
+the runtime's `SaveCurrentLevel` with the player included. It downloads one
+`.dxs` containing the world, not a browser save slot, video or input replay.
+Treat the file as private game data. No `SaveInfo.dxs` is needed.
+
+Add `"moment": "00_Training.dxs"` to the corresponding scene in a private
+recipe, relative to the recipe file. Pass that recipe to `compile.py`. Set
+a checkpoint ahead of the new starting point. To build manually, pass
+`--save path/to/00_Training.dxs` to **both** invocations of `deus.mjs` above.
+Always trace the saved world itself: it numbers objects differently. The
+writer verifies the map name and player, and replaces the original `.dx`
+entirely. The client loads `data/Save/<map>.dxs` through the engine's
+saved-level path. The original installation is not consulted at playback.
+
+In Training, saving after opening the first door restored the player beside
+the open door and allowed walking through without using it again. On Liberty
+Island a save partway along the pier restored the player away from the start.
+The engine advances during warm-up. Transient messages and conversations
+can disappear, and a restored mover can be passable without the fresh map's
+diagnostic animation state. Verify the actual interaction you want to keep.

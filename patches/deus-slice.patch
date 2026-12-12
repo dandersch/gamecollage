@@ -37,3 +37,51 @@ diff --git a/src/runtime/script-datalink-live.mjs b/src/runtime/script-datalink-
      const conversation=await runtime.objects.resolve(conText,route.conversation.exportIndex);
      await runtime.prepareObject(conversation);
      const speech=get(runtime,conversation,'eventList');await runtime.prepareObject(speech);
+diff --git a/src/viewer/main.mjs b/src/viewer/main.mjs
+--- a/src/viewer/main.mjs
++++ b/src/viewer/main.mjs
+@@ -13,6 +13,7 @@
+ import { setSaveSink } from '../runtime/save-sink.mjs';
+ import { chosenResolution } from '../runtime/display-config.mjs';
+ import { decodeMap } from '../unreal/map.mjs';
++import { loadGameUrl, DEFAULT_PLAYER_OPTIONS } from '../runtime/furl.mjs';
+ import { filedLevel } from './restore-asset.mjs';
+ import { toView, fromView } from '../unreal/geometry.mjs';
+ import { createWorld } from './world.mjs';
+@@ -1397,7 +1398,20 @@
+   const subtitleToggle = $('subtitles'); if (subtitleToggle) subtitleToggle.checked = subtitlePreference;
+   $('map').replaceChildren(...names.map(name => { const option = document.createElement('option'); option.value = name; option.textContent = name; return option; }));
+   // (the original's start browses to DeusEx.ini's [URL] LocalMap=DX.dx: docs/boot.md)
+-  try { await loadMap(names.find(n => n.toLowerCase() === (originalStart ? 'dx' : '00_training')) ?? names[0]); }
++  try {
++    const name = names.find(n => n.toLowerCase() === (originalStart ? 'dx' : '00_training')) ?? names[0];
++    const input = assets.files.get(name.toLowerCase());
++    if (!input.file?.savedLevel) await loadMap(name);
++    else {
++      // The supplied package is already the saved world. Use the same load
++      // path as a QuickLoad, without booting or fetching the original map.
++      const file = `${name}.dxs`, bytes = new Uint8Array(await input.read());
++      const url = loadGameUrl(name, { op: DEFAULT_PLAYER_OPTIONS.map(pair => pair.join('=')) });
++      const travel = { kind: 'loadMap', map: name, portal: '', url: String(url), options: url.op,
++        loadUrl: url.toPlain(), lastURL: url.toPlain(), travelInfo: [], restore: { file, name } };
++      await loadMap(name, { travel, currentFiles: [{ name: file, bytes, modified: null }] });
++    }
++  }
+   finally { $('splash').hidden = true; }
+   // the storage message again, now that the game is on screen (the first one came while the files loaded)
+   const kept = configPersistence?.status();
+@@ -2208,6 +2222,14 @@
+   };
+ }
++// Save the world and player as in a QuickSave, without modifying a save
++// slot or waiting for the slot thumbnail. Inline simulation only.
++window.captureLevel = () => {
++  if (simClient || mode !== 'play' || !game || loading || runtimeError) throw Error('No active inline game');
++  const level = game.doors.scriptRuntime.levelSaver.saveCurrentLevel(-1, { write() {} });
++  if (!level) throw Error('Could not serialize the current level');
++  return level.bytes;
++};
+ // A small read-only diagnostic hook also makes browser regressions reproducible.
+ window.deusExViewer = { status,
+ /** The last map load's steps (loadTimeline above): null before the first load. */
+ loadTimings: () => loadTimeline && structuredClone(loadTimeline),

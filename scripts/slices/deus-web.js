@@ -26,7 +26,8 @@
   }
 
   async function load(file) {
-    const response = await fetch(`data/${file.path.split("/").map(encodeURIComponent).join("/")}`);
+    const path = file.savedLevel ?? file.path;
+    const response = await fetch(`data/${path.split("/").map(encodeURIComponent).join("/")}`);
     if (!response.ok) throw Error(`Cannot read ${file.path}: ${response.status}`);
     const buffer = await response.arrayBuffer();
     if (buffer.byteLength !== file.bytes) throw Error(`Wrong size: ${file.path}`);
@@ -48,6 +49,14 @@
     const response = await fetch("scene.json");
     if (!response.ok) throw Error("Cannot load scene.json");
     const { files, libraries, scene } = await response.json();
+    window.downloadMoment = () => {
+      const bytes = window.captureLevel();
+      const link = document.createElement("a");
+      link.download = `${scene}.dxs`;
+      link.href = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    };
     window.packageTrace = () => ({
       scene, misses,
       files: files.filter(f => reads.has(f.path)).map(({ path, sha256 }) => ({
@@ -56,7 +65,7 @@
     });
     const folder = document.getElementById("folder");
     const entries = files.map(file => ({
-      name: file.path, arrayBuffer: () => load(file),
+      name: file.path, savedLevel: file.savedLevel, arrayBuffer: () => load(file),
       observeExports: table => observe(table, file),
     }));
     for (const name of libraries) {
