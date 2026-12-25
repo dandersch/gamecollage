@@ -1,0 +1,176 @@
+// Same imports for the build-time comparison and the browser. No filesystem,
+// emulator, game-specific calls or input recording are available at playback.
+export function restore(module, image, state) {
+  const { width, height } = state;
+  const keys = Object.values(state.keys);
+  let { ticks, held, pixels } = state, want = 0;
+  const hex = n => `0x${(n >>> 0).toString(16)}`;
+  const host = {
+    unsupported(pc) { throw Error(`Unsupported instruction at ${hex(pc)}`); },
+    missing(p) { throw Error(`Missing memory page at ${hex(p & ~4095)}`); },
+    high(a, b) { return (BigInt.asUintN(64, a) * BigInt.asUintN(64, b)) >> 64n; },
+  };
+
+  // Mark accesses by the host too. An SDL surface can reference a palette,
+  // format and pixels on four different pages never read by guest code.
+  function touch(p, size) {
+    if (!size) return;
+    for (let i = p >>> 12; i <= (p + size - 1) >>> 12; i++) {
+      if (!bytes[i]) host.missing(i << 12);
+      bytes[i] = 2;
+    }
+  }
+  function read(p) {
+    touch(p, 4);
+    return words[p >>> 2];
+  }
+  function copy(to, from, length) {
+    touch(from, length);
+    touch(to, length);
+    bytes.copyWithin(to, from, from + length);
+    return to;
+  }
+
+  // SDL2 LP64 surface layout. The original renderer writes indexed pixels.
+  // Reproduce SDL's INDEX8 -> RGB888 conversion, including subrect pitches.
+  const palette = new Uint32Array(256);
+  function blit(src, rect, dst, dest) {
+    const format = read(src + 8), out = read(dst + 8);
+    if (read(format) !== 0x13000801 || read(out) !== 0x16161804) throw Error("Unsupported blit");
+    const colors = read(read(format + 8) + 8);
+    touch(colors, 1024);
+    for (let i = 0; i < 256; i++) {
+      const c = words[(colors >>> 2) + i];
+      palette[i] = ((c & 255) << 16) | (c & 0xff00) | ((c >>> 16) & 255);
+    }
+    const w = read(rect + 8), h = read(rect + 12);
+    const stride = read(src + 24), pitch = read(dst + 24);
+    let from = read(src + 32) + read(rect + 4) * stride + read(rect);
+    let to = read(dst + 32) + read(dest + 4) * pitch + read(dest) * 4;
+    touch(from, (h - 1) * stride + w);
+    touch(to, (h - 1) * pitch + w * 4);
+    for (let y = 0; y < h; y++, from += stride, to += pitch) {
+      for (let x = 0; x < w; x++) words[(to >>> 2) + x] = palette[bytes[from + x]];
+    }
+    return 0;
+  }
+
+  // New objects need not reuse Linux allocator addresses. Allocate in the
+  // gap between the coverage map and the first captured mapping.
+  let heap = 0x100000, limit = Infinity;
+  const lib = {
+    memcpy: copy, memmove: copy,
+    calloc(count, size) {
+      const p = heap;
+      heap += Math.ceil(count * size / 16) * 16;
+      if (heap > limit) throw Error("Scene heap exhausted");
+      bytes.fill(1, p >>> 12, (heap + 4095) >>> 12);
+      return p;
+    },
+    memset(p, value, length) {
+      touch(p, length);
+      bytes.fill(value, p, p + length);
+      return p;
+    },
+    strcmp(a, b) {
+      for (;; a++, b++) {
+        touch(a, 1);
+        touch(b, 1);
+        if (!bytes[a] || bytes[a] !== bytes[b]) return bytes[a] - bytes[b];
+      }
+    },
+    strlen(p) {
+      const end = bytes.indexOf(0, p);
+      if (end === -1) throw Error("Unterminated string");
+      touch(p, end - p + 1);
+      return end - p;
+    },
+    strtol(p, end, base) {
+      if (end || base !== 10) throw Error("Expected a decimal integer");
+      const text = new TextDecoder().decode(bytes.subarray(p, p + lib.strlen(p)));
+      return Number.parseInt(text, 10) || 0;
+    },
+    __ctype_b_loc() { return state.classes; },
+    __ctype_toupper_loc() { return state.upper; },
+    __snprintf_chk(p, max, flag, size, format, number) {
+      touch(format, 3);
+      if (bytes[format] !== 37 || bytes[format + 1] !== 100 || bytes[format + 2] || max > size) {
+        throw Error("Expected a bounded %d conversion");
+      }
+      const text = String(number), n = Math.min(max - 1, text.length);
+      touch(p, n + 1);
+      for (let i = 0; i < n; i++) bytes[p + i] = text.charCodeAt(i);
+      if (max) bytes[p + n] = 0;
+      return text.length;
+    },
+    SDL_GetTicks() { return ++ticks; },
+    SDL_Delay(n) { ticks += n; },
+    SDL_PollEvent(p) {
+      const diff = held ^ want;
+      if (!diff || !p) return Number(!!diff);
+      const bit = diff & -diff;
+      const [code, sym] = keys[31 - Math.clz32(bit)];
+      const down = !!(want & bit);
+      held ^= bit;
+      touch(p, 56);
+      bytes.fill(0, p, p + 56);
+      words.set([down ? 0x300 : 0x301, ticks, 0, +down, code, sym], p >>> 2);
+      return 1;
+    },
+    SDL_SetPaletteColors(p, colors, first, count) {
+      copy(read(p + 8) + first * 4, colors, count * 4);
+      return 0;
+    },
+    SDL_LowerBlit: blit,
+    SDL_UpdateTexture(texture, rect, src, pitch) {
+      if (rect || pitch !== width * 4) throw Error("Expected a full-frame texture");
+      pixels = src;
+      return 0;
+    },
+    // There is no SDL queue, window, text input or GPU target. Presenting
+    // the full texture is the yield point compiled into the Wasm module.
+    SDL_PumpEvents() {}, SDL_GetModState() { return 0; }, SDL_IsTextInputActive() { return 0; },
+    SDL_LockSurface() { return 0; }, SDL_UnlockSurface() {},
+    SDL_RenderClear() { return 0; }, SDL_RenderCopy() { return 0; }, SDL_SetRenderTarget() { return 0; },
+  };
+  for (const { module: ns, name } of WebAssembly.Module.imports(module)) {
+    if (ns === "lib" && !Object.hasOwn(lib, name)) {
+      lib[name] = () => { throw Error(`Unsupported library call: ${name}`); };
+    }
+  }
+  const { memory, pc, frame } = new WebAssembly.Instance(module, { host, lib }).exports;
+  const bytes = new Uint8Array(memory.buffer), words = new Uint32Array(memory.buffer);
+  const header = new DataView(image.buffer, image.byteOffset, image.byteLength);
+  for (let pos = 0; pos < image.length;) {
+    const start = header.getUint32(pos, true), size = header.getUint32(pos + 4, true);
+    pos += 8;
+    if (start < 0x100000 || (start | size) & 4095 || pos + size > image.length) {
+      throw Error("Bad guest memory range");
+    }
+    limit = Math.min(limit, start);
+    bytes.set(image.subarray(pos, pos + size), start);
+    bytes.fill(1, start >>> 12, (start + size) >>> 12);
+    pos += size;
+  }
+  const watch = Object.values(state.watch).map(([p, n]) => {
+    touch(p, n);
+    return bytes.subarray(p, p + n);
+  });
+  return {
+    watch,
+    coverage: bytes.subarray(0, 0x100000),
+    get ticks() { return ticks; },
+    get ended() { return !!state.playing && !read(state.watch[state.playing][0]); },
+    get pixels() {
+      if (!pixels) throw Error("No frame submitted");
+      touch(pixels, width * height * 4);
+      return bytes.subarray(pixels, pixels + width * height * 4);
+    },
+    step(mask) {
+      want = mask;
+      pixels = 0;
+      try { frame(); }
+      catch (e) { throw Error(`${e.message} (PC ${hex(pc.value)})`, { cause: e }); }
+    },
+  };
+}
