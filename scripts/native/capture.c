@@ -1,0 +1,144 @@
+// Loaded only in the guest. Keep Linux, libc, the game's own renderer and
+// SDL's pixel conversion; drive the clock and keyboard deterministically.
+#define _GNU_SOURCE
+#include <SDL2/SDL.h>
+#include <ctype.h>
+#include <dlfcn.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+uint64_t registers[64];
+static uint32_t cut, frame, ticks, want, held, nkeys, codes[32], nwatch;
+static struct { uint32_t offset, size; } watch[32];
+static FILE *trace;
+static const void *pixels;
+static int width, height, capture;
+static uintptr_t stack_end;
+
+static void check(int ok, const char *message) {
+    if (!ok) {
+        fprintf(stderr, "capture: %s\n", message);
+        _exit(2);
+    }
+}
+
+static void save(FILE *f, const void *data, size_t length) {
+    check(fwrite(data, 1, length, f) == length, "write failed");
+}
+
+__attribute__((constructor)) static void start(int argc, char **argv) {
+    (void)argc;
+    stack_end = (uintptr_t)argv;
+    // A little-endian header followed by one requested key mask per frame.
+    check(fread(&cut, 4, 1, stdin) && fread(&nkeys, 4, 1, stdin) && nkeys <= 32 &&
+          fread(codes, 4, nkeys, stdin) == nkeys && fread(&nwatch, 4, 1, stdin) &&
+          nwatch <= 32 && fread(watch, 8, nwatch, stdin) == nwatch &&
+          fread(&want, 4, 1, stdin), "bad input plan");
+    capture = getenv("SNAPSHOT") && *getenv("SNAPSHOT") == '1';
+    trace = fopen("frames.bin", "wb");
+    check(trace != NULL, "cannot open frame trace");
+}
+
+Uint32 SDL_GetTicks(void) { return ++ticks; }
+void SDL_Delay(Uint32 ms) { ticks += ms; }
+clock_t clock(void) { return ticks * (CLOCKS_PER_SEC / 1000); }
+time_t time(time_t *t) {
+    time_t now = 1700000000 + ticks / 1000;
+    if (t) *t = now;
+    return now;
+}
+
+int SDL_PollEvent(SDL_Event *event) {
+    if (held == want) return 0;
+    if (!event) return 1;
+    unsigned i = __builtin_ctz(held ^ want);
+    held ^= 1u << i;
+    int down = (held >> i) & 1;
+    *event = (SDL_Event){.key = {
+        .type = down ? SDL_KEYDOWN : SDL_KEYUP, .timestamp = ticks, .state = down,
+        .keysym = {.scancode = codes[i], .sym = SDL_GetKeyFromScancode(codes[i])},
+    }};
+    return 1;
+}
+
+int SDL_UpdateTexture(SDL_Texture *texture, const SDL_Rect *rect, const void *src, int pitch) {
+    Uint32 format;
+    check(!SDL_QueryTexture(texture, &format, NULL, &width, &height) &&
+          (format == SDL_PIXELFORMAT_RGB888 || format == SDL_PIXELFORMAT_ARGB8888) &&
+          !rect && pitch == width * 4, "expected a full XRGB/ARGB8888 texture");
+    pixels = src;
+    typeof(SDL_UpdateTexture) *update = dlsym(RTLD_NEXT, "SDL_UpdateTexture");
+    return update(texture, rect, src, pitch);
+}
+
+// This private image is a build input, never a web file. QEMU -R confines
+// guest mappings to 32-bit offsets, so pointers need no relocation in Wasm.
+static void snapshot(uint32_t base) {
+    FILE *out = fopen("snapshot.bin", "wb");
+    FILE *maps = fopen("/proc/self/maps", "r");
+    check(out && maps, "cannot snapshot guest");
+    // glibc's C locale tables share an executable mapping. Copy just the
+    // tables, including their signed-char prefixes, not the library code.
+    static struct {
+        uint16_t *classes;
+        int32_t *upper;
+        uint16_t flags[384];
+        int32_t letters[384];
+    } locale __attribute__((aligned(4096)));
+    memcpy(locale.flags, *__ctype_b_loc() - 128, sizeof locale.flags);
+    memcpy(locale.letters, *__ctype_toupper_loc() - 128, sizeof locale.letters);
+    locale.classes = locale.flags + 128;
+    locale.upper = locale.letters + 128;
+    uint32_t header[] = {base, (uintptr_t)pixels, width, height, ticks, held,
+                         (uintptr_t)&locale.classes, (uintptr_t)&locale.upper};
+    save(out, header, sizeof header);
+    save(out, registers, sizeof registers);
+    for (unsigned i = 0; i < nkeys; ++i) {
+        SDL_Keycode sym = SDL_GetKeyFromScancode(codes[i]);
+        save(out, &sym, sizeof sym);
+    }
+    char line[1024], perms[5];
+    uintptr_t lo, hi;
+    while (fgets(line, sizeof line, maps)) {
+        if (sscanf(line, "%lx-%lx %4s", &lo, &hi, perms) != 3 || perms[0] != 'r') continue;
+        // The main executable shares its RX mapping with read-only data.
+        if (perms[2] == 'x' && lo != base) continue;
+        check(lo >= 0x100000 && hi <= UINT32_MAX, "unexpected guest address space");
+        uint32_t range[] = {lo, hi - lo};
+        save(out, range, sizeof range);
+        uintptr_t sp = registers[2];
+        if (lo <= sp && sp < hi) {
+            // Keep live frames, never the recorder's stack or the process's
+            // command line, auxiliary vector and environment at startup.
+            check(sp <= stack_end && stack_end < hi, "unexpected stack layout");
+            check(!fseek(out, sp - lo, SEEK_CUR), "stack seek failed");
+            save(out, (void *)sp, stack_end - sp);
+            check(!fseek(out, hi - stack_end, SEEK_CUR), "stack seek failed");
+        } else {
+            save(out, (void *)lo, hi - lo);
+        }
+    }
+    fclose(maps);
+    check(!fclose(out), "incomplete snapshot");
+}
+
+void present(SDL_Renderer *renderer) {
+    typeof(SDL_RenderPresent) *render = dlsym(RTLD_NEXT, "SDL_RenderPresent");
+    render(renderer);
+    if (!pixels) return; // Window setup can present an empty renderer.
+    Dl_info info;
+    check(dladdr((void *)registers[1], &info), "missing game return address");
+    if (++frame == cut && capture) snapshot((uintptr_t)info.dli_fbase);
+    if (frame >= cut) {
+        save(trace, &ticks, 4);
+        for (unsigned i = 0; i < nwatch; ++i)
+            save(trace, (char *)info.dli_fbase + watch[i].offset, watch[i].size);
+        save(trace, pixels, width * height * 4);
+    }
+    pixels = NULL;
+    if (!fread(&want, 4, 1, stdin)) _exit(fclose(trace) ? 2 : 0);
+}
