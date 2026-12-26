@@ -16,9 +16,10 @@ from lift import PAGE, Program
 from record import HERE, build_recorder, masks, record
 
 
-def slice_image(image, tags, text_start, text_end):
-    """Keep accessed pages and one neighbor on each side within the same mapping."""
+def slice_image(image, tags, text_start, text_end, regions):
+    """Keep observed pages, neighbors and short index lists within each mapping."""
     page = PAGE
+    vector = struct.Struct('<QQQI')
     result = bytearray()
     pos = total = touched = kept = 0
     while pos < len(image):
@@ -31,7 +32,26 @@ def slice_image(image, tags, text_start, text_end):
         touched += hits.count(2)
         # Untested poses, animation frames and table indices often need the
         # page adjacent to the one sampled. Never cross a mapping boundary.
-        mask = bytes(2 in hits[max(i - 1, 0):i + 2] for i in range(len(hits)))
+        near = bytes(2 in hits[max(i - 1, 0):i + 2] for i in range(len(hits)))
+        mask = bytearray(near)
+        # A spatial grid can put each cell's list on a separate heap page.
+        # Recognize a vector of pointers followed by its element count on a
+        # touched page. Keep only lists pointing back into the original cut,
+        # never recurse from a newly included page or follow arbitrary links.
+        if 0 in near:
+            raw = next((lo + addr - dst for lo, hi, dst in regions if 0 <= addr - dst < hi - lo), addr)
+            for i, hit in enumerate(hits):
+                if hit != 2:
+                    continue
+                stop = min((i + 1) * page, size - vector.size + 1)
+                for offset in range(i * page, stop, 8):
+                    start, end, limit, count = vector.unpack_from(image, pos + offset)
+                    if not (raw <= start < end <= limit <= raw + size and limit - start <= page
+                            and (start | limit) % 8 == 0 and end - start == 8 * count):
+                        continue
+                    items = struct.unpack_from(f'<{count}Q', image, pos + start - raw)
+                    if all(raw <= p < raw + size and p % 8 == 0 and near[(p - raw) // page] for p in items):
+                        mask[(start - raw) // page] = mask[(end - 1 - raw) // page] = 1
         for run in re.finditer(b'\x01+', mask):
             first, last = run.span()
             kept += last - first
@@ -55,7 +75,7 @@ def compile_slice(program, state, work, out, sound_root):
     # A driver can add hundreds of MiB to a capture. Read only the chosen
     # ranges here and leave room for independent full replays in Node.
     with (work / 'data/state.bin').open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
-        packed, touched, pages, total = slice_image(image, tags, base + program.start, base + program.end)
+        packed, touched, pages, total = slice_image(image, tags, base + program.start, base + program.end, program.regions)
     if (work / 'labels.json').exists():
         state['labels'] = json.loads((work / 'labels.json').read_text())
         for label in state['labels']:

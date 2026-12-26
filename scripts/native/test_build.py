@@ -67,12 +67,34 @@ class MemoryImageTest(unittest.TestCase):
         image = (struct.pack('<II', base, 7 * PAGE) + b''.join(bytes([i]) * PAGE for i in range(1, 8))
                  + struct.pack('<II', base + 7 * PAGE, PAGE) + b'private'.ljust(PAGE, b'\0'))
         tags = bytes(256) + bytes([1, 2, 1, 1, 1, 1, 2, 1])
-        packed, touched, kept, total = slice_image(image, tags, base + PAGE - 2, base + PAGE + 3)
+        packed, touched, kept, total = slice_image(image, tags, base + PAGE - 2, base + PAGE + 3, [])
         self.assertEqual((touched, kept, total), (2, 5, 8))
         self.assertEqual(packed, struct.pack('<II', base, 3 * PAGE) + b'\1' * (PAGE - 2)
                          + bytes(5) + b'\2' * (PAGE - 3) + b'\3' * PAGE
                          + struct.pack('<II', base + 5 * PAGE, 2 * PAGE) + b'\6' * PAGE + b'\7' * PAGE)
 
+    def test_keep_counted_pointer_lists_between_observed_pages(self):
+        base, raw = 256 * PAGE, 0x555512340000
+        data = bytearray(15 * PAGE)
+        # A spatial index on page 0 names an unvisited bucket that straddles
+        # two pages. Both objects in it already belong to the cut.
+        start = 5 * PAGE - 8
+        struct.pack_into('<QQQI', data, 8, raw + start, raw + start + 16, raw + start + 32, 2)
+        struct.pack_into('<QQ', data, start, raw + 72, raw + 14 * PAGE)
+        # Don't follow a bad count, links to cold objects, or a nested list
+        # reached only by retaining the bucket above.
+        for at, page, count, target in [(40, 7, 2, 0), (72, 8, 1, 10), (5 * PAGE + 16, 9, 1, 0)]:
+            p = raw + page * PAGE
+            struct.pack_into('<QQQI', data, at, p, p + 8, p + 8, count)
+            struct.pack_into('<Q', data, page * PAGE, raw + target * PAGE)
+        tags = bytes(256) + b'\2' + b'\1' * 13 + b'\2'
+        regions = [(raw - PAGE, raw + len(data), base - PAGE)]
+        image = struct.pack('<II', base, len(data)) + data
+        packed, touched, kept, total = slice_image(image, tags, 0, 0, regions)
+        self.assertEqual((touched, kept, total), (2, 6, 15))
+        self.assertEqual(packed, b''.join(struct.pack('<II', base + p, 2 * PAGE) + data[p:p + 2 * PAGE]
+                                          for p in (0, 4 * PAGE, 13 * PAGE)))
+
     def test_reject_truncated_image_even_when_missing_page_is_cold(self):
         with self.assertRaises(ValueError):
-            slice_image(struct.pack('<II', 256 * PAGE, PAGE) + bytes(PAGE - 1), bytes(257), 0, 0)
+            slice_image(struct.pack('<II', 256 * PAGE, PAGE) + bytes(PAGE - 1), bytes(257), 0, 0, [])
