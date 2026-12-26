@@ -54,13 +54,7 @@ export async function mount(data, save, restore) {
       info.wakes = game.wakes.value;
       info.down = state.down ?? 0;
       $('#number').textContent = `${info.down} / 10`;
-      const next = cut.nudges.findIndex(t => t >= state.tick);
-      for (const [i, beat] of [...$('output').children].entries()) {
-        const key = state.inputs[cut.nudges[i]] ?? (i === next ? state.pending : 0);
-        beat.textContent = key === 1 ? '→' : key === 2 ? '←' : '·';
-        beat.className = i === next ? 'next' : state.tick > cut.nudges[i] ? 'past' : '';
-      }
-      hint = state.over || 'Tap left or right to curve the ball. Five beats, one throw.';
+      hint = state.over || 'Tap left or right to curve the ball. Hold for more spin.';
     } else if (racing) {
       info.score = objects.find(e => e.scripts.GameData).scripts.GameData.score;
       $('#number').textContent = info.score.toFixed(0);
@@ -140,9 +134,8 @@ export async function mount(data, save, restore) {
     document.title = $('h1').textContent + ' · Game collage';
     canvas.setAttribute('aria-label', lane ? 'Bowling alley' : racing ? 'Obstacle course' : 'Three-dimensional arena');
     $('.wave span').textContent = lane ? 'PINS DOWN' : racing ? 'SCORE' : cut.game === 'native' ? 'SECONDS LEFT' : 'WAVE';
-    $('output').hidden = racing;
+    $('output').hidden = racing || lane;
     $('output').replaceChildren();
-    if (lane) $('output').append(...cut.nudges.map(() => document.createElement('b')));
     $('#swap').hidden = slots.length === 1;
     $('#swap span').textContent = racing || lane ? "Don't Fall" : cut.game === 'native' ? 'Bowling 3D' : 'Kapara';
     $('#swap').setAttribute('aria-label', $('#swap span').textContent);
@@ -185,8 +178,7 @@ export async function mount(data, save, restore) {
     if (bit) {
       resume();
       held.set(id, bit);
-      // Even a tap shorter than one physics step counts for the next beat.
-      if (lane && game.state.tick <= cut.nudges.at(-1)) game.state.pending = bit;
+      if (lane) game.state.pending = bit;
     } else held.delete(id);
     mask();
   }

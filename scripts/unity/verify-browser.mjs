@@ -144,12 +144,14 @@ function arena() {
 function native(offset = 0) {
   const scene = state().scene;
   const lane = scene === 'bowling';
-  const refs = JSON.parse(readFileSync(process.argv[3] ?? new URL(`../../.cache/unity/${scene}/references.json`, import.meta.url)));
-  const routes = lane ? ['10000', '10001', '10002'] : ['wave'];
-  if (lane) assert.equal(Object.keys(refs).length, 3 ** JSON.parse(read('bowling.json')).nudges.length);
+  const file = new URL(`../../.cache/unity/${scene}/references.json`, import.meta.url);
+  const refs = JSON.parse(readFileSync(scene === first && process.argv[3] ? process.argv[3] : file));
+  const routes = lane ? ['straight', 'left', 'right'] : ['wave'];
+  const ticks = JSON.parse(read('bowling.json')).ticks;
   let steps = 0, handoffs = 0;
   for (const [name, {keys, states}] of Object.entries(refs)) {
     if (offset && !routes.includes(name)) continue;
+    if (lane) assert.equal(states.length, ticks, name);
     const {rows, wakes} = JSON.parse(browser('eval', `(() => {
       const game = openCut(), rows = [], previous = game.wakes.value;
       for (const c of '${keys.slice(offset)}') {
@@ -170,16 +172,25 @@ function native(offset = 0) {
   console.log(`native Unity from ${offset}: ${steps} exact browser steps, ${handoffs} completed worker handoffs`);
   if (lane) {
     if (offset) {
-      assert.equal(steps, routes.length * (refs['10000'].keys.length - offset));
+      assert.equal(steps, routes.length * (ticks - offset));
       return;
     }
-    // Queue a short tap, then save after the first steering window. The
-    // reopened cut must reproduce three different endings from that prefix.
-    browser('press', 'd');
-    browser('wait', '--fn', 'sceneState.tick >= 21');
+    // Compare the actual key handler, not just the direct step API. Every
+    // tick up to the pause must turn, including those between old beats.
+    browser('keydown', 'd');
+    browser('wait', '--fn', 'sceneState.tick >= 8');
     browser('press', 'Space');
-    assert.ok(state().tick < refs['10001'].keys.indexOf('1', 20));
-    assert.equal(browser('get', 'text', 'output b:first-child').trim(), '→');
+    browser('keyup', 'd');
+    const {tick, position} = state();
+    const xyz = new Float32Array(new Uint32Array(refs['right-hold'].states[tick-1]).buffer);
+    assert.deepEqual(position, {x:xyz[0], y:xyz[1], z:xyz[2]});
+    // Save before the three paths split. Reopening must still accept the
+    // left and right single-tick taps and the straight continuation.
+    browser('press', 'r');
+    browser('click', '#play');
+    browser('wait', '--fn', 'sceneState.tick >= 15');
+    browser('press', 'Space');
+    assert.ok(state().tick <= refs.right.keys.indexOf('1'));
   } else if (offset) {
     const branch = key => JSON.parse(browser('eval', `(() => {
       const game = openCut();
@@ -241,11 +252,12 @@ function runner() {
 }
 
 const save = new URL(`../../.cache/unity/verify-${process.pid}.html`, import.meta.url);
+let first;
 try {
   browser('open', process.argv[2] ?? new URL('../../.cache/unity/site/index.html', import.meta.url).href);
   browser('set', 'viewport', '1024', '640', '2');
   browser('wait', '--fn', '!!window.sceneState');
-  const first = state().scene;
+  first = state().scene;
   const check = {'dont-fall':arena, kapara:runner, native, bowling:native};
   check[first]();
   const paused = state();

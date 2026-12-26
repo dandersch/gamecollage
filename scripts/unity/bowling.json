@@ -8,7 +8,5 @@
   "space": 50,
   "frame": 164,
   "warmup": 137,
-  "ticks": 170,
-  "nudges": [17, 34, 51, 68, 85],
-  "pulse": 2
+  "ticks": 170
 }

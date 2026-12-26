@@ -4,7 +4,7 @@ import {compare, fallen, start} from './native-step.mjs';
 
 const [, , file, mode, seedArg, hold, ticks] = process.argv;
 const module = new WebAssembly.Module(readFileSync(file));
-if (mode === 'train') {
+if (mode === 'train' || mode === 'throws') {
   const {frame} = JSON.parse(readFileSync(join(dirname(file), 'stage.json')));
   let seed = Number(seedArg);
   const rand = n => ((seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) >>> 8) % n;
@@ -20,7 +20,7 @@ if (mode === 'train') {
       for (const key of route) {
         const frame = advance(key.charCodeAt(0) - 48);
         if (!frame.every(Number.isFinite)) throw Error('Invalid pose');
-        if (fallen(frame)) break;
+        if (mode === 'train' && fallen(frame)) break;
       }
     } catch (e) {
       if (!(e instanceof RangeError)) throw e;

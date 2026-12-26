@@ -22,10 +22,6 @@
   .runner .keys button {background:#211837c9}
   .runner .keys button.down {background:#76f5ff}
   .bowling .wave,.bowling p {color:white;background:#15112fe8;border-radius:14px;padding:8px 16px;width:fit-content}
-  .bowling output {display:flex;gap:5px;justify-content:center;top:max(108px,17%);pointer-events:none}
-  .bowling output b {background:#191532d9;color:#aaa2cc;border:1px solid #ffffff42;border-radius:9px;width:34px;line-height:30px;font-size:19px}
-  .bowling output .next {background:#76f5ff;color:#171331;text-shadow:none}
-  .bowling output .past {background:#382954;color:#ffce77}
   .bowling #cuts[hidden] + .keys {margin-left:auto}
   .bowling canvas {width:100%}
   button {justify-content:center;border:1px solid #ffffff38;background:#211837c9;color:inherit;border-radius:12px;min-height:42px;padding:0 15px;font:inherit;cursor:pointer;touch-action:none}
@@ -81,7 +77,6 @@
     .runner section {bottom:max(79px,calc(64px + env(safe-area-inset-bottom)))}
     .runner #play {min-width:140px}
     .runner p {margin-bottom:9px}
-    .bowling output {top:142px}
     .bowling:has(#cuts:not([hidden])) section {bottom:max(143px,calc(128px + env(safe-area-inset-bottom)))}
     .original section {bottom:54%}
     #swap {padding:0 9px}
@@ -97,7 +92,6 @@
     .original canvas {width:100%}
     .runner .wave {top:64px}
     .bowling .wave {top:10px}
-    .bowling output {top:80px}
     section,.runner section {right:3%;width:25%;top:50%;bottom:auto;transform:translateY(-50%)}
     .bowling:has(#cuts:not([hidden])) section {bottom:auto}
     #play {min-height:40px;min-width:130px;font-size:15px} p {margin-bottom:12px}

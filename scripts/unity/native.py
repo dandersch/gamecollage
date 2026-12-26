@@ -7,6 +7,7 @@ import json
 import multiprocessing
 import os
 from pathlib import Path
+import random
 import signal
 import struct
 import subprocess
@@ -66,8 +67,8 @@ def axes(route):
 
 def train(fd, entry, worker, route, words):
     trace = Trace(*entry, lambda addr: os.pread(fd, 4096, addr), worker)
-    # The island only needs the height during training. For finite input
-    # sets retain independent x86 observations of every reachable throw.
+    # The island only needs the height during training. Keep the full x86
+    # observation for bowling, including frames below the lane in a gutter.
     states = []
     padding = bytes((words or 2) * 4)
     for frame in trace.train(data + padding for data in axes(route)):
@@ -78,12 +79,33 @@ def train(fd, entry, worker, route, words):
     return trace.pages, trace.data, trace.sizes, states
 
 
-def throws(spec):
-    for choices in product('012', repeat=len(spec['nudges'])):
-        keys = ['0'] * spec['ticks']
-        for tick, choice in zip(spec['nudges'], choices):
-            keys[tick:tick+spec['pulse']] = choice * spec['pulse']
-        yield ''.join(choices), ''.join(keys)
+def throws(ticks):
+    # Keep every throw from the old five-beat player as a regression case.
+    for choices in product('012', repeat=5):
+        yield ('0'*17 + ('0'*15).join(key*2 for key in choices)).ljust(ticks, '0')
+    # Vary when the ball starts turning, how long it turns, and whether
+    # the player corrects it. Short taps reach more pin contacts than
+    # uniformly random holds, which often go straight into the gutter.
+    rng = random.Random(41)
+    for key, opposite in ('12', '21'):
+        for i in range(ticks):
+            for duration in range(1, 5):
+                yield ('0'*i + key*duration)[:ticks].ljust(ticks, '0')
+            yield (key*(i+1)).ljust(ticks, '0')
+            route = '0'*i + key*rng.randint(1, 15) + '0'*rng.randrange(35) + opposite*rng.randint(1, 17)
+            yield route[:ticks].ljust(ticks, '0')
+    for hold in (1, 2, 4, 8, 16, 80):
+        for _ in range(200):
+            route = ''
+            while len(route) < ticks:
+                route += '0'*rng.randrange(hold*2) + rng.choice('12')*rng.randint(1, hold)
+            yield route[:ticks]
+    # Leave time between small corrections, especially near the pins.
+    for _ in range(1200):
+        route = '0'*rng.randrange(ticks//2)
+        while len(route) < ticks:
+            route += rng.choice('12')*rng.randint(1, 4) + '0'*rng.randint(2, 35)
+        yield route[:ticks]
 
 
 def lift(out, root, pid, shots, words):
@@ -91,23 +113,27 @@ def lift(out, root, pid, shots, words):
     worker = job_worker(pid)
     trace = Trace(*entry, None, worker)
     wasm = out / 'step.wasm'
+    names = {route: name for name, route in shots.items()}
     references = {}
-    routes = list(shots.values()) if shots else [key*TICKS for key in '01245689:'] + [
-        ROUTES[k] for k in ('reversal', 'pickup', 'wave', 'powered', 'giant')]
-    # Graze either side of the rotating trigger. Ordinary random steering
-    # rarely gets close enough to exercise these contact tests.
-    approaches = [':'*turn + '6'*(TICKS-turn) for turn in range(60, 81)]
-    # Vary the release into wave two and branch at the playable checkpoint.
-    # Long random holds rarely both survive and reach the growth potion.
-    approaches.extend('5'*turn + '0'*(240-turn) + roll*(TICKS-240)
-                      for turn in range(115, 191) for roll in '048')
-    probe = ['node', SRC / 'native-check.mjs', wasm, 'train']
+    if shots:
+        routes = list(shots.values())
+        approaches = list(dict.fromkeys(throws(len(shots['straight']))))
+        holds = ()
+    else:
+        routes = [key*TICKS for key in '01245689:'] + [
+            ROUTES[k] for k in ('reversal', 'pickup', 'wave', 'powered', 'giant')]
+        holds = (5, 14, 30, 50, 80, 120)
+        # Graze the rotating trigger, then vary the release into wave two.
+        approaches = [':'*turn + '6'*(TICKS-turn) for turn in range(60, 81)]
+        approaches.extend('5'*turn + '0'*(240-turn) + roll*(TICKS-240)
+                          for turn in range(115, 191) for roll in '048')
+    probe = ['node', SRC / 'native-check.mjs', wasm, 'throws' if shots else 'train']
     failures = []
     # Only the parent opens its own stopped child's memory. Forked workers
     # inherit the read-only descriptor and pread individual faulted pages.
     with open(f'/proc/{pid}/mem', 'rb') as mem, ProcessPoolExecutor(
             max_workers=6, mp_context=multiprocessing.get_context('fork')) as pool:
-        for _ in range(12):
+        for _ in range(24):
             traces = pool.map(train, repeat(mem.fileno()), repeat(entry), repeat(worker), routes,
                               repeat(words if shots else 0))
             for index, (pages, data, sizes, states) in enumerate(traces):
@@ -125,35 +151,45 @@ def lift(out, root, pid, shots, words):
                     trace.data[addr] = (int.from_bytes(page, 'little') | int.from_bytes(previous, 'little')).to_bytes(4096, 'little')
             trace.lift(wasm)
             print(f'{len(trace.blocks)} blocks, {len(trace.data)} data pages, {wasm.stat().st_size} bytes', flush=True)
-            if shots:
-                break
             # Recheck every failure, even when several hit the same address.
             # Rerun the full corpus once they pass to catch regressions.
             if failures:
                 retry = [route for _, route in failures]
-                checks = [pool.submit(subprocess.check_output, probe, input=json.dumps(retry[i:i+100]).encode())
-                          for i in range(0, len(retry), 100)]
+                batch = min(100, (len(retry)+5)//6)
+                checks = [pool.submit(subprocess.check_output, probe, input=json.dumps(retry[i:i+batch]).encode())
+                          for i in range(0, len(retry), batch)]
                 failures = [case for check in checks for case in json.loads(check.result())]
             if not failures:
+                print(f'Checking {len(approaches) + 500*len(holds)} routes', flush=True)
                 checks = [pool.submit(subprocess.check_output, probe + [str(123+i), str(hold), str(TICKS)])
-                          for i, hold in enumerate((5, 14, 30, 50, 80, 120))]
+                          for i, hold in enumerate(holds)]
                 checks.extend(pool.submit(subprocess.check_output, probe, input=json.dumps(approaches[i:i+50]).encode())
                               for i in range(0, len(approaches), 50))
                 failures = [case for check in checks for case in json.loads(check.result())]
             if not failures:
                 break
-            # Several missing pointers can all trap at address zero. When
-            # few sites remain, fill the worker pool with distinct routes
-            # instead of repairing just one of those pointers per build.
+            # Several missing pointers can all trap at address zero. Spread
+            # spare workers over the corpus rather than repeatedly picking
+            # adjacent tap lengths that exercise the same pointer.
             routes = list(dict(failures).values())
-            for _, route in failures:
-                if len(routes) >= 6:
-                    break
-                if route not in routes:
-                    routes.append(route)
+            batch = 12 if shots else 6
+            if len(routes) < batch:
+                others = [route for _, route in failures if route not in routes]
+                routes.extend(random.Random(41).sample(others, min(batch-len(routes), len(others))))
+            if any(route in references for route in routes):
+                raise ValueError('Wasm still misses a traced throw')
             print(f'Retraining {len(routes)} of {len(failures)} failed routes', flush=True)
         else:
             raise ValueError('Coverage did not converge')
+        if shots:
+            # A route can finish with incorrect poses if an unobserved byte
+            # reads as zero. Compare a sample that contributed no code or data.
+            unused = [route for route in approaches if route not in references]
+            sample = random.Random(41).sample(unused, 24)
+            traces = pool.map(train, repeat(mem.fileno()), repeat(entry), repeat(worker), sample, repeat(words))
+            for i, (route, (_, _, _, states)) in enumerate(zip(sample, traces)):
+                names[route] = f'check-{i}'
+                references[route] = dict(keys=route, states=states)
     maps = Path(f'/proc/{pid}/maps').read_text().splitlines()
     for line in maps:
         span, mode, *rest = line.split()
@@ -163,12 +199,21 @@ def lift(out, root, pid, shots, words):
         count = sum(lo <= pc < hi for pc in trace.blocks)
         if count:
             print(f'{Path(rest[-1]).name if len(rest)>3 else "JIT"}: {count} blocks')
-    return {name: references[route] for name, route in shots.items()}
+    return {names.get(route, f'repair-{i}'): ref for i, (route, ref) in enumerate(references.items())}
 
 
 def capture(out, game='dont-fall'):
     spec = json.loads((SRC / f'{game}.json').read_text())
-    shots = dict(throws(spec)) if 'nudges' in spec else {}
+    shots = {}
+    if game == 'bowling':
+        ticks = spec['ticks']
+        shots['straight'] = '0'*ticks
+        for key, opposite, side in [('1', '2', 'right'), ('2', '1', 'left')]:
+            shots[side] = ('0'*62 + key).ljust(ticks, '0')
+            shots[side+'-hold'] = key*ticks
+            shots[side+'-counter'] = (key*3 + '0'*8 + opposite*4).ljust(ticks, '0')
+            for start, duration in [(0, 1), (0, 3), (0, 5), (17, 2), (55, 4), (70, 10), (90, 20)]:
+                shots[f'{side}-{start}-{duration}'] = ('0'*start + key*duration).ljust(ticks, '0')
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         root = Path(tmp)
@@ -225,7 +270,7 @@ def capture(out, game='dont-fall'):
                 words = len(json.loads((out / 'stage.json').read_text())['frame']) - 2
                 references = lift(out, root, p.pid, shots, words)
                 if shots:
-                    control = next(iter(references.values()))
+                    control = references['right-counter']
                     (root / 'axes.bin').write_bytes(b''.join(axes(control['keys'])))
                 p.send_signal(signal.SIGCONT)
                 if p.wait(timeout=10):
@@ -260,7 +305,7 @@ def cut(out, game):
         spec = json.loads((SRC / 'bowling.json').read_text())
         if len(stage['bodies']) != 11:
             raise ValueError('Expected the ball and ten pins')
-        data = dict(game=game, ticks=spec['ticks'], nudges=spec['nudges'], pulse=spec['pulse'], stage=stage,
+        data = dict(game=game, ticks=spec['ticks'], stage=stage,
                     snapshot=dict(tick=0, inputs=[], dt=.02))
     else:
         lighting, *surfaces = map(json.loads, (out / 'lighting.jsonl').read_text().splitlines())

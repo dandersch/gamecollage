@@ -33,25 +33,17 @@ export async function play(data, load, save) {
     observe(cut.snapshot, frame);
     modules.set(cut.game, {module:await WebAssembly.compile(await load(cut.game)), initial:cut.snapshot});
   }
-  await mount(data, save, ({game, stage, snapshot, ticks, nudges, pulse}, sound) => {
+  await mount(data, save, ({game, stage, snapshot, ticks}, sound) => {
     const {module, initial} = modules.get(game);
     const state = structuredClone({...initial, ...snapshot});
     const advance = start(module, stage.frame.length);
     // Rebuild both stacks and the warm solver before branching on new input.
     for (const mask of state.inputs) observe(state, advance(mask));
     function step(mask) {
-      if (nudges) {
-        // Queue a tap until the next beat. A held key nudges on each beat.
-        // Save the actual keyboard pulses so a cut can bisect a pulse.
-        const tick = state.tick;
-        const beat = nudges.find(t => tick < t + pulse);
-        if (beat === undefined) mask = 0;
-        else if (tick > beat) mask = state.inputs[beat];
-        else {
-          if (mask) state.pending = mask === 3 ? 0 : mask;
-          mask = tick === beat ? state.pending || 0 : 0;
-          if (tick === beat) state.pending = 0;
-        }
+      if (state.pending) {
+        // A press and release between physics steps still gets one tick.
+        mask ||= state.pending;
+        state.pending = 0;
       }
       let frame;
       try {
@@ -64,7 +56,7 @@ export async function play(data, load, save) {
       state.inputs.push(mask);
       state.tick++;
       observe(state, frame);
-      if (nudges) {
+      if (game === 'bowling') {
         // GameManager.PinCount tests the world height of local +Z. Report
         // the live count without entering the release's score/menu phase.
         let down = 0;
