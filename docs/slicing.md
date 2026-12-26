@@ -70,6 +70,89 @@ Conversely, a filename-only trace of Freedoom would retain the entire WAD.
 Loading map 23 from the map 1 package failed at offset 6,393,856. Extending
 the package to 8.39 MB reproduced both maps' reference framebuffers.
 
+## Trace OpenGL resources at draw time
+
+[tracegpu.py](../scripts/slices/tracegpu.py) records which GPU objects a
+scene references, including objects created during loading. It writes a
+text event stream without copying pixels, shader source or mesh data. It
+doesn't map GPU objects back to file offsets or produce a browser build.
+
+On Linux install `gcc`, `libgl-dev` and `libegl-dev`. For a 32-bit x86
+game on amd64 add `gcc-multilib`, `libgl-dev:i386` and `libegl-dev:i386`
+and pass `--i386` before the trace path to `record` and `probe`. Run a
+trusted foreground game with a fresh output path. The wrapper compiles and
+preloads a [small observer](../scripts/slices/tracegpu.c) into the process.
+For example, with Debian's Neverball installed, play a few seconds and quit:
+
+```sh
+mkdir -p .cache
+python3 scripts/slices/tracegpu.py record .cache/ball.gl -- /usr/games/neverball -l map-easy/easy.sol
+python3 scripts/slices/tracegpu.py report .cache/ball.gl > .cache/ball.json
+python3 scripts/slices/tracegpu.py report --start 10 --stop 20 .cache/ball.gl
+```
+
+By default each swap ends an interval. Use `--boundary read` for offscreen
+captures where `glReadPixels` ends each sample. These are API calls, not
+simulation ticks. The zero-based range includes `start` and excludes `stop`.
+Without a range the report includes all events, even without swaps.
+
+`created` counts generated object names across the whole run. `used` counts
+distinct lifetimes referenced in the selection. `texture:22@3` means the
+third allocation of texture name 22. `resources` distinguishes textures
+sampled by active shader uniforms or enabled fixed-function units from
+framebuffer attachments, blit sources and readbacks. The tracer follows
+linked shader stages, enabled vertex arrays, index buffers, uniform blocks
+and, on GL 4.3+, shader storage blocks. `clientArrays` counts submissions
+using CPU pointers instead of buffer objects. A reference doesn't imply a
+visible pixel: a shader may branch or a triangle may be occluded.
+
+`uploadBytes` counts observed texture transfers, excluding row padding.
+`usedUploadBytes` counts **all** transfers to the selected texture lifetimes,
+including earlier mip levels and later overwrites. Neither number measures
+file size or GPU memory. Render targets can have no upload at all.
+
+### Test whether unreferenced uploads matter
+
+For a repeatable input and clock, run `probe` in place of `record` with
+the original trace and the same command, restoring initial saves and
+settings first. It withholds pixel data for unreferenced textures across
+the **whole** run, keeping storage allocations. It rejects known gaps,
+pixel unpack buffers and changes in the event stream. Compare reference
+images separately: identical commands can still draw different pictures.
+For an asset-free example with `libsdl2-dev` and Mesa, run
+`python3 -B -m unittest discover -s scripts/slices -p test_tracegpu.py`.
+
+The same tracer ran on three Linux games. Each row covers one route from
+startup, including menus. The last column measures bytes withheld during
+the second run, with the game still reading its original files.
+
+| Game and route | Nonempty draws | Buffers used / created | Programs used / created | Texture bytes referenced / uploaded | Withheld |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Neverball, Bank turn | 39,161 | 92 / 129 | Fixed function | 985,728 / 1,248,516 | 21.0% |
+| OpenMRac, Speedway | 30,703 | 274 / 832 | 8 / 9 | 11,658,240 / 18,124,460 | 35.7% |
+| Kapara, Unity 2018, finish | 2,550 | 4 / 15 | 5 / 49 | 131,300 / 19,083,381 | 99.3% |
+
+For these routes, a separate apitrace run matched the ordered nonempty
+draw entry points, blits, swaps, readbacks and texture upload byte counts.
+Kapara referenced 39 texture lifetimes, but only three received pixel
+uploads. Selecting just its third camera sample (`--boundary read --start 2
+--stop 3`) leaves nine texture lifetimes and the same 131,300 upload bytes.
+
+Each game also ran a second input route with its own recording. Against
+untraced baselines, both recording and withholding matched all eight Unity
+camera PNGs and 1,641 gameplay ticks, plus initial and final images and
+488 post-cut frame logs across the two SDL games. As a control, withholding
+**every** texture upload on the first routes changed images in all three
+games while leaving the GPU event logs identical.
+
+Scope: one desktop OpenGL 3.3+ context via GLX or EGL. Coverage includes
+`glDrawArrays`, `glDrawElements`, their basic instanced variants and
+`glDrawElementsBaseVertex`. Upload hooks cover 2D images and subimages
+(including compressed data and cube faces) and `glTexSubImage3D`.
+Check `gaps` and compare against an independent API trace for a new game.
+Unhooked calls can be invisible, including indirect draws, compute, named
+texture writes and copies. This doesn't cover Vulkan, Direct3D or Metal.
+
 ## Build from two installations
 
 On Linux, install Python 3.11+ with venv, Node 22.12+, npm, rustup, Go 1.22+,

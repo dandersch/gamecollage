@@ -47,6 +47,10 @@ and run the game again with only the captured pages. The same tool handles
 loose files, packed archives and memory mappings. It reports missing ranges
 so you can add another route without discarding earlier coverage.
 
+[Trace OpenGL resources at draw time](docs/slicing.md#trace-opengl-resources-at-draw-time)
+to distinguish what an engine preloads from what a scene uses. A second
+run can withhold unreferenced texture uploads for a pixel comparison.
+
 ## Build a collage from installed games
 
 [Build two playable collages](docs/slicing.md) from your copies of Cruelty
