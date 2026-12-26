@@ -112,6 +112,20 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
     const values = [sin, cos, -sin, -cos];
     return [values[q & 3], values[(q + 1) & 3]];
   }
+  // The guest's logf also rounds differently from a double log. Split x
+  // into 2^k * c * (1+r) using libm's 16 bins of [1/c, log(c)]. Only
+  // the small remainder needs the polynomial. Wasm rounds the result to f32.
+  const logBits = new DataView(new ArrayBuffer(4));
+  const logBins = [
+    [1.398907162146528, -0.33569133332882284], [1.3403141896637998, -0.2929040563774074],
+    [1.286432210124115, -0.2518726580937369], [1.2367150214269895, -0.21245868807117255],
+    [1.1906977166711752, -0.17453945183745634], [1.1479821020556429, -0.1380057072319758],
+    [1.1082251448272158, -0.10275976698545139], [1.0711297413057381, -0.06871392447020525],
+    [1.036437278977283, -0.0357891387398228], [1, 0],
+    [0.9492859795739057, 0.05204517742929496], [0.8951049428609004, 0.11081431298787942],
+    [0.8476821620351103, 0.1652495223695143], [0.8050314851692001, 0.21687389031699977],
+    [0.7664671008843108, 0.2659635028121397], [0.731428603316328, 0.3127556664073557],
+  ];
   const lib = {
     memcpy: copy, memmove: copy,
     malloc(size) {
@@ -312,7 +326,17 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
       sound?.(name, Math.max(0, Math.min(1, gain)));
     },
     sin: Math.sin, cos: Math.cos, acos: Math.acos, asin: Math.asin, atan2: Math.atan2, pow: Math.pow,
-    sinf: x => sincosf(x)[0], cosf: x => sincosf(x)[1], logf: Math.log, sqrtf: Math.sqrt,
+    sinf: x => sincosf(x)[0], cosf: x => sincosf(x)[1], sqrtf: Math.sqrt,
+    logf(x) {
+      if (!(x > 0) || !Number.isFinite(x)) return Math.log(x);
+      const shift = x < 2 ** -126 ? 23 : 0; // Normalize subnormals first.
+      logBits.setFloat32(0, x * 2 ** shift);
+      const bits = logBits.getUint32(0) - 0x3f330000; // First bin starts at 179/256.
+      const k = (bits >> 23) - shift;
+      const [inv, log] = logBins[(bits >>> 19) & 15];
+      const r = x * 2 ** -k * inv - 1, t = r * r;
+      return k * Math.LN2 + log + r + t * (-0.4999997485802103 + r * 0.333456765744066 - t * 0.25089342214237154);
+    },
     fmod: (x, y) => x % y, fmodf: (x, y) => x % y,
     sincos(x, s, c) {
       view.setFloat64(touch(s, 8), Math.sin(x), true);
