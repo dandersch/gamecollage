@@ -2,6 +2,7 @@
 // command-stream checks. Only input masks go to Chromium. Neither the raw
 // native frames nor the profiling images are part of the served site.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -12,7 +13,7 @@ const browser = (...args) => execFileSync("agent-browser", ["--session", `raster
   encoding: "utf8", maxBuffer: 16 << 20, timeout: 120000,
 });
 
-async function render(id, keys) {
+async function* render(id, keys) {
   const { graphics } = await import("./gl.mjs");
   const { restore } = await import("./runtime.mjs");
   const state = await (await fetch("scene.json")).json();
@@ -23,7 +24,19 @@ async function render(id, keys) {
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, preserveDrawingBuffer: true });
   if (!gl) throw Error("WebGL 2 unavailable");
   const game = restore(module, image, state, { graphics, gl });
-  for (const mask of keys) game.step(mask);
+  // Keep a single live game and context across short CDP evaluations.
+  // Software rendering a full lap exceeds the per-command timeout.
+  const samples = [];
+  for (const mask of keys) {
+    game.step(mask);
+    samples.push([game.ticks, game.watch.map(bytes => bytes.toBase64())]);
+    if (samples.length === 200) {
+      // Yielding alone leaves the entire GPU queue for the final readback.
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+      yield samples.splice(0);
+    }
+  }
+  if (samples.length) yield samples;
   game.snapshot(); // Use the offline player's BGRA readback, not an encoded screenshot.
   gl.getExtension("WEBGL_lose_context")?.loseContext();
   return game.pixels.toBase64();
@@ -39,10 +52,26 @@ try {
     const branches = JSON.parse(readFileSync(join(evidence, "reference.json")));
     browser("open", new URL(`${id}/`, url).href);
     browser("wait", "--fn", "!!window.sceneState");
-    for (const [i, { keys }] of branches.entries()) {
+    for (const [i, { keys, frames }] of branches.entries()) {
       const reference = readFileSync(join(evidence, `frame-${i}.bgra`));
-      const script = `(${render})(${JSON.stringify(id)}, ${JSON.stringify(keys)})`;
-      const actual = Buffer.from(JSON.parse(browser("eval", script)), "base64");
+      browser("eval", `window.branch = (${render})(${JSON.stringify(id)}, ${JSON.stringify(keys)}); void 0`);
+      let actual, frame = 0;
+      for (;;) {
+        const { done, value } = JSON.parse(browser("eval", "window.branch.next()"));
+        if (done) {
+          actual = Buffer.from(value, "base64");
+          break;
+        }
+        for (const [ticks, spans] of value) {
+          const [clock, state] = frames[++frame];
+          const hash = createHash("sha256");
+          for (const span of spans) hash.update(span, "base64");
+          if (ticks !== clock || hash.digest("hex") !== state) {
+            throw Error(`${id} branch ${i} frame ${frame}: game state or clock differs`);
+          }
+        }
+      }
+      if (frame !== keys.length) throw Error("Missing browser frames");
       if (actual.length !== reference.length || !actual.length) throw Error("Wrong frame size");
       let error = 0;
       for (let j = 0; j < actual.length; j++) {
@@ -51,7 +80,7 @@ try {
       // Allow filtering and edge differences, but catch the glossy rail
       // getting darkened by the texture (2.7 levels across the image).
       const mean = error / (actual.length / 4 * 3);
-      console.log(`${id} branch ${i}: mean absolute RGB error ${mean.toFixed(3)} / 255`);
+      console.log(`${id} branch ${i}: ${frame} states matched, mean absolute RGB error ${mean.toFixed(3)} / 255`);
       if (mean > 1) throw Error("WebGL frame differs from the native reference");
       checked++;
     }
