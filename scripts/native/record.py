@@ -66,7 +66,14 @@ def observations(objects, names):
     watches = {}
     for item in names:
         if isinstance(item, str):
-            watches[item] = (*objects[item], False, 0)
+            watches[item] = (*objects[item], False, 0, False)
+        elif isinstance(item, dict):
+            # A persistent local can point at the simulation even in a
+            # stripped build. Resolve it relative to the caller at present.
+            slot, skip, length = item['stackPointer'], item['offset'], item['size']
+            if slot < 0 or slot % 8 or skip < 0 or length <= 0:
+                raise ValueError(f'Invalid stack pointer observation: {item}')
+            watches[item['name']] = (slot, length, True, skip, True)
         else:
             # Select scalar fields, not links that vary with address randomization.
             name, skip, length, kind = item
@@ -74,7 +81,7 @@ def observations(objects, names):
             if (skip < 0 or length <= 0 or kind not in ('pointer', 'object')
                     or (size != 8 if kind == 'pointer' else skip + length > size)):
                 raise ValueError(f'Invalid observation range: {name}')
-            watches[name] = (addr, length, kind == 'pointer', skip)
+            watches[name] = (addr, length, kind == 'pointer', skip, False)
     return watches
 
 
@@ -143,10 +150,15 @@ def record(root, recorder, scene, work, arch):
     env = {'HOME': '.', 'SDL_VIDEODRIVER': 'dummy', 'SDL_AUDIODRIVER': 'dummy',
            'SDL_RENDER_DRIVER': 'software'}
     if gl:
-        env.update(HOME=str(work), SDL_VIDEODRIVER='offscreen', LIBGL_ALWAYS_SOFTWARE='1',
+        env.update(HOME=str(work), GUEST_ROOT=str(root), ALSOFT_DRIVERS='null',
+                   SDL_VIDEODRIVER='offscreen', LIBGL_ALWAYS_SOFTWARE='1',
                    GALLIUM_DRIVER='softpipe', MESA_SHADER_CACHE_DISABLE='true', MALLOC_ARENA_MAX='1',
                    LIBGL_DRIVERS_PATH=str(libs / 'dri'),
                    __EGL_VENDOR_LIBRARY_FILENAMES=str(root / 'usr/share/glvnd/egl_vendor.d/50_mesa.json'))
+        if gl == 'core':
+            # Keep full native rasterization for shader-heavy scenes without
+            # softpipe's large scratch mappings or a thread per host core.
+            env.update(GALLIUM_DRIVER='llvmpipe', LP_NUM_THREADS='1')
     checks = []
     for i, steps in enumerate(scene['train'] + scene['test']):
         route = masks(steps, keys)
@@ -174,13 +186,16 @@ def record(root, recorder, scene, work, arch):
                 regions, image = read_image(f, arch)
             state = dict(arch=arch, regions=regions, width=w, height=h, ticks=ticks, held=held, pixels=pixels,
                          classes=classes, upper=upper, random=random, keys=syms, tickStep=step, output=output, paths=paths,
-                         watch={k: [base + p, *span] for k, (p, *span) in watch.items()})
+                         watch={k: [(regs[2] if stack else base) + p, *span]
+                                for k, (p, *span, stack) in watch.items()})
             if effects:
                 state['replacements'] = {functions[effects['function']]: 'playSound'}
             if gl:
                 state['gpu'] = json.loads((work / 'gpu.json').read_text())
-                state['procedures'] = {int(p, 16): name for p, name in re.findall(
-                    r'^(0x[0-9a-f]+) (gl\w+)$', (work / 'procedures.txt').read_text(), re.M)}
+                procedures = work / 'procedures.txt'
+                if procedures.exists():
+                    state['procedures'] = {int(p, 16): name for p, name in re.findall(
+                        r'^(0x[0-9a-f]+) (gl\w+)$', procedures.read_text(), re.M)}
         if gl:
             (work / 'last.bgra').rename(work / f'frame-{i}.bgra')
         # Keep digests, not a movie. After the initial OpenGL framebuffer

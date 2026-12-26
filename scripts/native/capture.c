@@ -13,7 +13,7 @@
 
 uint64_t registers[64];
 static uint32_t cut, frame, ticks, tick_step, want, held, nkeys, codes[32], nwatch;
-static struct { uint32_t offset, size, indirect, skip; } watch[32];
+static struct { uint32_t offset, size, indirect, skip, stack; } watch[32];
 static FILE *trace;
 static const void *pixels;
 static int width, height, capture;
@@ -39,6 +39,14 @@ static struct {
 
 FILE *fopen(const char *path, const char *mode) {
     typeof(fopen) *open_file = dlsym(RTLD_NEXT, "fopen");
+    // Some packages bake their data directory into the executable instead
+    // of accepting it as an argument. Read it from the private installation.
+    const char *root = getenv("GUEST_ROOT");
+    if (root && mode[0] == 'r' && !strncmp(path, "/usr/share/", 11)) {
+        char guest[strlen(root) + strlen(path) + 1];
+        strcpy(guest, root);
+        return open_file(strcat(guest, path), mode);
+    }
     FILE *f = open_file(path, mode);
     const char *home = getenv("HOME");
     if (capture && f && mode[0] == 'w' && home && !strncmp(path, home, strlen(home)) && path[strlen(home)] == '/') {
@@ -81,6 +89,11 @@ time_t time(time_t *t) {
     time_t now = 1700000000 + ticks / 1000;
     if (t) *t = now;
     return now;
+}
+
+// libstdc++ std::chrono::system_clock::now(), often used to seed a game.
+int64_t _ZNSt6chrono3_V212system_clock3nowEv(void) {
+    return 1700000000000000000LL + ticks * 1000000LL;
 }
 
 int SDL_PollEvent(SDL_Event *event) {
@@ -195,7 +208,12 @@ void present(SDL_Renderer *renderer) {
     if (frame >= cut) {
         save(trace, &ticks, 4);
         for (unsigned i = 0; i < nwatch; ++i) {
-            void *data = (char *)info.dli_fbase + watch[i].offset;
+            uintptr_t base = (uintptr_t)info.dli_fbase;
+            if (watch[i].stack) {
+                base = registers[2];
+                check(base + watch[i].offset + sizeof(void *) <= stack_end, "invalid stack observation");
+            }
+            void *data = (void *)(base + watch[i].offset);
             if (watch[i].indirect) memcpy(&data, data, sizeof data);
             check(data != NULL, "unavailable object");
             save(trace, (char *)data + watch[i].skip, watch[i].size);
