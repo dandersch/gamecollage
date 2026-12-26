@@ -1,52 +1,66 @@
-# Play a slice of a compiled Unity game
+# Play two compiled Unity games in one offline file
 
-The [Don't Fall v1.1 Linux release](https://github.com/MohammadGhaderi0/Don-t-fall/releases/tag/v1.1)
-uses Unity 2022.3.5f1 and Mono. The browser runs 33 methods (1,047 CIL
-instructions) from the game's original managed assembly. It runs neither
-the Unity player nor a recording. This is a standalone experiment with
-two starting points in one game, separate from the F1 collage player.
+Press **F1** or click the other game's name to switch. Each game keeps
+its own paused physics scene. Both run code from the original Linux Mono
+releases in one browser tab, without the Unity player or project source.
 
-Choose **First clash** for the opening duel or **Power play** to start
-6.1 seconds later on a branch approaching a pickup. You're the blue ball.
-In Power play, press **Play** and let the ball coast into the gold diamond.
-Try again holding **S** to see how the encounter changes.
+| Release | Unity | Gameplay slice | Clock |
+| --- | --- | --- | --- |
+| [Kapara v0.0.5](https://github.com/gioragutt/unity-kapara-game/releases/tag/v0.0.5) | 2018.2.3f1, 32-bit | 15 methods, 268 CIL instructions | 100 Hz FixedUpdate |
+| [Don't Fall v1.1](https://github.com/MohammadGhaderi0/Don-t-fall/releases/tag/v1.1) | 2022.3.5f1, 64-bit | 33 methods, 1,047 CIL instructions | 50 Hz Update |
+
+In **Kapara**, you move forward automatically. From **First gates**, let
+the cyan cube pass the first opening, then tap **D** or **→** briefly to
+move right. Use **A** or **←** to go left. **Slalom** starts 5.6 seconds
+later, already sliding left. Tap right as the road bends back.
+
+In **Don't Fall**, choose **First clash** for the opening duel or **Power
+play** to start 6.1 seconds later. Let the blue ball coast into the gold
+diamond. Try again holding **S** to see how the encounter changes.
 
 - Roll with **W/S** or **↑/↓**. Turn the camera and steering direction with
   **A/D** or **←/→**. You can also hold the on-screen controls.
 - Press **Space** to pause or resume and **R** to reset the selected moment.
-- Press **M** or choose **Save moment**. Open the downloaded HTML in a
-  WebGL 2 browser. **Saved** starts at your cut, and both original starts
-  remain available. Saving again replaces the saved slot in the new file.
+- Press **M** or choose **Save moment** to download just the active game.
+  Open the HTML in a WebGL 2 browser. **Saved** starts at your cut, and both
+  original starts remain available. Saving again replaces the saved slot
+  in the new file.
 
 ## Reproduce the cut
 
 Run from the repository root on x86-64 Linux with Python 3.10+, Node.js
-22+, npm and Mono. The following Debian setup uses the pinned, SHA-256
-checked release. Capture executes the game headlessly in temporary
+22+, npm and Mono. The following Debian setup uses pinned, SHA-256
+checked releases. Capture executes each game headlessly in temporary
 directories; only run a player you trust.
 
 ```sh
-sudo apt-get install curl mono-mcs libmono-cecil-private-cil libmono-system-json4.0-cil
+sudo apt-get install curl mono-mcs libmono-cecil-private-cil libmono-system-json4.0-cil lib32stdc++6 unar
 npm install --prefix .cache/unity/deps --ignore-scripts \
   physx-js-webidl@2.9.1 three@0.180.0 esbuild@0.25.12
 python3 scripts/unity/capture.py
 python3 scripts/unity/build.py
+python3 scripts/unity/capture.py --game kapara
+python3 scripts/unity/build.py --game kapara --pair
 ```
 
-Open `.cache/unity/site/index.html` directly. The file is about 2.77 MB
-including PhysX, Three.js, both snapshots, the sliced code and license
-notices. To use an existing archive, pass its path to `capture.py`.
-All game files, traces and build products stay under `.cache/unity/`.
+Open `.cache/unity/kapara/site/index.html` directly. The 3.11 MB file
+includes PhysX, Three.js, four snapshots, the sliced code and license
+notices. Omit `--pair` to package Kapara alone. The first build writes
+Don't Fall alone to `.cache/unity/site/index.html`. To use an existing
+archive, pass its path to `capture.py`. All build products and traces
+stay under `.cache/unity/`.
 
 ## What crosses the engine boundary
 
-1. [The recipe](../scripts/unity/dont-fall.json) names the menu method,
+1. Each recipe names the menu method,
    gameplay components, callback roots, update order, seed and input routes.
-   Mono.Cecil instruments a disposable copy of the player. The probe feeds
-   fixed inputs at 50 Hz and samples before the first gameplay update of a
-   frame, after physics. It follows object references into prefabs, measures
-   the supporting surface with raycasts and records script fields, rigid
-   bodies, input axes, random state and suspended coroutine locals.
+   Mono.Cecil instruments a disposable copy of the player. In
+   [Don't Fall](../scripts/unity/dont-fall.json) the probe samples after
+   physics, follows references into prefabs, measures the arena with raycasts
+   and records suspended coroutine locals. In [Kapara](../scripts/unity/kapara.json)
+   it captures 198 generated obstacles and the runner just before movement.
+   The score, camera and fall checks have already run for that tick. The
+   browser runs them after physics, before the next movement callback.
 2. [The slicer](../scripts/unity/Slice.cs) reads the **untouched** DLL. It
    follows managed calls and includes iterator constructors and `MoveNext`
    methods, including for routines already asleep at capture. For example,
@@ -60,15 +74,28 @@ All game files, traces and build products stay under `.cache/unity/`.
 
 ## Compare managed behavior separately from physics
 
-The second check needs `agent-browser` and Chromium with WebGL 2. Give it
+The browser checks need `agent-browser` and Chromium with WebGL 2. Pass
 the URL of a served build to check that page instead of the local file.
 
 ```sh
 node scripts/unity/check.mjs
 node scripts/unity/verify-browser.mjs
+node scripts/unity/verify-browser.mjs "file://$PWD/.cache/unity/kapara/site/index.html"
 ```
 
-The four native routes cover 1,130 ticks. Both checks also start from the
+**Kapara:** Five routes cover 2,665 ticks. The browser also repeats 911 ticks
+from Slalom. With only steering inputs, the four losses and the win occurred
+on the same ticks as in Unity. Peak player position, camera position and
+score errors were each below 0.000092. A downloaded mid-slalom save also
+reproduced the loss at tick 702 and the win at tick 1,329 offline. The
+paired check switches away and back and compares both paused states.
+
+Kapara's older solver applied the friction limit at both anchors on a
+flat box contact. The recipe doubles friction for that case in PhysX 5.
+This approximation is specific to the tested contacts. The cut ends when
+the game calls its level-complete or game-over method.
+
+**Don't Fall:** Four native routes cover 1,130 ticks. Both checks also start from the
 second snapshot and repeat the last 195 ticks of the pickup route.
 
 - With native poses and contact events supplied to the scripts, all 3,411
@@ -78,17 +105,18 @@ second snapshot and repeat the last 195 ticks of the pickup route.
   were within one tick of Unity. From Power play the pickup, powered hit
   and second wave matched at ticks 321, 373 and 457. From First clash the
   same route picked up the diamond three ticks late and hit one tick late.
-  Peak position errors were 0.255 world units for the player, 2.205 for
+  Peak position errors were 0.257 world units for the player, 2.206 for
   enemies and 2.095 for the projectile. One small ball is 1.5 units across.
 - The browser check also moves with a held key, saves during wave two,
   disables networking, reopens the downloaded file and compares repeated
   and different inputs. Saves preserve contacts and pending impulses, but
   do not serialize the solver's internal caches.
 
-This is a game-specific Mono adapter. The interpreter handles the observed
-CIL subset, the probe assumes one physics step per update and the host
+Both games use the same Mono adapter with game-specific recipes and views.
+The interpreter handles the observed CIL subset and the host
 implements selected Unity APIs and collider types. It cannot load arbitrary
 Unity games, IL2CPP binaries, original shaders or animation systems.
 
-Don't Fall is © 2024 Mohammad Ghaderi (MIT). See the [bundled notices](../scripts/unity/licenses.txt)
-for the game, Three.js, physx-js-webidl and NVIDIA PhysX.
+Kapara is © 2018 Giora Guttsait and Don't Fall is © 2024 Mohammad Ghaderi
+(both MIT). See the [bundled notices](../scripts/unity/licenses.txt) for
+both games, Three.js, physx-js-webidl and NVIDIA PhysX.
