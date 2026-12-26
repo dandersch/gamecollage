@@ -150,6 +150,21 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
       return (words[p + 1 + front] += words[p + 1 + rear]) >>> 1;
     },
     // Replay output goes to a write-only sink, never to the user's disk.
+    // There is no preference directory. Games can still open a relative
+    // filename, e.g. to store a ghost after completing a lap.
+    SDL_GetPrefPath() { return 0; },
+    fopen(path, mode) {
+      if (!string(path) || !/^wb?$/.test(string(mode))) throw Error("Expected a write-only file");
+      const file = lib.malloc(1);
+      output[file] = 0;
+      return file;
+    },
+    fclose(file) {
+      if (!(file in output)) throw Error("Unknown file");
+      delete output[file];
+      lib.free(file);
+      return 0;
+    },
     fwrite(p, size, count, file) {
       touch(p, size * count);
       output[file] = (output[file] ?? 0) + size * count;
@@ -213,9 +228,11 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
       if ((max >>> 0) > (size >>> 0)) throw Error("Invalid printf size");
       let text;
       if (fmt === "%d") text = String(a | 0);
+      else if (fmt === "%d/%d") text = `${a | 0}/${b | 0}`;
       else if (/^%\.[0-9]f[^%]*$/.test(fmt)) text = fixed(x, Number(fmt[2])) + fmt.slice(4);
       else if (fmt === "%d:%05.2f") text = `${a | 0}:${fixed(x, 2).padStart(5, "0")}`;
       else if (/^[^%]*%02d$/.test(fmt)) text = fmt.slice(0, -4) + String(a | 0).padStart(2, "0");
+      else if (/^%s%s[^%]*$/.test(fmt)) text = string(a) + string(b) + fmt.slice(4);
       else if (fmt === "%-11s- %s") text = `${string(a).padEnd(11)}- ${string(b)}`;
       else throw Error(`Unsupported format: ${fmt}`);
       const n = Math.min(max - 1, text.length);

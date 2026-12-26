@@ -152,7 +152,7 @@ def record(root, recorder, scene, work, arch):
     env = {'HOME': '.', 'SDL_VIDEODRIVER': 'dummy', 'SDL_AUDIODRIVER': 'dummy',
            'SDL_RENDER_DRIVER': 'software'}
     if gl:
-        env.update(HOME=str(work), GUEST_ROOT=str(root), ALSOFT_DRIVERS='null',
+        env.update(GUEST_ROOT=str(root), ALSOFT_DRIVERS='null',
                    SDL_VIDEODRIVER='offscreen', LIBGL_ALWAYS_SOFTWARE='1',
                    GALLIUM_DRIVER='softpipe', MESA_SHADER_CACHE_DISABLE='true', MALLOC_ARENA_MAX='1',
                    LIBGL_DRIVERS_PATH=str(libs / 'dri'),
@@ -165,9 +165,15 @@ def record(root, recorder, scene, work, arch):
     for i, steps in enumerate(scene['train'] + scene['test']):
         route = masks(steps, keys)
         words = header + approach + route
+        # One lap can write a new ghost. No later reference run should
+        # find it at startup and change the world before the cut.
+        home = work / f'home-{i}' if gl else work
+        if gl:
+            home.mkdir()
+            env['HOME'] = str(home)
         for path, lines in scene.get('settings', {}).items():
-            file = (work / path).resolve()
-            if not file.is_relative_to(work):
+            file = (home / path).resolve()
+            if not file.is_relative_to(home):
                 raise ValueError('Settings must be inside the capture directory')
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text('\n'.join(lines) + '\n')
