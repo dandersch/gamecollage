@@ -9,8 +9,9 @@ return without reloading.
 [Play Kapara and Don't Fall in one offline HTML file](docs/unity.md). Start
 mid-slalom, press **F1** to jump into an arena duel, then return to the
 same bend. The browser runs gameplay bytecode from both Linux releases
-with PhysX WebAssembly, new graphics and synthesized sound. No Unity editor,
-project source or browser port is required.
+with PhysX WebAssembly. Kapara can switch between the captured Unity
+camera, mesh and material shading and a procedural remix without resetting
+play. No Unity editor, project source or browser port is required.
 
 ## Cut a running Linux game into WebAssembly
 

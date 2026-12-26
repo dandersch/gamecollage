@@ -10,9 +10,11 @@ releases in one browser tab, without the Unity player or project source.
 | [Don't Fall v1.1](https://github.com/MohammadGhaderi0/Don-t-fall/releases/tag/v1.1) | 2022.3.5f1, 64-bit | 33 methods, 1,047 CIL instructions | 50 Hz Update |
 
 In **Kapara**, you move forward automatically. From **First gates**, let
-the cyan cube pass the first opening, then tap **D** or **→** briefly to
+the cube pass the first opening, then tap **D** or **→** briefly to
 move right. Use **A** or **←** to go left. **Slalom** starts 5.6 seconds
-later, already sliding left. Tap right as the road bends back.
+later, already sliding left. Tap right as the road bends back. With graphics
+capture enabled, **Remix** switches to the wider neon view and **Original**
+returns to the captured camera. Both views share the same running game.
 
 In **Don't Fall**, choose **First clash** for the opening duel or **Power
 play** to start 6.1 seconds later. Let the blue ball coast into the gold
@@ -34,18 +36,23 @@ checked releases. Capture executes each game headlessly in temporary
 directories; only run a player you trust.
 
 ```sh
+sudo dpkg --add-architecture i386
+sudo apt-get update
+sudo apt-get install xvfb xauth libgl1:i386 libgl1-mesa-dri:i386 libxrandr2:i386 \
+  libxcursor1:i386 libxi6:i386 libxinerama1:i386 libasound2t64:i386
 sudo apt-get install curl mono-mcs libmono-cecil-private-cil libmono-system-json4.0-cil lib32stdc++6 unar
 npm install --prefix .cache/unity/deps --ignore-scripts \
   physx-js-webidl@2.9.1 three@0.180.0 esbuild@0.25.12
 python3 scripts/unity/capture.py
 python3 scripts/unity/build.py
-python3 scripts/unity/capture.py --game kapara
+python3 scripts/unity/capture.py --game kapara --graphics
 python3 scripts/unity/build.py --game kapara --pair
 ```
 
-Open `.cache/unity/kapara/site/index.html` directly. The 3.11 MB file
+Open `.cache/unity/kapara/site/index.html` directly. The 3.26 MB file
 includes PhysX, Three.js, four snapshots, the sliced code and license
-notices. Omit `--pair` to package Kapara alone. The first build writes
+notices. Omit `--graphics` and the first three setup commands for the
+procedural view alone. Omit `--pair` to package Kapara alone. The first build writes
 Don't Fall alone to `.cache/unity/site/index.html`. To use an existing
 archive, pass its path to `capture.py`. All build products and traces
 stay under `.cache/unity/`.
@@ -68,9 +75,30 @@ stay under `.cache/unity/`.
 3. [The browser runtime](../scripts/unity/runtime.mjs) interprets those
    instructions, resumes timers and dispatches collision and trigger events
    from PhysX 5.12 WebAssembly. The game decides how to steer enemies, apply
-   forces, award pickups and spawn waves. Three.js draws original procedural
-   geometry with a wider camera. Web Audio synthesizes effects in response
-   to game calls. No original art, sound files or native traces ship in the page.
+   forces, award pickups and spawn waves. Web Audio synthesizes effects in
+   response to game calls. No sound files or native traces ship in the page.
+
+## Kapara's graphics come from the running player
+
+[The graphics probe](../scripts/unity/Visuals.cs) reads the camera, fog,
+directional light, one shared 24-vertex mesh and three material assignments.
+It renders each material on a test plane with six face normals, with and
+without sunlight. A floating-point target keeps bright highlights intact
+until fog blends them with the background. The cut stores those directional
+color samples, not the Unity shader code or a recording of the course.
+
+[WebGL](../scripts/unity/graphics.mjs) places the mesh at each live pose,
+samples the material by view direction and face, then applies dynamic
+shadows and fog. A single near shadow map approximates Unity's shadows.
+This path assumes axis-aligned, untextured Standard surfaces in gamma space
+under one directional light. It excludes particles and the original UI.
+Don't Fall still uses procedural art in place of its third-party assets.
+
+With ImageMagick 7 (`magick`) installed, the browser check compares the
+640 × 400 canvas against eight native camera renders from two routes.
+The largest mean absolute RGB error was 0.388 out of 255 per channel, or
+0.776 over the lower half alone, including checks from Slalom and a saved
+cut. Shadow edges still differ. The native images stay in the build cache.
 
 ## Compare managed behavior separately from physics
 
