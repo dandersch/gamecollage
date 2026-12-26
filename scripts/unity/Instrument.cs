@@ -33,7 +33,7 @@ class Instrument {
         foreach (var type in args[5].Split(',').Select(original.GetType)) {
             // Native lifting needs only the input seam. Keep forces and
             // callbacks intact, including their original call conventions.
-            if (hooks.ContainsKey("Step")) {
+            if (hooks.ContainsKey("SetAxes")) {
                 foreach (var op in type.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions))
                     if ((op.Operand as MethodReference)?.FullName == "System.Single UnityEngine.Input::GetAxis(System.String)")
                         op.Operand = hooks["GetAxis"];

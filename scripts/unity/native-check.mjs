@@ -28,6 +28,6 @@ if (mode === 'train') {
   console.log(JSON.stringify(missing));
 } else {
   const references = JSON.parse(readFileSync(mode));
-  const {total, playable, drift} = compare(module, references);
-  console.log(`${playable} playable steps matched both native bodies bit for bit; ${drift} differences in ${total-playable} post-fall steps`);
+  const playable = compare(module, references);
+  console.log(`${playable} playable frames matched native bodies, camera, callbacks and pickup bit for bit`);
 }

@@ -150,7 +150,8 @@ function native(offset = 0) {
       const game = openCut(), rows = [];
       for (const c of '${keys.slice(offset)}') {
         const frame = game.step(c.charCodeAt(0) - 48);
-        rows.push([...new Uint32Array(frame.buffer, frame.byteOffset + 8, 20)]);
+        if (!frame) throw Error(game.state.over);
+        rows.push([...new Uint32Array(frame.buffer, frame.byteOffset + 8, frame.length - 2)]);
         if (game.state.over) break;
       }
       return rows;
