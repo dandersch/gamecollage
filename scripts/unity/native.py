@@ -77,13 +77,17 @@ def lift(out, root, pid):
     # Graze either side of the rotating trigger. Ordinary random steering
     # rarely gets close enough to exercise these contact tests.
     approaches = [':'*turn + '6'*(TICKS-turn) for turn in range(60, 81)]
+    # Vary the release into wave two and branch at the playable checkpoint.
+    # Long random holds rarely both survive and reach the growth potion.
+    approaches.extend('5'*turn + '0'*(240-turn) + roll*(TICKS-240)
+                      for turn in range(115, 191) for roll in '048')
     probe = ['node', SRC / 'native-check.mjs', wasm, 'train']
     failures = []
     # Only the parent opens its own stopped child's memory. Forked workers
     # inherit the read-only descriptor and pread individual faulted pages.
     with open(f'/proc/{pid}/mem', 'rb') as mem, ProcessPoolExecutor(
             max_workers=6, mp_context=multiprocessing.get_context('fork')) as pool:
-        for _ in range(8):
+        for _ in range(12):
             jobs = [pool.submit(train, mem.fileno(), entry, worker, route) for route in routes]
             while jobs:
                 pages, data, sizes = jobs.pop().result()
@@ -106,12 +110,21 @@ def lift(out, root, pid):
             if not failures:
                 checks = [pool.submit(subprocess.check_output, probe + [str(123+i), str(hold), str(TICKS)])
                           for i, hold in enumerate((5, 14, 30, 50, 80, 120))]
-                checks.append(pool.submit(subprocess.check_output, probe, input=json.dumps(approaches).encode()))
+                checks.extend(pool.submit(subprocess.check_output, probe, input=json.dumps(approaches[i:i+50]).encode())
+                              for i in range(0, len(approaches), 50))
                 failures = [case for check in checks for case in json.loads(check.result())]
             if not failures:
                 break
-            routes = list(dict(failures).values())  # one trace per missing address
-            print(f'Retraining {len(routes)} missing paths', flush=True)
+            # Several missing pointers can all trap at address zero. When
+            # few sites remain, fill the worker pool with distinct routes
+            # instead of repairing just one of those pointers per build.
+            routes = list(dict(failures).values())
+            for _, route in failures:
+                if len(routes) >= 6:
+                    break
+                if route not in routes:
+                    routes.append(route)
+            print(f'Retraining {len(routes)} of {len(failures)} failed routes', flush=True)
         else:
             raise ValueError('Coverage did not converge')
     maps = Path(f'/proc/{pid}/maps').read_text().splitlines()
