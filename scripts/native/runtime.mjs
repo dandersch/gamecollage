@@ -9,6 +9,7 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
   const contexts = state.workers && [{}, ...structuredClone(state.workers)];
   const locks = new Set();
   let waiting = 0, generations = 0;
+  let button = false;
   const converted = state.bpp === 2 && new Uint8Array(width * height * 4);
   const hex = n => `0x${(n >>> 0).toString(16)}`;
   const host = {
@@ -217,6 +218,7 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
         if (!x || x !== y) return x - y;
       }
     },
+    strcasecmp(a, b) { return lib.strncasecmp(a, b, Infinity); },
     strncasecmp(a, b, n) {
       const lower = c => c >= 65 && c <= 90 ? c + 32 : c;
       for (let i = 0; i < n; i++) {
@@ -243,20 +245,49 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
       const i = data(p, lib.strlen(p) + 1).lastIndexOf(c & 255);
       return i < 0 ? 0 : p + i;
     },
+    strcspn(p, reject) {
+      const chars = data(reject, lib.strlen(reject));
+      let n = 0;
+      while (bytes[touch(p + n, 1)] && !chars.includes(bytes[touch(p + n, 1)])) n++;
+      return n;
+    },
+    strstr(p, needle) {
+      const haystack = data(p, lib.strlen(p)), search = data(needle, lib.strlen(needle));
+      for (let i = 0; i <= haystack.length - search.length; i++) {
+        if (search.every((c, j) => c === haystack[i + j])) return p + i;
+      }
+      return 0;
+    },
     __cxa_guard_acquire(p) { return +!bytes[touch(p, 1)]; },
     __cxa_guard_release(p) { bytes[touch(p, 1)] = 1; },
     __cxa_atexit() { return 0; }, // A scene never runs process teardown.
     __dynamic_cast(p, source, target) {
-      // Itanium ABI single, public, nonvirtual inheritance. Refuse a
-      // multiple-inheritance layout instead of guessing a base adjustment.
-      let type = pointer(pointer(p) - 8);
-      while (type !== target) {
+      // Itanium ABI: follow public bases from the complete object. A
+      // virtual base's displacement comes from the subobject's vtable.
+      const table = pointer(p);
+      const top = p + Number(view.getBigInt64(touch(table - 16, 8), true));
+      let result = 0, found = false;
+      function visit(type, address) {
+        if (type === source && address === p) found = true;
+        if (type === target) {
+          if (result && result !== address) throw Error("Ambiguous base class");
+          result = address;
+        }
         const kind = string(pointer(pointer(pointer(type) - 8) + 8));
-        if (kind === "N10__cxxabiv117__class_type_infoE") return 0;
-        if (kind !== "N10__cxxabiv120__si_class_type_infoE") throw Error(`Unsupported RTTI: ${kind}`);
-        type = pointer(type + 16);
+        if (kind === "N10__cxxabiv117__class_type_infoE") return;
+        if (kind === "N10__cxxabiv120__si_class_type_infoE") return visit(pointer(type + 16), address);
+        if (kind !== "N10__cxxabiv121__vmi_class_type_infoE") throw Error(`Unsupported RTTI: ${kind}`);
+        for (let i = 0; i < read(type + 20); i++) {
+          const base = type + 24 + 16 * i, flags = view.getBigInt64(touch(base + 8, 8), true);
+          if (!(flags & 2n)) continue;
+          let offset = Number(flags >> 8n);
+          if (flags & 1n) offset = Number(view.getBigInt64(touch(pointer(address) + offset, 8), true));
+          visit(pointer(base), address + offset);
+        }
       }
-      return p;
+      visit(pointer(table - 8), top);
+      if (!found) throw Error("Nonpublic cast source");
+      return result;
     },
     strtol(p, end, base) {
       if (end || base !== 10) throw Error("Expected a decimal integer");
@@ -267,9 +298,24 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
     __sprintf_chk(p, flag, size, format, a, b, c, d, e, x) {
       return lib.__snprintf_chk(p, size, flag, size, format, a, b, x, c, d, e);
     },
+    __vsnprintf_chk(p, max, flag, size, format, args) {
+      // System V va_list: gp_offset, fp_offset, overflow and register area.
+      let offset = read(args), stack = pointer(args + 8);
+      const area = pointer(args + 16);
+      function next() {
+        if (offset < 48) {
+          offset += 8;
+          return pointer(area + offset - 8);
+        }
+        stack += 8;
+        return pointer(stack - 8);
+      }
+      const values = Array.from(string(format).matchAll(/%[^%]/g), next);
+      return lib.__snprintf_chk(p, max, flag, size, format, values[0], values[1], undefined, ...values.slice(2));
+    },
     dcgettext(domain, message) { return message; },
     __snprintf_chk(p, max, flag, size, format, a, b, x, c, d, e) {
-      const fmt = string(format);
+      const fmt = string(format).replaceAll("%i", "%d");
       if ((max >>> 0) > (size >>> 0)) throw Error("Invalid printf size");
       let text;
       if (/^(?:[^%]|%s|%(?:0?2)?d)+$/.test(fmt)) {
@@ -292,6 +338,17 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
     },
     SDL_GetTicks() { return ticks += state.tickStep ?? 1; },
     SDL_Delay(n) { ticks += n; },
+    // SDL owns the opaque format handle. The guest passes it back for
+    // individual RGB565 conversions without accessing the struct.
+    SDL_AllocFormat(format) {
+      if (format !== 0x15151002) throw Error("Unsupported SDL pixel format");
+      return format;
+    },
+    SDL_MapRGB(format, r, g, b) {
+      if (format !== 0x15151002) throw Error("Expected RGB565");
+      return ((r & 248) << 8) | ((g & 252) << 3) | ((b & 255) >> 3);
+    },
+    SDL_FreeFormat() {},
     SDL_GetScancodeName(code) {
       const key = keys.find(([c]) => code === c);
       if (!key) throw Error(`Unknown scancode: ${code}`);
@@ -303,7 +360,25 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
       if (mode === 0 || mode === 1) motion = mode;
       return previous;
     },
+    SDL_GetMouseState(x, y) {
+      if (x || y) throw Error("Mouse coordinates unavailable");
+      return +button;
+    },
     SDL_PollEvent(p) {
+      if (keys.length <= 30 && want >>> 30) {
+        if (!p) return 1;
+        p = touch(p, 56);
+        bytes.fill(0, p, p + 56);
+        if (want >>> 31) {
+          button = !button;
+          words.set([button ? 0x401 : 0x402, ticks, 0, 0, 0x10001 | (+button << 8),
+            (want >>> 15) & 32767, want & 32767], p >>> 2);
+        } else {
+          words.set([0x303, ticks, 0, want & 255], p >>> 2);
+        }
+        if (!button) want = held;
+        return 1;
+      }
       const diff = held ^ want;
       if (!diff || !p) return Number(!!diff);
       const bit = diff & -diff;
@@ -355,7 +430,9 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
       return 0;
     },
     pthread_mutex_unlock(p) {
-      if (!locks.delete(p)) throw Error("Unlock of unowned mutex");
+      // glibc's normal mutex unlock clears even an already-clear lock
+      // (the stock Simutrans freelist issues two unlocks when freeing).
+      locks.delete(p);
       return 0;
     },
     pthread_cond_broadcast() { return 0; },
@@ -369,7 +446,7 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
   };
   // libstdc++ operator new(size_t) and sized delete(void *, size_t).
   lib._Znwm = lib._Znam = lib.malloc;
-  lib._ZdlPvm = lib.free;
+  lib._ZdlPvm = lib._ZdaPv = lib.free;
   const gpu = state.gpu && graphics(state.gpu, data, gl, lib);
   const al = state.openal && mixer(state.openal, data, audio, () => ticks);
   const api = {
@@ -487,12 +564,17 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
   // The browser starts its voices on the first user gesture instead.
   if (!audio) al?.resume();
   function address([p, , indirect, skip]) {
-    return (indirect ? pointer(p) : p) + skip;
+    const field = (indirect ? pointer(p) : p) + skip;
+    return indirect === 2 ? pointer(field) : field;
   }
   function sample([name, offset, scale = 1, type]) {
     const range = state.watch[name];
     if (offset < 0 || offset + 4 > range[1] || offset % 4 || !scale) throw Error(`Bad metric: ${name}`);
     const p = address(range) + offset;
+    if (type === "sum-i8") {
+      const size = range[1] - offset;
+      return new Int8Array(memory.buffer, touch(p, size), size).reduce((sum, x) => sum + x, 0) / scale;
+    }
     return (type === "f32" ? view.getFloat32(touch(p, 4), true) : read(p) | 0) / scale;
   }
   return {

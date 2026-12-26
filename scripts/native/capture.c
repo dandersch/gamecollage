@@ -116,7 +116,29 @@ int64_t _ZNSt6chrono3_V212system_clock3nowEv(void) {
     return 1700000000000000000LL + ticks * 1000000LL;
 }
 
+// For plans with at most 30 keys the high bits encode one typed
+// character or a left click, not a simultaneously held keyboard mask.
+static int button;
+Uint32 SDL_GetMouseState(int *x, int *y) {
+    typeof(SDL_GetMouseState) *mouse = dlsym(RTLD_NEXT, "SDL_GetMouseState");
+    return button ? SDL_BUTTON_LMASK : mouse(x, y);
+}
+
 int SDL_PollEvent(SDL_Event *event) {
+    if (nkeys <= 30 && want >> 30) {
+        if (!event) return 1;
+        if (want >> 31) {
+            button = !button;
+            *event = (SDL_Event){.button = {
+                .type = button ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP, .timestamp = ticks,
+                .button = SDL_BUTTON_LEFT, .state = button, .clicks = 1, .x = (want >> 15) & 32767, .y = want & 32767,
+            }};
+        } else {
+            *event = (SDL_Event){.text = {.type = SDL_TEXTINPUT, .timestamp = ticks, .text = {(char)want}}};
+        }
+        if (!button) want = held;
+        return 1;
+    }
     if (held == want) return 0;
     if (!event) return 1;
     unsigned i = __builtin_ctz(held ^ want);
@@ -256,7 +278,10 @@ void present(SDL_Renderer *renderer) {
             void *data = (void *)(base + watch[i].offset);
             if (watch[i].indirect) memcpy(&data, data, sizeof data);
             check(data != NULL, "unavailable object");
-            save(trace, (char *)data + watch[i].skip, watch[i].size);
+            data = (char *)data + watch[i].skip;
+            if (watch[i].indirect == 2) memcpy(&data, data, sizeof data);
+            check(data != NULL, "unavailable member");
+            save(trace, data, watch[i].size);
         }
         if (pixels && bpp == 2) {
             static void *converted;

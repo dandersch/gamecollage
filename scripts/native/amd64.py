@@ -363,7 +363,12 @@ def divide(p, i):
     divisor = operand(p, i, 0)
     if sign:
         divisor = signed(size, divisor)
-    if size == 4:
+    if size == 2:
+        dividend = f'(i64.or (i64.shl {reg(R.DX)} (i64.const 16)) {reg(R.AX)})'
+        if sign:
+            dividend = signed(4, dividend)
+        check = ''
+    elif size == 4:
         dividend = f'(i64.or (i64.shl {reg(R.RDX)} (i64.const 32)) {reg(R.EAX)})'
         check = ''
     elif size == 8:
@@ -373,7 +378,7 @@ def divide(p, i):
         check = f'(if (i64.ne {reg(R.RDX)} {high}) (then unreachable))'
     else:
         raise NotImplementedError
-    ax, dx = (R.EAX, R.EDX) if size == 4 else (R.RAX, R.RDX)
+    ax, dx = {2: (R.AX, R.DX), 4: (R.EAX, R.EDX), 8: (R.RAX, R.RDX)}[size]
     quotient = '(local.get $r)'
     extended = (signed if sign else narrow)(size, quotient)
     return f'''{check} (local.set $a {dividend}) (local.set $b {divisor})
@@ -553,6 +558,8 @@ def instruction(p, i):
     if op in (M.CDQ, M.CQO):
         value = signed(4 if op == M.CDQ else 8, reg(R.RAX))
         return put(R.EDX if op == M.CDQ else R.RDX, f'(i64.shr_s {value} (i64.const 63))')
+    if op == M.CBW:
+        return put(R.AX, signed(1, reg(R.AL)))
     if op in (M.CWDE, M.CDQE):
         return put(R.EAX if op == M.CWDE else R.RAX, signed(2 if op == M.CWDE else 4, reg(R.RAX)))
     if op in ALU and (op != M.IMUL or i.op_count >= 2):

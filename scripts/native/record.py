@@ -82,10 +82,10 @@ def observations(objects, names):
             # Select scalar fields, not links that vary with address randomization.
             name, skip, length, kind = item
             addr, size = objects[name]
-            if (skip < 0 or length <= 0 or kind not in ('pointer', 'object')
-                    or (size != 8 if kind == 'pointer' else skip + length > size)):
+            if (skip < 0 or length <= 0 or kind not in ('pointer', 'object', 'memberPointer')
+                    or (skip + length > size if kind == 'object' else size != 8)):
                 raise ValueError(f'Invalid observation range: {name}')
-            watches[name] = (addr, length, kind == 'pointer', skip, False)
+            watches[name] = (addr, length, 2 if kind == 'memberPointer' else kind == 'pointer', skip, False)
     return watches
 
 
@@ -94,7 +94,20 @@ def masks(steps, keys):
     for count, pressed in steps:
         if count < 1:
             raise ValueError('Expected positive frame count')
-        result.extend([sum(1 << keys.index(key) for key in set(pressed))] * count)
+        if isinstance(pressed, list):
+            result.extend(masks(pressed, keys) * count)
+            continue
+        if isinstance(pressed, dict) and len(keys) <= 30:
+            if 'click' in pressed:
+                x, y = pressed['click']
+                if not (0 <= x < 32768 and 0 <= y < 32768):
+                    raise ValueError('Invalid click coordinates')
+                mask = 0x80000000 | x << 15 | y
+            else:
+                mask = 0x40000000 | ord(pressed['text'].encode('ascii'))
+        else:
+            mask = sum(1 << keys.index(key) for key in set(pressed))
+        result.extend([mask] * count)
     return result
 
 
@@ -228,6 +241,8 @@ def record(root, recorder, scene, work, arch):
                                 for k, (p, *span, stack) in watch.items()})
             if threads:
                 state.update(barriers=barriers, workers=workers)
+            if 'pointer' in scene:
+                state['pointer'] = scene['pointer']
             if effects:
                 state['replacements'] = {functions[effects['function']]: 'playSound'}
             if scene.get('openal'):
