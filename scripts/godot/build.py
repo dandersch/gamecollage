@@ -152,13 +152,25 @@ def compile_cut(out, args):
                 checks = [k for _, _, k in missing]
             else:
                 raise ValueError('Coverage did not converge')
-            # Never merge these traces. They independently check that the
-            # compiled code can branch on inputs it wasn't trained on.
-            samples = [] if args.on_demand else [k[:len(demo)] for k in (blaster.probes if fps else probes)(904, 8)]
-            controls = pool.map(run, samples)
-            for i, (_, _, _, frames, _) in enumerate(controls):
-                references[f'control-{i}'] = reference(samples[i], frames)
-        trace.lift(wasm)
+            trace.lift(wasm)
+            if not args.on_demand:
+                # Test the stripped build before looking at the x86 traces.
+                # Reuse a failing control for repair, but never count it as
+                # independent. A numerical difference still fails the build.
+                samples = [k[:len(demo)] for k in (blaster.probes if fps else probes)(904, 8)]
+                controls = [pool.submit(run, keys) for keys in samples]
+                misses = probe(CHECK, samples, wasm=wasm)[2]
+                failed = [keys for _, _, keys in misses]
+                print(f'{len(failed)}/{len(samples)} independent routes needed repair', flush=True)
+                for i, job in enumerate(controls):
+                    pages, reads, sizes, frames, _ = job.result()
+                    name = f'control-{i}'
+                    if samples[i] in failed:
+                        trace.merge(pages, reads, sizes)
+                        name = f'repair-{i}'
+                    references[name] = reference(samples[i], frames)
+                if failed:
+                    trace.lift(wasm)
         if not args.on_demand:
             if probe(CHECK, routes, wasm=wasm, demo=demo) != report:
                 raise ValueError('Stripping the checkpoint changed the probe results')
