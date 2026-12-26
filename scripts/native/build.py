@@ -96,9 +96,10 @@ def scene_build(linux, dest, game, scene, arch):
     work, out = dest / 'private' / name, dest / 'scenes' / name
     (work / 'data').mkdir(parents=True)
     gl = game.get('opengl', False)
-    recorder = work.parent / ('opengl.so' if gl else 'capture.so')
+    openal = game.get('openal', False)
+    recorder = work.parent / (('opengl' if gl else 'capture') + ('-al.so' if openal else '.so'))
     if not recorder.exists():
-        build_recorder(linux / 'root', recorder, arch, gl)
+        build_recorder(linux / 'root', recorder, arch, gl, openal)
     binary, base, regs, state, image = record(linux / 'root', recorder, plan, work, arch)
     (work / 'snapshot.bin').unlink()
     if arch == 'amd64':
@@ -144,7 +145,7 @@ def scene_build(linux, dest, game, scene, arch):
     notices.append(Path('/usr/share/common-licenses/GPL-2').read_text())
     (out / 'data/licenses.txt').write_text('\n\n'.join(notices))
     return dict(id=name, title=scene['title'], game=scene['game'], entry=name, hint=state['hint'], portable=True,
-                sound=bool(state.get('effects')), goal=scene['goal'], axis=0, target=scene['target'],
+                sound=openal or bool(state.get('effects')), goal=scene['goal'], axis=0, target=scene['target'],
                 route=[dict(keys=scene['action'], axis=0, target=scene['target'])])
 
 
@@ -171,7 +172,7 @@ def main():
     root = HERE.parents[1]
     with tarfile.open(site / 'native-source.tar', 'w') as archive:
         for name in ['amd64.py', 'build.py', 'capture.c', 'check.mjs', 'fetch.sh', 'gl.mjs', 'gpu.c',
-                     'index.html', 'label.c', 'play.mjs', 'lift.py', 'present.S', 'record.py', 'runtime.mjs',
+                     'index.html', 'label.c', 'play.mjs', 'lift.py', 'openal.c', 'present.S', 'record.py', 'runtime.mjs',
                      'rv64.py', 'test_build.py', 'verify-gl.mjs']:
             archive.add(HERE / name, f'scripts/native/{name}')
         archive.add(args.recipe, 'scripts/native/scenes.json')

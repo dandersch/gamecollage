@@ -12,21 +12,23 @@ HERE = Path(__file__).resolve().parent
 MEMORY_MB = 384
 
 
-def build_recorder(root, output, arch, gl=False):
+def build_recorder(root, output, arch, gl=False, openal=False):
     include = root / 'usr/include'
     target = {'riscv64': 'riscv64-linux-gnu', 'amd64': 'x86_64-linux-gnu'}[arch]
     cc = [target + '-gcc', '-O2', '-Wall', '-Wextra', '-I', include, '-I', include / target]
-    graphics = []
+    hooks = []
+    libs = root / 'usr/lib' / target
+    if (gl or openal) and arch != 'amd64':
+        raise ValueError('OpenGL and OpenAL capture require x86-64')
     if gl:
-        if arch != 'amd64':
-            raise ValueError('OpenGL capture requires x86-64')
-        libs = root / 'usr/lib' / target
-        graphics = ['-DCAPTURE_GL', HERE / 'gpu.c', '-L', libs, '-l:libGL.so.1']
+        hooks.extend(['-DCAPTURE_GL', HERE / 'gpu.c', '-L', libs, '-l:libGL.so.1'])
         subprocess.run([*cc, HERE / 'label.c', '-L', libs, f'-Wl,--disable-new-dtags,-rpath,{libs}',
                         f'-Wl,--dynamic-linker,{libs}/ld-linux-x86-64.so.2', '-l:libSDL2-2.0.so.0',
                         '-l:libSDL2_ttf-2.0.so.0', '-o', output.with_name('label')], check=True)
+    if openal:
+        hooks.extend(['-DCAPTURE_AL', HERE / 'openal.c', '-L', libs, '-l:libopenal.so.1'])
     subprocess.run([*cc, '-shared', '-fPIC', HERE / 'capture.c',
-                    HERE / 'present.S', *graphics, '-o', output], check=True)
+                    HERE / 'present.S', *hooks, '-o', output], check=True)
 
 
 def symbols(root, binary):
@@ -190,6 +192,8 @@ def record(root, recorder, scene, work, arch):
                                 for k, (p, *span, stack) in watch.items()})
             if effects:
                 state['replacements'] = {functions[effects['function']]: 'playSound'}
+            if scene.get('openal'):
+                state['openal'] = json.loads((work / 'openal.json').read_text())
             if gl:
                 state['gpu'] = json.loads((work / 'gpu.json').read_text())
                 procedures = work / 'procedures.txt'
@@ -212,6 +216,12 @@ def record(root, recorder, scene, work, arch):
                 if len(frame) != size or not size:
                     raise ValueError('Missing frame or graphics commands')
                 frames.append([clock, sha256(data).hexdigest(), sha256(frame).hexdigest()])
+                if j and scene.get('openal'):
+                    size, = struct.unpack('<I', f.read(4))
+                    audio = f.read(size)
+                    if len(audio) != size or size % 12:
+                        raise ValueError('Bad OpenAL trace')
+                    frames[-1].append(sha256(audio).hexdigest())
                 if not i and not j:
                     (work / 'cut.bgra').write_bytes(frame)
             if f.read(1):

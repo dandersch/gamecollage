@@ -185,6 +185,12 @@ static void snapshot(uintptr_t base) {
     check(!fclose(out), "incomplete snapshot");
 }
 
+#ifdef CAPTURE_AL
+void audio_step(uint32_t ticks);
+void audio_snapshot(void);
+void audio_trace(FILE *out);
+#endif
+
 #ifdef CAPTURE_GL
 void gpu_snapshot(void);
 void *gpu_pixels(int w, int h);
@@ -201,6 +207,10 @@ void present(SDL_Renderer *renderer) {
     typeof(SDL_RenderPresent) *render = dlsym(RTLD_NEXT, "SDL_RenderPresent");
     render(renderer);
     if (!pixels) return; // Window setup can present an empty renderer.
+#endif
+#ifdef CAPTURE_AL
+    audio_step(ticks);
+    if (frame + 1 == cut && capture) audio_snapshot();
 #endif
     Dl_info info;
     check(dladdr((void *)registers[1], &info), "missing game return address");
@@ -232,6 +242,9 @@ void present(SDL_Renderer *renderer) {
     }
     typeof(SDL_GL_SwapWindow) *swap = dlsym(RTLD_NEXT, "SDL_GL_SwapWindow");
     swap(window);
+#endif
+#ifdef CAPTURE_AL
+    audio_trace(frame > cut ? trace : NULL);
 #endif
     pixels = NULL;
     if (!more) _exit(fclose(trace) ? 2 : 0);
