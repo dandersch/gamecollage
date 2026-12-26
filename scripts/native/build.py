@@ -38,8 +38,8 @@ def slice_image(image, tags, text_start, text_end, regions):
         # Recognize a vector of pointers followed by its element count on a
         # touched page. Keep only lists pointing back into the original cut,
         # never recurse from a newly included page or follow arbitrary links.
+        raw = next((lo + addr - dst for lo, hi, dst in regions if 0 <= addr - dst < hi - lo), addr)
         if 0 in near:
-            raw = next((lo + addr - dst for lo, hi, dst in regions if 0 <= addr - dst < hi - lo), addr)
             for i, hit in enumerate(hits):
                 if hit != 2:
                     continue
@@ -60,9 +60,12 @@ def slice_image(image, tags, text_start, text_end, regions):
             data = bytearray(image[pos + first * page:pos + last * page])
             # Constants can share a page with instructions. The browser
             # executes only the translated code, never the original text.
-            a, b = max(lo, text_start), min(hi, text_end)
+            # Compare in guest space: skipped executable mappings can
+            # span a gap between two unrelated linear windows.
+            start = raw + first * page
+            a, b = max(start, text_start), min(raw + last * page, text_end)
             if a < b:
-                data[a - lo:b - lo] = bytes(b - a)
+                data[a - start:b - start] = bytes(b - a)
             result.extend(data)
         pos += size
     return result, touched, kept, total
@@ -71,7 +74,7 @@ def slice_image(image, tags, text_start, text_end, regions):
 def compile_slice(program, state, work, out, sound_root):
     tags = (work / 'coverage.bin').read_bytes()
     hits, keep = program.closure(tags, set(json.loads((work / 'traps.json').read_text())))
-    base = program.data_base
+    base = program.base
     # A driver can add hundreds of MiB to a capture. Read only the chosen
     # ranges here and leave room for independent full replays in Node.
     with (work / 'data/state.bin').open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
@@ -118,9 +121,10 @@ def scene_build(linux, dest, game, scene, arch):
     (work / 'data').mkdir(parents=True)
     gl = game.get('opengl', False)
     openal = game.get('openal', False)
-    recorder = work.parent / (('opengl' if gl else 'capture') + ('-al.so' if openal else '.so'))
+    threads = game.get('threads')
+    recorder = work.parent / (('opengl' if gl else 'capture') + ('-threads' if threads else '') + ('-al.so' if openal else '.so'))
     if not recorder.exists():
-        build_recorder(linux / 'root', recorder, arch, gl, openal)
+        build_recorder(linux / 'root', recorder, arch, gl, openal, threads)
     binary, base, regs, state, image = record(linux / 'root', recorder, plan, work, arch)
     (work / 'snapshot.bin').unlink()
     if arch == 'amd64':
@@ -128,7 +132,7 @@ def scene_build(linux, dest, game, scene, arch):
     else:
         import rv64 as isa
     program = Program(isa, binary, base, regs, state['regions'], state.pop('procedures', None),
-                      state.pop('replacements', None))
+                      state.pop('replacements', None), sorted(work.glob('calls-*')))
     sound_root = (linux / 'root' / game['effects']['root']).resolve() if 'effects' in game else None
     if sound_root and not sound_root.is_relative_to(linux / 'root'):
         raise ValueError('Sound effects must be inside the installation')
@@ -209,7 +213,7 @@ def main():
     with tarfile.open(site / 'native-source.tar', 'w') as archive:
         for name in ['amd64.py', 'build.py', 'capture.c', 'check.mjs', 'fetch.sh', 'gl.mjs', 'gpu.c',
                      'index.html', 'label.c', 'play.mjs', 'lift.py', 'openal.c', 'openal.mjs', 'present.S',
-                     'record.py', 'runtime.mjs', 'rv64.py', 'test_build.py', 'verify-gl.mjs']:
+                     'record.py', 'runtime.mjs', 'rv64.py', 'test_build.py', 'threads.c', 'verify-gl.mjs']:
             archive.add(HERE / name, f'scripts/native/{name}')
         archive.add(dest / 'recipe.json', 'scripts/native/scenes.json')
         for name in ['scripts/slices/blocks.mjs', 'scripts/slices/compose.mjs', 'scripts/slices/check.sh',

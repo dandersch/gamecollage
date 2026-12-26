@@ -256,14 +256,16 @@ def record(root, recorder, scene, work, arch):
                 if len(frame) != size or not size:
                     raise ValueError('Missing frame or graphics commands')
                 frames.append([clock, sha256(data).hexdigest(), sha256(frame).hexdigest()])
-                if threads:
-                    frames[-1].append(generations if j else 0)
                 if j and scene.get('openal'):
                     size, = struct.unpack('<I', f.read(4))
                     audio = f.read(size)
                     if len(audio) != size or size % 12:
                         raise ValueError('Bad OpenAL trace')
                     frames[-1].append(sha256(audio).hexdigest())
+                if threads:
+                    if len(frames[-1]) == 3:
+                        frames[-1].append(None)
+                    frames[-1].append(generations if j else 0)
                 if not i and not j:
                     (work / 'cut.bgra').write_bytes(frame)
             if f.read(1):

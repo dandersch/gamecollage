@@ -50,6 +50,14 @@ class CodeSliceTest(unittest.TestCase):
 
 
 class MemoryImageTest(unittest.TestCase):
+    def test_skipped_text_mapping_does_not_erase_relocated_data(self):
+        base, addr = 0x7f0000000000, 256 * PAGE
+        regions = [(base, base + PAGE, addr), (base + 1024 * PAGE, base + 1025 * PAGE, addr + 2 * PAGE)]
+        image = struct.pack('<II', addr + 2 * PAGE, PAGE) + b'x' * PAGE
+        tags = bytes(258) + b'\2'
+        packed, *_ = slice_image(image, tags, base + PAGE, base + 1024 * PAGE, regions)
+        self.assertEqual(packed, image)
+
     def test_high_addresses_with_identical_low_bits_do_not_alias(self):
         first, second = 0x555500001000, 0x7fff00001000
         pointers = struct.pack('<QQ', first, second).ljust(PAGE, b'\0')

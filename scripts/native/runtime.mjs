@@ -6,6 +6,10 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
   const { width, height } = state;
   const keys = Object.values(state.keys);
   let { ticks, held, pixels, cut } = state, want = 0;
+  const contexts = state.workers && [{}, ...structuredClone(state.workers)];
+  const locks = new Set();
+  let waiting = 0, generations = 0;
+  const converted = state.bpp === 2 && new Uint8Array(width * height * 4);
   const hex = n => `0x${(n >>> 0).toString(16)}`;
   const host = {
     unsupported(pc) { throw Error(`Unsupported instruction at ${hex(pc)}`); },
@@ -227,26 +231,57 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
       touch(p, end - start + 1);
       return end - start;
     },
+    strdup(p) {
+      const n = lib.strlen(p) + 1;
+      return copy(lib.malloc(n), p, n);
+    },
+    strchr(p, c) {
+      const i = data(p, lib.strlen(p) + 1).indexOf(c & 255);
+      return i < 0 ? 0 : p + i;
+    },
+    strrchr(p, c) {
+      const i = data(p, lib.strlen(p) + 1).lastIndexOf(c & 255);
+      return i < 0 ? 0 : p + i;
+    },
+    __cxa_guard_acquire(p) { return +!bytes[touch(p, 1)]; },
+    __cxa_guard_release(p) { bytes[touch(p, 1)] = 1; },
+    __cxa_atexit() { return 0; }, // A scene never runs process teardown.
+    __dynamic_cast(p, source, target) {
+      // Itanium ABI single, public, nonvirtual inheritance. Refuse a
+      // multiple-inheritance layout instead of guessing a base adjustment.
+      let type = pointer(pointer(p) - 8);
+      while (type !== target) {
+        const kind = string(pointer(pointer(pointer(type) - 8) + 8));
+        if (kind === "N10__cxxabiv117__class_type_infoE") return 0;
+        if (kind !== "N10__cxxabiv120__si_class_type_infoE") throw Error(`Unsupported RTTI: ${kind}`);
+        type = pointer(type + 16);
+      }
+      return p;
+    },
     strtol(p, end, base) {
       if (end || base !== 10) throw Error("Expected a decimal integer");
       return Number.parseInt(string(p), 10) || 0;
     },
     __ctype_b_loc() { return state.classes; },
     __ctype_toupper_loc() { return state.upper; },
-    __sprintf_chk(p, flag, size, format, a, b) {
-      return lib.__snprintf_chk(p, size, flag, size, format, a, b);
+    __sprintf_chk(p, flag, size, format, a, b, c, d, e, x) {
+      return lib.__snprintf_chk(p, size, flag, size, format, a, b, x, c, d, e);
     },
     dcgettext(domain, message) { return message; },
-    __snprintf_chk(p, max, flag, size, format, a, b, x) {
+    __snprintf_chk(p, max, flag, size, format, a, b, x, c, d, e) {
       const fmt = string(format);
       if ((max >>> 0) > (size >>> 0)) throw Error("Invalid printf size");
       let text;
-      if (fmt === "%d") text = String(a | 0);
-      else if (fmt === "%d/%d") text = `${a | 0}/${b | 0}`;
-      else if (/^%\.[0-9]f[^%]*$/.test(fmt)) text = fixed(x, Number(fmt[2])) + fmt.slice(4);
+      if (/^(?:[^%]|%s|%(?:0?2)?d)+$/.test(fmt)) {
+        const args = [a, b, c, d, e];
+        text = fmt.replace(/%s|%(?:0?2)?d/g, spec => {
+          const arg = args.shift();
+          if (arg === undefined) throw Error(`Missing argument: ${fmt}`);
+          if (spec === "%s") return string(arg);
+          return String(arg | 0).padStart(spec === "%d" ? 0 : 2, spec === "%02d" ? "0" : " ");
+        });
+      } else if (/^%\.[0-9]f[^%]*$/.test(fmt)) text = fixed(x, Number(fmt[2])) + fmt.slice(4);
       else if (fmt === "%d:%05.2f") text = `${a | 0}:${fixed(x, 2).padStart(5, "0")}`;
-      else if (/^[^%]*%02d$/.test(fmt)) text = fmt.slice(0, -4) + String(a | 0).padStart(2, "0");
-      else if (/^%s%s[^%]*$/.test(fmt)) text = string(a) + string(b) + fmt.slice(4);
       else if (fmt === "%-11s- %s") text = `${string(a).padEnd(11)}- ${string(b)}`;
       else throw Error(`Unsupported format: ${fmt}`);
       const n = Math.min(max - 1, text.length);
@@ -302,10 +337,28 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
     },
     SDL_LowerBlit: blit,
     SDL_UpdateTexture(texture, rect, src, pitch) {
-      if (rect || pitch !== width * 4) throw Error("Expected a full-frame texture");
+      if (rect || pitch !== width * (state.bpp ?? 4)) throw Error("Expected a full-frame texture");
       pixels = src;
       return 0;
     },
+    pthread_barrier_wait(p) {
+      if (!state.barriers?.[p]) throw Error("Unknown pthread barrier");
+      if (locks.size) throw Error("Barrier while holding a mutex");
+      waiting = p;
+      return 0;
+    },
+    // With no yields inside a critical section these calls cannot contend.
+    // A condition wait would require a separate wakeup queue and still traps.
+    pthread_mutex_lock(p) {
+      if (locks.has(p)) throw Error("Contended mutex");
+      locks.add(p);
+      return 0;
+    },
+    pthread_mutex_unlock(p) {
+      if (!locks.delete(p)) throw Error("Unlock of unowned mutex");
+      return 0;
+    },
+    pthread_cond_broadcast() { return 0; },
     // The display call itself is the yield point compiled into the module.
     SDL_PumpEvents() {}, SDL_GetModState() { return 0; }, SDL_IsTextInputActive() { return 0; },
     SDL_ShowCursor() { return 1; },
@@ -315,7 +368,7 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
     SDL_RenderClear() { return 0; }, SDL_RenderCopy() { return 0; }, SDL_SetRenderTarget() { return 0; },
   };
   // libstdc++ operator new(size_t) and sized delete(void *, size_t).
-  lib._Znwm = lib.malloc;
+  lib._Znwm = lib._Znam = lib.malloc;
   lib._ZdlPvm = lib.free;
   const gpu = state.gpu && graphics(state.gpu, data, gl, lib);
   const al = state.openal && mixer(state.openal, data, audio, () => ticks);
@@ -367,9 +420,50 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
     }
   }
   const { memory, pc, frame, project, ...regs } = new WebAssembly.Instance(module, { host, lib: calls, api }).exports;
-  if (state.registers) {
-    pc.value = state.pc;
-    for (const [name, reg] of Object.entries(regs)) reg.value = BigInt(state.registers[name]);
+  function saveRegisters() {
+    return Object.fromEntries(Object.entries(regs).map(([name, reg]) => [name, String(reg.value)]));
+  }
+  function resume(context) {
+    pc.value = context.pc;
+    for (const [name, reg] of Object.entries(regs)) reg.value = BigInt(context.registers[name] ?? 0);
+  }
+  if (state.registers) resume(state);
+
+  // Both host boundaries pop the guest return PC before leaving Wasm.
+  // No JS or Wasm stack survives a switch. The guest stacks, framebuffer
+  // and all heap objects stay in one memory throughout the frame.
+  function schedule() {
+    let active = 0, presented = false;
+    generations = 0;
+    for (;;) {
+      waiting = 0;
+      frame();
+      contexts[active] = { pc: pc.value, registers: saveRegisters(), barrier: waiting };
+      if (waiting) {
+        const group = contexts.filter(c => c.barrier === waiting);
+        if (group.length === state.barriers[waiting]) {
+          for (const c of group) c.barrier = 0;
+          contexts[active].registers.r0 = "-1"; // PTHREAD_BARRIER_SERIAL_THREAD
+          generations++;
+        }
+      } else {
+        if (active || locks.size) throw Error("Invalid threaded present");
+        presented = true;
+      }
+      // Finish parking released workers even if main presents first.
+      let next = active;
+      do {
+        next = (next + 1) % contexts.length;
+        if (!contexts[next].barrier && (next || !presented)) break;
+      } while (next !== active);
+      if (contexts[next].barrier || (!next && presented)) {
+        if (!presented) throw Error("Guest barrier deadlock");
+        resume(contexts[0]);
+        return;
+      }
+      active = next;
+      resume(contexts[active]);
+    }
   }
   const bytes = new Uint8Array(memory.buffer), words = new Uint32Array(memory.buffer), view = new DataView(memory.buffer);
   const header = new DataView(image.buffer, image.byteOffset, image.byteLength);
@@ -412,10 +506,24 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
     al,
     get tick() { return cut; },
     get ticks() { return ticks; },
+    get generations() { return generations; },
     get ended() { return state.ended ? !!sample(state.ended) : !!state.playing && !sample(state.playing); },
     get metric() { return sample(state.metric); },
     get pixels() {
       if (!pixels) throw Error("No frame submitted");
+      if (converted) {
+        // SDL2's RGB565 -> ARGB8888 blitter expands red and blue from
+        // five bits and adds the green contributions from both bytes.
+        const src = new Uint16Array(memory.buffer, touch(pixels, width * height * 2), width * height);
+        for (let i = 0; i < src.length; i++) {
+          const c = src[i], g = (c >> 5) & 63;
+          converted[4 * i] = (c & 31) * 255 / 31;
+          converted[4 * i + 1] = g * 4 + Math.floor(g / 24);
+          converted[4 * i + 2] = (c >> 11) * 255 / 31;
+          converted[4 * i + 3] = 255;
+        }
+        return converted;
+      }
       return data(pixels, width * height * 4);
     },
     get submission() { return gpu && cut > state.cut ? gpu.commands : this.pixels; },
@@ -423,7 +531,7 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
       want = mask;
       if (!gpu) pixels = 0;
       al?.begin();
-      try { frame(); }
+      try { contexts ? schedule() : frame(); }
       catch (e) { throw Error(`${e.message} (PC ${hex(pc.value)})`, { cause: e }); }
       gpu?.present();
       cut++;
@@ -443,8 +551,8 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
         image.set(bytes.subarray(start, start + size), pos + 8);
         pos += 8 + size;
       }
-      const registers = Object.fromEntries(Object.entries(regs).map(([name, reg]) => [name, String(reg.value)]));
-      return { image, state: { ...state, registers, pc: pc.value, cut, ticks, held, pixels, heap, motion,
+      return { image, state: { ...state, registers: saveRegisters(), pc: pc.value, cut, ticks, held, pixels, heap, motion,
+        workers: contexts && structuredClone(contexts.slice(1)),
         recycled: structuredClone(recycled), output: { ...output }, gpu: gpu?.snapshot(), openal: al?.snapshot() } };
     },
   };

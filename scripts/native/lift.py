@@ -1,5 +1,6 @@
 """Recover the block graph and lower a live Linux executable to WebAssembly."""
 
+from bisect import bisect_left
 import re
 import struct
 import subprocess
@@ -35,13 +36,30 @@ def imports(text):
 
 
 class Program:
-    def __init__(self, isa, binary, base, regs, regions, procedures=None, replacements=None):
+    def __init__(self, isa, binary, base, regs, regions, procedures=None, replacements=None, traces=()):
         self.isa, self.base, self.regs, self.regions = isa, base, regs, regions
-        self.data_base = base
-        for lo, hi, dst in regions:
-            if lo <= base < hi:
-                self.data_base = dst + base - lo
-        code, self.end, self.imports, exits, references, calls = isa.decode(binary)
+        # Unwind ranges find address-taken functions with no direct caller.
+        frames = subprocess.check_output(['readelf', '-wf', binary], text=True)
+        functions = [(int(a, 16), int(b, 16)) for a, b in re.findall(r' FDE .* pc=(\w+)\.\.(\w+)', frames)]
+        entries = {a for a, _ in functions}
+        options = {}
+        if traces:
+            # Large executables can exhaust memory before profiling. Seed
+            # the first lift with whole functions touched on training runs,
+            # including all their unobserved branches and worker entries.
+            observed = set()
+            for path in traces:
+                inside = False
+                for line in path.read_text().splitlines():
+                    if line.startswith('ob='):
+                        inside = line[3:] == str(binary)
+                    if inside and line.startswith('0x'):
+                        observed.add(int(line.split()[0], 16))
+            pcs = sorted(observed)
+            options['ranges'] = sorted((a, b) for a, b in functions if bisect_left(pcs, a) < bisect_left(pcs, b))
+            if not options['ranges']:
+                raise ValueError('No profiled game functions')
+        code, self.end, self.imports, exits, references, calls = isa.decode(binary, **options)
         self.code, self.start = code, min(code)
         # Give resolved extension functions table slots just beyond .text.
         # They can be reached indirectly without any entry in the ELF PLT.
@@ -50,9 +68,6 @@ class Program:
             slot = self.end + i * isa.ALIGN
             self.external[slot] = addr
             self.imports[slot] = name
-        # Unwind ranges also find address-taken functions with no direct caller.
-        frames = subprocess.check_output(['readelf', '-wf', binary], text=True)
-        entries = {int(pc, 16) for pc in re.findall(r' FDE .* pc=(\w+)\.\.', frames)}
         for targets in exits.values():
             entries.update(targets)
 
@@ -176,6 +191,11 @@ class Program:
             (then (call $page (i32.add (local.get $p) (i32.const 4096)))))
           (local.get $p))''')
         module.extend(self.isa.prelude(self, used))
+        # A direct call into an unprofiled function must stop at that
+        # instruction, just like an unpopulated indirect table entry.
+        cold = {p for entry in keep for p in self.edges[entry] if p not in self.blocks and p not in self.imports}
+        for target in sorted(cold):
+            module.append(f'(func $b{target} (call $unsupported (i32.const {target})) unreachable)')
         for slot in self.stubs:
             module.append(f'(elem (i32.const {(slot - self.start) // step}) $b{slot})')
         for i, entry in enumerate(self.blocks):

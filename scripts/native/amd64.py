@@ -22,6 +22,7 @@ VECTORS = {M.PXOR: 'v128.xor', M.XORPS: 'v128.xor', M.PAND: 'v128.and', M.ANDPS:
            M.ADDPS: 'f32x4.add', M.MULPS: 'f32x4.mul', M.SUBPS: 'f32x4.sub', M.DIVPS: 'f32x4.div',
            M.ADDPD: 'f64x2.add', M.MULPD: 'f64x2.mul', M.SUBPD: 'f64x2.sub', M.DIVPD: 'f64x2.div',
            M.POR: 'v128.or', M.ORPS: 'v128.or', M.PADDD: 'i32x4.add', M.PADDQ: 'i64x2.add',
+           M.PSUBW: 'i16x8.sub', M.PSUBQ: 'i64x2.sub', M.PMULLW: 'i16x8.mul', M.PCMPGTB: 'i8x16.gt_s',
            M.PADDB: 'i8x16.add', M.PSUBD: 'i32x4.sub', M.PCMPGTD: 'i32x4.gt_s',
            M.PCMPGTW: 'i16x8.gt_s', M.PCMPEQD: 'i32x4.eq', M.PACKUSWB: 'i8x16.narrow_i16x8_u'}
 UNPACK = {M.PUNPCKLBW: 1, M.PUNPCKLWD: 2, M.PUNPCKLDQ: 4, M.PUNPCKLQDQ: 8,
@@ -70,21 +71,23 @@ def abi(name):
     if name not in ARGUMENTS:
         # The first variadic double lives in xmm0 even when all integer
         # argument registers are already occupied by the printf header.
-        extra = ' f64' if name == '__snprintf_chk' else ''
+        extra = {'__snprintf_chk': ' f64', '__sprintf_chk': ' i64 i64 f64'}.get(name, '')
         return 'lib', f'(param i64 i64 i64 i64 i64 i64 i64{extra}) (result i64)'
     params = ' '.join(TYPES[kind] for kind in ARGUMENTS[name])
     result = ' (result f64)' if name in DOUBLES else ' (result f32)' if name in SINGLES else ''
     return 'api', f'(param {params}){result}'
 
 
-def decode(binary):
+def decode(binary, ranges=None):
     text = subprocess.check_output(['objdump', '-d', '-j', '.plt', '-j', '.plt.got', binary], text=True)
     if 'file format elf64-x86-64' not in text:
         raise ValueError('Expected an x86-64 executable')
     relative = relocations(binary)
     start, data = section(binary, '.text')
     code, exits, references, calls = {}, {}, {}, set()
-    for i in Decoder(64, data, ip=start):
+    chunks = [Decoder(64, data, ip=start)] if ranges is None else (
+        Decoder(64, data[a-start:b-start], ip=a) for a, b in ranges if start <= a < b <= start + len(data))
+    for i in (insn for chunk in chunks for insn in chunk):
         pc = i.ip
         code[pc] = i
         if i.flow_control != Flow.NEXT:
@@ -131,6 +134,7 @@ def prelude(program, used):
         init = program.regs[2] if i == 4 else program.regs[i] if i in (3, 5, 12, 13, 14, 15) else 0
         yield f'(global $r{i} (export "r{i}") (mut i64) (i64.const {init}))'
         yield f'(global $v{i} (mut v128) {ZERO})'
+    yield f'(global $fs (export "fs") (mut i64) (i64.const {program.regs[16]}))'
     for name in 'czsop':
         yield f'(global ${name} (mut i32) (i32.const 0))'
     program.fmod = next((p for p in used if program.imports[p] in ('fmod', 'fmodf')), None)
@@ -185,8 +189,12 @@ def prelude(program, used):
                 call = f'(global.set $v0 (f32x4.replace_lane 0 {ZERO} {call}))'
             yield f'{call} (return_call $run)'
         elif name not in ('SDL_RenderPresent', 'SDL_GL_SwapWindow'):
-            extra = stack[0] + ' (f64x2.extract_lane 0 (global.get $v0))' if name == '__snprintf_chk' else '(i64.const 0)'
-            yield f'(global.set $r0 (call $api{target} {" ".join(params)} {extra})) (return_call $run)'
+            extra = '(i64.const 0)'
+            if name in ('__snprintf_chk', '__sprintf_chk'):
+                extra = ' '.join(stack if name == '__sprintf_chk' else stack[:1]) + ' (f64x2.extract_lane 0 (global.get $v0))'
+            yield f'(global.set $r0 (call $api{target} {" ".join(params)} {extra}))'
+            if name != 'pthread_barrier_wait':
+                yield '(return_call $run)'
         yield ')'
 
 
@@ -233,11 +241,11 @@ def address(p, i):
     if i.is_ip_rel_memory_operand:
         return f'(i64.const {p.base + i.ip_rel_memory_address})'
     disp = i.memory_displacement
+    terms = []
     if i.memory_segment == R.FS:
-        disp += p.regs[16]
+        terms.append('(global.get $fs)')
     elif i.memory_segment == R.GS:
         raise NotImplementedError
-    terms = []
     if i.memory_base:
         terms.append(reg(i.memory_base))
     if i.memory_index:
@@ -399,6 +407,8 @@ def vector(p, i):
         return write(p, i, b)
     if op == M.PEXTRW:
         return write(p, i, f'(i64.extend_i32_u (i16x8.extract_lane_u {i.immediate8 & 7} {b}))')
+    if op == M.PINSRW:
+        return write(p, i, f'(i16x8.replace_lane {i.immediate8 & 7} {reg(i.op0_register)} (i32.wrap_i64 {b}))')
     if op in (M.CVTTSS2SI, M.CVTTSD2SI):
         t = 'f32' if op == M.CVTTSS2SI else 'f64'
         b = scalar(i, b, t)
@@ -547,6 +557,11 @@ def instruction(p, i):
         return put(R.EAX if op == M.CWDE else R.RAX, signed(2 if op == M.CWDE else 4, reg(R.RAX)))
     if op in ALU and (op != M.IMUL or i.op_count >= 2):
         return arithmetic(p, i)
+    if op in (M.MUL, M.IMUL) and width(i, 0) == 1 and not p.flags[i.ip]:
+        a, b = reg(R.AL), operand(p, i, 0)
+        if op == M.IMUL:
+            a, b = signed(1, a), signed(1, b)
+        return put(R.AX, f'(i64.mul {a} {b})')
     if op == M.MUL and width(i, 0) == 8 and not p.flags[i.ip]:
         return f'''(local.set $b {operand(p, i, 0)})
             (global.set $r2 (call $high (global.get $r0) (local.get $b)))
@@ -559,25 +574,34 @@ def instruction(p, i):
         index = '(i64.sub (i64.const 63) (i64.clz (local.get $b)))'
         return f'''(local.set $b {operand(p, i, 1)}) (global.set $z (i64.eqz (local.get $b)))
             (if (i32.eqz (global.get $z)) (then {write(p, i, index)}))'''
-    if op == M.BT and i.op0_kind == Kind.REGISTER:
+    if op in (M.BT, M.BTR) and i.op0_kind == Kind.REGISTER:
         bit = f'(i64.and {operand(p, i, 1)} (i64.const {8 * width(i, 0) - 1}))'
-        return f'(global.set $c (i32.and (i32.wrap_i64 (i64.shr_u {operand(p, i, 0)} {bit})) (i32.const 1)))'
+        a = operand(p, i, 0)
+        test = f'(global.set $c (i32.and (i32.wrap_i64 (i64.shr_u {a} {bit})) (i32.const 1)))'
+        if op == M.BTR:
+            test += write(p, i, f'(i64.and {a} (i64.rotl (i64.const -2) {bit}))')
+        return test
+    if op in (M.ROL, M.ROR) and not p.flags[i.ip] and width(i, 0) == 8:
+        fn = 'rotl' if op == M.ROL else 'rotr'
+        return write(p, i, f'(i64.{fn} {operand(p, i, 0)} {operand(p, i, 1)})')
     if op in (M.ROL, M.ROR) and not p.flags[i.ip] and i.op1_kind == Kind.IMMEDIATE8:
         bits = 8 * width(i, 0)
         count = (i.immediate8 if op == M.ROL else -i.immediate8) % bits
         a = operand(p, i, 0)
         return write(p, i, f'(i64.or (i64.shl {a} (i64.const {count})) (i64.shr_u {a} (i64.const {bits-count})))')
-    if i.is_string_instruction and i.has_rep_prefix and op in (M.MOVSQ, M.MOVSD, M.STOSQ):
+    if i.is_string_instruction and op in (M.MOVSW, M.MOVSQ, M.MOVSD, M.STOSQ):
         # The System V ABI requires the direction flag clear at calls. An
         # explicit STD elsewhere in the code is an unsupported instruction.
-        size = 4 if op == M.MOVSD else 8
+        size = {M.MOVSW: 2, M.MOVSD: 4}.get(op, 8)
         src = f'({LOAD[size]} (call $ptr (global.get $r6) (i32.const {PAGE-size})))'
         advance = f'(global.set $r6 (i64.add (global.get $r6) (i64.const {size})))'
         if op == M.STOSQ:
             src, advance = '(global.get $r0)', ''
-        return f'''(block (loop (br_if 1 (i64.eqz (global.get $r1)))
-            ({STORE[size]} (call $ptr (global.get $r7) (i32.const {PAGE-size})) {src}) {advance}
-            (global.set $r7 (i64.add (global.get $r7) (i64.const {size})))
+        move = f'''({STORE[size]} (call $ptr (global.get $r7) (i32.const {PAGE-size})) {src}) {advance}
+            (global.set $r7 (i64.add (global.get $r7) (i64.const {size})))'''
+        if not i.has_rep_prefix:
+            return move
+        return f'''(block (loop (br_if 1 (i64.eqz (global.get $r1))) {move}
             (global.set $r1 (i64.sub (global.get $r1) (i64.const 1))) (br 0)))'''
     if Reg.is_xmm(i.op0_register) or Reg.is_xmm(i.op1_register):
         return vector(p, i)
