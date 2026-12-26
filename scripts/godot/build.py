@@ -1,7 +1,7 @@
 """Turn a stopped Godot player into a verified, playable native slice."""
 import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from itertools import repeat
+from functools import partial
 import json
 import multiprocessing
 from pathlib import Path
@@ -11,8 +11,9 @@ import subprocess
 import sys
 
 import blaster
-from capture import OUT, SRC, Trace, checkpoint, desktop, train
+from capture import OUT, SRC, Trace, checkpoint, desktop, identify, train
 from survey import probe
+import window
 
 sys.path.append(str(SRC.parent / 'unity'))
 from player import bundle_native
@@ -85,20 +86,33 @@ def compile_cut(out, args):
         at = max((n for n in bookmarks if len(route) >= n and route[:n] == demo[:n]), default=0)
         return at, bookmarks.get(at)
 
-    with checkpoint(args.source) as (player, fd, entry, worker, stage):
+    lead = []
+    if args.window:
+        game = identify(args.source.read_bytes()) if args.source else 'squash'
+        tracks = {'score': SCORE} if game == 'squash' else {}
+        if game == 'blaster' and args.window[0] == 'tour':
+            tracks['tour'] = blaster.tour(args.source)
+        lead, demo = window.select(args.window, game, tracks)
+    with checkpoint(args.source, lead) as (player, fd, entry, worker, stage):
         fps = stage['game'] == 'blaster'
-        if fps:
+        if not fps and stage['actions'] != ['move_left', 'move_right', 'move_forward', 'move_back', 'jump']:
+            raise ValueError(f"Unexpected action map: {stage['actions']}")
+        if args.window:
+            control = 'clip'
+            stage['origin'] = len(lead)
+            seeds, routes = window.branches(game, demo, args.quick)
+        elif fps:
+            control = 'tour'
             demo = blaster.tour(args.source)
             seeds, routes = blaster.routes(demo, args.quick)
         else:
-            if stage['actions'] != ['move_left', 'move_right', 'move_forward', 'move_back', 'jump']:
-                raise ValueError(f"Unexpected action map: {stage['actions']}")
+            control = 'score'
             demo = SCORE
             seeds, routes = arena_routes(args.quick)
-        control = 'tour' if fps else 'score'
         random.Random(41).shuffle(routes)
         (out / 'stage.json').write_text(json.dumps(stage))
-        trace = Trace(*entry, None, worker)
+        trace = Trace(*entry, None, worker, origin=len(lead))
+        run = partial(train, fd, entry, worker, origin=len(lead))
         pending, checks = seeds, routes
         # The parent owns the stopped player. Forked jobs only pread its
         # memory; each runs a separate pair of guest stacks in Unicorn.
@@ -108,10 +122,12 @@ def compile_cut(out, args):
                 for name, route in pending.items():
                     at, mark = fork(route)
                     save = range(90, len(demo), 90) if name == control else ()
-                    jobs[pool.submit(train, fd, entry, worker, route, at, mark, save)] = name, at
+                    jobs[pool.submit(run, route, at, mark, save)] = name, at
                 for job in as_completed(jobs):
                     name, at = jobs.pop(job)
                     pages, reads, sizes, frames, marks = job.result()
+                    if name == control and len(frames) != len(demo):
+                        raise ValueError(f'Game ended after {len(frames)} frames, before the selected end')
                     bookmarks.update(marks)
                     trace.merge(pages, reads, sizes)
                     prefix = references[control]['states'][:at] if at else ()
@@ -138,8 +154,8 @@ def compile_cut(out, args):
                 raise ValueError('Coverage did not converge')
             # Never merge these traces. They independently check that the
             # compiled code can branch on inputs it wasn't trained on.
-            samples = [] if args.on_demand else list((blaster.probes if fps else probes)(904, 8))
-            controls = pool.map(train, repeat(fd), repeat(entry), repeat(worker), samples)
+            samples = [] if args.on_demand else [k[:len(demo)] for k in (blaster.probes if fps else probes)(904, 8)]
+            controls = pool.map(run, samples)
             for i, (_, _, _, frames, _) in enumerate(controls):
                 references[f'control-{i}'] = reference(samples[i], frames)
         trace.lift(wasm)
@@ -156,13 +172,13 @@ def compile_cut(out, args):
                     return None
                 # Include the immediate successors of the missed branch,
                 # without charging a short input for a 30-second x86 run.
-                route = (keys + [0]*90)[:TICKS]
+                route = (keys + [0]*90)[:len(demo)]
                 at, mark = fork(route)
-                pages, reads, sizes, frames, _ = train(fd, entry, worker, route, at, mark)
+                pages, reads, sizes, frames, _ = run(route, at, mark)
                 return pages, reads, sizes, reference(route, frames, references[control]['states'][:at])
 
             bundle(out, args.pair, demo)
-            serve(args.serve, out, stage['game'], TICKS, None if fps else bytes(range(48, 80)),
+            serve(args.serve, out, stage['game'], len(demo), None if fps else bytes(range(48, 80)),
                   trace, references, CHECK, expand)
         else:
             fixtures = out / 'references.json'
@@ -177,13 +193,15 @@ def compile_cut(out, args):
 def bundle(out, pair=None, demo=None):
     stage = json.loads((out / 'stage.json').read_text())
     game = stage.get('game', 'squash')
-    if game == 'blaster':
-        demo = demo or json.loads((out / 'references.json').read_text())['tour']['keys']
-        at = 210  # Under fire on the second platform.
-    else:
-        demo, at = SCORE, 104
-    cut = dict(game=game, ticks=TICKS, stage=stage, demo=demo,
-               snapshot=dict(tick=0, inputs=[], dt=1/60), extra=dict(tick=at, inputs=demo[:at]))
+    clip = 'origin' in stage
+    if demo is None:
+        name = 'clip' if clip else 'tour' if game == 'blaster' else 'score'
+        demo = json.loads((out / 'references.json').read_text())[name]['keys']
+    cut = dict(game=game, ticks=len(demo) if clip else TICKS, stage=stage, demo=demo,
+               snapshot=dict(tick=0, inputs=[], dt=1/60))
+    if not clip:
+        at = 210 if game == 'blaster' else 104
+        cut['extra'] = dict(tick=at, inputs=demo[:at])
     bundle_native(out, cut, pair)
 
 
@@ -191,6 +209,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--source', type=Path, help='compiled Squash the Creeps or FPS pack')
     parser.add_argument('--out', type=Path, help='private build directory')
+    parser.add_argument('--window', nargs=3, metavar=('ROUTE', 'START', 'END'), help='trace just this interval')
     parser.add_argument('--quick', action='store_true', help='smaller coverage corpus for development')
     parser.add_argument('--pair', type=Path, help='directory containing another native cut and step.wasm')
     parser.add_argument('--bundle-only', action='store_true', help='reuse the verified simulation')
@@ -199,8 +218,8 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.on_demand and not args.serve:
         parser.error('--on-demand requires --serve')
-    if args.serve and args.bundle_only:
-        parser.error('--serve requires a live capture')
+    if (args.serve or args.window) and args.bundle_only:
+        parser.error('--serve and --window require a live capture')
     out = args.out or OUT / ('live' if args.serve else 'quick' if args.quick else 'arena')
     if not args.bundle_only:
         compile_cut(out, args)

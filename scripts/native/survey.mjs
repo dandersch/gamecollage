@@ -36,7 +36,7 @@ export function probe(module, start, finished, pages, mask) {
     if (offset) shared ??= start(module, initial ? prepare : undefined);
     while (tick < offset) {
       const frame = shared(demo[tick++]);
-      if (finished(frame)) throw Error('Demo ended before the branch');
+      if (finished(frame) && tick < keys.length) throw Error('Demo ended before the branch');
       digest.update(frame);
       steps++;
     }

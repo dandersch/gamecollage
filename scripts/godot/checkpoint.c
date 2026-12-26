@@ -14,6 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <xmmintrin.h>
+#include "../native/preroll.h"
 
 // Adapt the engine's one pool condition to the wait/wake rendezvous used
 // by the sparse compiler. Other conditions (e.g. audio) stay with libc.
@@ -121,7 +122,7 @@ int setenv(const char *name, const char *value, int overwrite) {
     return 0;
 }
 
-static void frame(unsigned char *page) {
+static void frame(void *page) {
     io = page;
     uint32_t input;
     memcpy(&input, page, sizeof input);
@@ -139,6 +140,7 @@ static void checkpoint(clockid_t id) {
     // increment already executed so the wrapper can enter at the prologue.
     if (!exchange || *depth != 1) abort();
     --*depth;
+    preroll(frame, sizeof(uint32_t));
     FILE *f = fopen("entry", "w");
     if (!f) abort();
     fprintf(f, "%p %p %x %p\n", frame, __builtin_thread_pointer(), _mm_getcsr(), &gate);

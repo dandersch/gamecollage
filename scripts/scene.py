@@ -12,8 +12,10 @@ SRC = Path(__file__).resolve().parent
 CACHE = SRC.parent / '.cache/scenes'
 
 
-def build(path):
+def build(path, window):
     if (path / 'cut.json').is_file():
+        if window:
+            raise ValueError('Tracing a new interval requires the installation, not an existing slice')
         return path  # Explicit reuse of a previous build, still verified below.
     if path.is_file() and path.suffix == '.pck':
         game = 'godot'
@@ -30,6 +32,8 @@ def build(path):
             command = ['xvfb-run', '-a', *command]
     else:
         raise ValueError(f'Expected a supported Unity installation, Godot PCK or built cut: {path}')
+    if window:
+        command.extend(['--window', *window])
     # Never build into an existing capture. A failed build must leave the
     # previous verified image and its matching references intact.
     out = Path(tempfile.mkdtemp(dir=CACHE, prefix=game+'-'))
@@ -41,14 +45,20 @@ def build(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cut', action='append', required=True, nargs=3, metavar=('GAME', 'ROUTE', 'FRAME'),
-                        help='installed game or built directory, reference route and zero-based start; repeat to pair')
+                        help='installation or build, route name or input JSON, FRAME or START:END; repeat to pair')
     parser.add_argument('-o', '--output', type=Path, default=CACHE / 'site/index.html')
     args = parser.parse_args()
     if len(args.cut) > 2:
         parser.error('Choose one or two games')
     if args.output.suffix != '.html':
         parser.error('Choose an .html output file')
-    for source, _, _ in args.cut:
+    for source, route, frame in args.cut:
+        bounds = frame.split(':')
+        if len(bounds) > 2 or not all(n.isascii() and n.isdecimal() for n in bounds) or (
+                len(bounds) == 2 and int(bounds[0]) >= int(bounds[1])):
+            parser.error('Choose a frame or a nonempty START:END interval')
+        if route.endswith('.json') and len(bounds) != 2:
+            parser.error('Choose START:END for a recording file')
         source = Path(source).resolve()
         if source.is_dir() and (source / 'UnityPlayer.so').exists() and (
                 args.output.resolve().is_relative_to(source) or CACHE.resolve().is_relative_to(source)):
@@ -56,13 +66,17 @@ def main():
     CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
     cuts, modules = [], {}
     for source, route, frame in args.cut:
-        root = build(Path(source).resolve())
+        window = [route, *frame.split(':')] if ':' in frame else None
+        root = build(Path(source).resolve(), window)
         cut = json.loads((root / 'cut.json').read_text())
         game = cut['game']
         if game not in ('squash', 'blaster', 'bowling', 'native') or game in modules:
             parser.error('Choose distinct supported native games')
+        if window:
+            route, frame = 'clip', '0'
         saved = subprocess.check_output(['node', SRC / 'native/moment.mjs', root, route, frame])
-        cut['saved'] = json.loads(saved)
+        if int(frame):
+            cut['saved'] = json.loads(saved)
         cuts.append(cut)
         modules[game] = root / 'step.wasm'
     args.output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

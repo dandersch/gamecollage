@@ -19,6 +19,7 @@ from player import bundle_native
 
 sys.path.insert(0, str(SRC.parent / 'native'))
 from sparse import parked_worker, Trace
+import window
 
 TICKS = 350
 ROUTES = dict(impact='0'*TICKS, escape='5'*TICKS, reverse='8'*TICKS,
@@ -81,12 +82,22 @@ def throws(ticks):
         yield route[:ticks]
 
 
-def lift(out, pid, entry, worker, shots, words, on_demand=False):
-    trace = Trace(*entry, None, worker)
+def buttons(keys):
+    return ''.join(chr(48+k) for k in keys)
+
+
+def lift(out, pid, entry, worker, shots, words, on_demand=False, origin=0, demo=None):
+    trace = Trace(*entry, None, worker, origin=origin)
     wasm = out / 'step.wasm'
     names = {route: name for name, route in shots.items()}
     references = {}
-    if shots:
+    if demo:
+        seeds, checks = window.branches('bowling' if shots else 'native', demo)
+        names = {buttons(route): name for name, route in reversed(seeds.items())}
+        routes = list(names)
+        approaches = list(map(buttons, checks))
+        holds = ()
+    elif shots:
         routes = list(shots.values())
         approaches = list(dict.fromkeys(throws(len(shots['straight']))))
         holds = ()
@@ -110,6 +121,8 @@ def lift(out, pid, entry, worker, shots, words, on_demand=False):
             for index, (pages, reads, sizes, states) in enumerate(traces):
                 if states:
                     route = routes[index][:len(states)]
+                    if names.get(routes[index]) == 'clip' and len(route) != len(demo):
+                        raise ValueError(f'Game ended after {len(route)} frames, before the selected end')
                     references[route] = dict(keys=route, states=states)
                     if (index+1) % 12 == 0 or index+1 == len(routes):
                         print(f'Traced {index+1}/{len(routes)} routes', flush=True)
@@ -148,14 +161,15 @@ def lift(out, pid, entry, worker, shots, words, on_demand=False):
             print(f'Retraining {len(routes)} of {len(failures)} failed routes', flush=True)
         else:
             raise ValueError('Coverage did not converge')
-        if shots and not on_demand:
-            # A route can finish with incorrect poses if an unobserved byte
-            # reads as zero. Compare a sample that contributed no code or data.
+        if (shots or demo) and not on_demand:
+            # Compare a sample that contributed no code or data.
             unused = [route for route in approaches if route not in references]
-            sample = random.Random(41).sample(unused, 24)
-            traces = pool.map(train, repeat(mem.fileno()), repeat(entry), repeat(worker), sample, repeat(words))
+            sample = random.Random(41).sample(unused, min(len(unused), 8 if demo else 24))
+            traces = pool.map(train, repeat(mem.fileno()), repeat(entry), repeat(worker), sample,
+                              repeat(words), repeat(not shots))
             for i, (route, (_, _, _, states)) in enumerate(zip(sample, traces)):
-                names[route] = f'check-{i}'
+                route = route[:len(states)]
+                names.setdefault(route, f'check-{i}')
                 references[route] = dict(keys=route, states=states)
     maps = Path(f'/proc/{pid}/maps').read_text().splitlines()
     for line in maps:
@@ -169,7 +183,7 @@ def lift(out, pid, entry, worker, shots, words, on_demand=False):
     return trace, {names.get(route, f'repair-{i}'): ref for i, (route, ref) in enumerate(references.items())}
 
 
-def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, source=None):
+def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, source=None, interval=None):
     spec = json.loads((SRC / f'{game}.json').read_text())
     shots = {}
     if game == 'bowling':
@@ -181,6 +195,12 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
             shots[side+'-counter'] = (key*3 + '0'*8 + opposite*4).ljust(ticks, '0')
             for start, duration in [(0, 1), (0, 3), (0, 5), (17, 2), (55, 4), (70, 10), (90, 20)]:
                 shots[f'{side}-{start}-{duration}'] = ('0'*start + key*duration).ljust(ticks, '0')
+    lead, demo = [], None
+    if interval:
+        routes = {k: [ord(c)-48 for c in v] for k, v in (shots or ROUTES).items()}
+        lead, demo = window.select(interval, 'bowling' if shots else 'native', routes)
+        if len(lead) + len(demo) > spec.get('ticks', TICKS):
+            raise ValueError('Selection exceeds the warmed Unity run')
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         root = Path(tmp)
@@ -220,6 +240,8 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
                     raise ValueError(log)
                 (out / 'lighting.jsonl').write_bytes((Path(home) / 'lighting.jsonl').read_bytes())
                 (root / 'reference.bin').unlink()
+        if lead:
+            (root / 'prefix.bin').write_bytes(b''.join(axes(buttons(lead))))
         with subprocess.Popen(cmd, cwd=root, stdout=subprocess.DEVNULL,
                               env=dict(env, LD_PRELOAD=root / 'libcheckpoint.so', CUT_WARMUP=warmup)) as p:
             try:
@@ -233,16 +255,26 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
                     time.sleep(.02)
                 else:
                     raise TimeoutError(log)
-                (out / 'stage.json').write_bytes((root / 'stage.json').read_bytes())
-                words = len(json.loads((out / 'stage.json').read_text())['frame']) - 2
+                stage = json.loads((root / 'stage.json').read_text())
+                words = len(stage['frame']) - 2
+                if demo:
+                    stage['origin'] = len(lead)
+                    stage['demo'] = demo
+                if lead:
+                    for i, page in enumerate(window.preroll(root, len(lead))):
+                        if not shots and struct.unpack_from('<f', page, 12)[0] < -.1:
+                            raise ValueError(f'Game ended before the cut at frame {i+1}')
+                    stage['frame'] = struct.unpack_from(f'<{words+2}f', page)
+                (out / 'stage.json').write_text(json.dumps(stage))
                 entry = [int(v, 16) for v in (root / 'entry').read_text().split()]
                 worker = parked_worker(p.pid, 'Job.worker 0')
-                trace, references = lift(out, p.pid, entry, worker, shots, words if shots or port else 0, on_demand)
+                trace, references = lift(out, p.pid, entry, worker, shots, words if shots or port or demo else 0,
+                                         on_demand, len(lead), demo)
                 if port:
                     from trainer import serve
                     bundle(out, game, pair)
                     check = SRC / 'native-check.mjs'
-                    ticks = spec.get('ticks', TICKS)
+                    ticks = len(demo) if demo else spec.get('ticks', TICKS)
                     with open(f'/proc/{p.pid}/mem', 'rb') as mem:
                         def expand(prefix):
                             command = ['node', check, out / 'step.wasm', 'throws' if shots else 'train']
@@ -254,8 +286,8 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
 
                         serve(port, out, 'bowling' if shots else 'native', ticks, bytes(range(48, 52 if shots else 64)),
                               trace, references, check, expand)
-                if shots:
-                    control = references['right-counter']
+                if shots or demo:
+                    control = references['clip' if demo else 'right-counter']
                     (root / 'axes.bin').write_bytes(b''.join(axes(control['keys'])))
                 p.send_signal(signal.SIGCONT)
                 if p.wait(timeout=10):
@@ -263,13 +295,13 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
             finally:
                 if p.poll() is None:
                     p.kill()
-        if shots:
+        if shots or demo:
             raw = (root / 'desktop.bin').read_bytes()
             actual = [struct.unpack_from(f'<{words}I', raw, i + 8) for i in range(0, len(raw), 4096)]
             if actual != control['states']:
                 raise ValueError('Resumed desktop player diverged from the x86 trace')
             print(f'Desktop continuation matched {len(actual)} frames')
-        for name, route in ([] if shots else ROUTES.items()):
+        for name, route in ([] if shots or demo else ROUTES.items()):
             with tempfile.TemporaryDirectory(dir=root) as home:
                 run(*cmd, cwd=root, env=dict(env, HOME=home, CUT_INPUT=route), timeout=15, stdout=subprocess.DEVNULL)
             result = (root / 'reference.bin').read_bytes()
@@ -299,6 +331,10 @@ def cut(out, game):
         data = dict(game='native', ticks=TICKS, lighting=lighting, stage=stage, demo=demo,
                     extra=dict(tick=240, inputs=demo[:240]),
                     snapshot=dict(tick=0, inputs=[], dt=.02))
+    if 'origin' in stage:
+        data['demo'] = stage.pop('demo')
+        data['ticks'] = len(data['demo'])
+        data.pop('extra', None)
     return data
 
 
@@ -312,6 +348,7 @@ if __name__ == '__main__':
     parser.add_argument('--game', choices=['dont-fall', 'bowling'], default='dont-fall')
     parser.add_argument('--source', type=Path, help='installed player directory or original release archive')
     parser.add_argument('--out', type=Path, help='private build directory')
+    parser.add_argument('--window', nargs=3, metavar=('ROUTE', 'START', 'END'), help='trace just this interval')
     parser.add_argument('--pair', action='store_true', help='include the other built native Unity cut')
     parser.add_argument('--serve', type=int, metavar='PORT', help='keep the checkpoint for live repair on localhost')
     parser.add_argument('--on-demand', action='store_true', help='with --serve, start after the seed routes')
@@ -328,5 +365,5 @@ if __name__ == '__main__':
         out = args.out.resolve()
     if args.source and args.source.is_dir() and out.is_relative_to(args.source.resolve()):
         parser.error('Build outside the installed release')
-    capture(out, game, args.serve, args.pair, args.on_demand, args.source)
+    capture(out, game, args.serve, args.pair, args.on_demand, args.source, args.window)
     bundle(out, game, args.pair)

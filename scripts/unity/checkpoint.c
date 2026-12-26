@@ -7,6 +7,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <xmmintrin.h>
+#include "../native/preroll.h"
 
 typedef void (*phase)(void);
 static phase *time_slot, original;
@@ -23,7 +24,7 @@ int clock_gettime(clockid_t id, struct timespec *out) {
     return 0;
 }
 
-static void frame(float *io) {
+static void frame(void *io) {
     guest = 1;
     now.tv_nsec += 20000000;
     if (now.tv_nsec >= 1000000000) {
@@ -58,6 +59,7 @@ static void checkpoint(void) {
     memcpy(&root, relative(outer - 5), sizeof root);
     if (!root) abort();
     clock_gettime(CLOCK_MONOTONIC, &now);
+    preroll(frame, sizeof(float) * 2);
     FILE *f = fopen("entry", "w");
     if (!f) exit(1);
     fprintf(f, "%p %p %x\n", frame, __builtin_thread_pointer(), _mm_getcsr());

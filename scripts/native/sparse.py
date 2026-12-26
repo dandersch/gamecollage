@@ -74,9 +74,10 @@ def coverage():
 class Trace:
     base = 0  # the decoder sees absolute, relocated PCs
 
-    def __init__(self, entry, fs, mxcsr, read_page, worker=None):
+    def __init__(self, entry, fs, mxcsr, read_page, worker=None, origin=0):
         self.entry, self.mxcsr, self.read_page = entry, mxcsr, read_page
         self.worker = worker
+        self.origin = origin
         self.regs = [0] * 16 + [fs]
         self.pages, self.reads, self.sizes = {}, {}, {}
 
@@ -338,6 +339,7 @@ class Trace:
             (global.set $budget (i32.const {BLOCK_LIMIT}))
             (global.set $r7 (i64.const {IO})) (global.set $r4 (i64.const {IO}))
             (call $push (i64.const {STOP})) (call $b{self.entry}) (i32.const {IO}))
+          (global (export "origin") i32 (i32.const {self.origin}))
           (global (export "io") i32 (i32.const {IO}))''']))
         if self.worker:
             for key in SAVED:

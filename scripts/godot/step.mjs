@@ -37,6 +37,7 @@ export function observe(state, frame, stage, sound) {
 export function start(module, prepare, offset = 0) {
   const guest = machine(module, prepare);
   const {memory, io, step, wakes} = guest;
+  offset += guest.origin?.value ?? 0;
   const input = new Uint32Array(memory.buffer, io.value, 1);
   const state = new Float32Array(memory.buffer, io.value + 4, 1023);
   const length = () => state[0] === 1234568 ? state[2] : 6 + state[3]*stride;

@@ -16,6 +16,7 @@ SRC = Path(__file__).resolve().parent
 OUT = SRC.parents[1] / '.cache/godot4'
 sys.path.insert(0, str(SRC.parent / 'native'))
 from sparse import Trace, parked_worker
+from window import preroll
 
 ENGINE = 'Godot_v4.7.1-stable_linux.x86_64'
 PACK_SHA256 = '237776e11713d4b4c18ffef48e4d0d3ce291be4382f5279b440d54749e98452b'
@@ -57,8 +58,18 @@ def identify(data):
     raise ValueError('Unknown Godot pack. Use the pinned demo or run scripts/godot/export.py.')
 
 
+def finished(page, index):
+    tag, tick, _, count, _, _, first, _, _, _, height = struct.unpack_from('<11f', page, 4)
+    fps = tag == 1234568
+    if (not fps and tag != 1234567) or tick != (36 + index) * (1 if fps else 2):
+        raise ValueError(f'Missing observation at frame {index}')
+    if fps:
+        return count <= 0 or height < -5 or all(h < 0 for h in struct.unpack_from('<10f', page, 64)[::3])
+    return not count or first
+
+
 @contextmanager
-def checkpoint(source=None):
+def checkpoint(source=None, prefix=()):
     OUT.mkdir(mode=0o700, parents=True, exist_ok=True)
     pack = source or fetch(OUT / 'squash.pck',
                            'https://godotengine.github.io/godot-demo-projects/3d/squash_the_creeps/index.pck', PACK_SHA256)
@@ -66,6 +77,8 @@ def checkpoint(source=None):
         root = Path(tmp)
         data = pack.read_bytes()
         game = identify(data)
+        if prefix:
+            (root / 'prefix.bin').write_bytes(struct.pack(f'<{len(prefix)}I', *prefix))
         observer = SRC / ('blaster.gd' if game == 'blaster' else 'observe.gd')
         (root / 'game.pck').write_bytes(data)
         engine(root, pack.with_name(ENGINE))
@@ -97,6 +110,14 @@ def checkpoint(source=None):
                     raise ValueError('Godot worker is not waiting for the next job')
                 stage = json.loads((root / 'stage.json').read_text())
                 stage['game'] = game
+                if prefix:
+                    for index, page in enumerate(preroll(root, len(prefix))):
+                        if finished(page, index):
+                            raise ValueError(f'Game ended before the cut at frame {index+1}')
+                    tag, tick, length, count = struct.unpack_from('<4f', page, 4)
+                    words = int(length) if tag == 1234568 else 6 + 15*int(count)
+                    stage['frame'] = struct.unpack_from(f'<{words}f', page, 4)
+                    stage['tick'] = int(tick)
                 with open(f'/proc/{pid}/mem', 'rb') as mem:
                     yield player, mem.fileno(), entry, worker, stage
             finally:
@@ -111,18 +132,13 @@ def desktop(player, route):
     return [raw[i:i+4096] for i in range(0, len(raw), 4096)]
 
 
-def train(fd, entry, worker, route, offset=0, resume=None, save=()):
+def train(fd, entry, worker, route, offset=0, resume=None, save=(), *, origin=0):
     trace = Trace(*entry, lambda addr: os.pread(fd, 4096, addr), worker)
     states = []
     marks = dict.fromkeys(save)
     inputs = (struct.pack('<I4092x', key) for key in route[offset:])
     for page in trace.train(inputs, resume=resume, bookmarks=marks):
-        tag, tick, _, count, _, _, first, _, _, _, height = struct.unpack_from('<11f', page, 4)
-        fps = tag == 1234568
-        if (not fps and tag != 1234567) or tick != (36 + offset + len(states)) * (1 if fps else 2):
-            raise ValueError(f'Missing observation at frame {offset+len(states)}')
         states.append(page)
-        lost = (count <= 0 or height < -5) if fps else (not count or first)
-        if lost:
+        if finished(page, origin + offset + len(states) - 1):
             break  # Stop before a scene reload on death.
     return trace.pages, trace.reads, trace.sizes, states, marks

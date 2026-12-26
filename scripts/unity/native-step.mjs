@@ -6,6 +6,7 @@ export const stride = 12, cameraWords = 11;
 export function start(module, length, prepare, tick = 0) {
   const guest = machine(module, prepare);
   const {memory, io, step, wakes} = guest;
+  tick += guest.origin?.value ?? 0;
   const state = new Float32Array(memory.buffer, io.value, length);
   function advance(keys) {
     state[0] = (keys & 1) - (keys >> 1 & 1);
