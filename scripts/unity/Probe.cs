@@ -32,6 +32,7 @@ public static class Probe {
         public int frame;
         public string type, tag;
         public Vector3 position, velocity, force;
+        public UnityEngine.Random.State random;
     }
     static string Env(string key) { return Environment.GetEnvironmentVariable(key); }
     static readonly string dir = Env("CUT_DIR");
@@ -153,7 +154,8 @@ public static class Probe {
         if (frame < cut || frame >= cut + route.Length) return;
         var body = script.GetComponent<Rigidbody>();
         trace.WriteLine(JsonUtility.ToJson(new Sample { frame = frame - cut, type = script.GetType().FullName, tag = script.tag,
-            position = script.transform.position, velocity = body ? body.velocity : Vector3.zero }));
+            position = script.transform.position, velocity = body ? body.velocity : Vector3.zero,
+            random = UnityEngine.Random.state }));
     }
     static float Axis(float previous, int target) {
         return Mathf.MoveTowards(previous * target < 0 ? 0 : previous, target, 3 * Time.deltaTime);
