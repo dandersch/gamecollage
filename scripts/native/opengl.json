@@ -4,6 +4,7 @@
       "binary": "usr/games/neverball",
       "packages": ["neverball"],
       "args": ["-d", "/usr/share/games/neverball", "-l"],
+      "effects": { "function": "audio_play", "root": "usr/share/games/neverball" },
       "opengl": true,
       "tickStep": 16,
       "settings": {
@@ -26,6 +27,7 @@
       "binary": "usr/games/neverputt",
       "packages": ["neverputt"],
       "args": ["--data", "/usr/share/games/neverball", "--hole"],
+      "effects": { "function": "audio_play", "root": "usr/share/games/neverball" },
       "opengl": true,
       "tickStep": 16,
       "settings": {

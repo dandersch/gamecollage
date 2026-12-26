@@ -17,9 +17,10 @@
   const active = id => !Collage.snapshot().busy && game(id).active;
   const pairs = await fetch("pairs.json").then(r => r.json());
   const pair = pairs.find(p => p.id === new URLSearchParams(location.search).get("play"));
-  for (const { id, route, axis, target, portable } of pair.scenes) {
+  for (const { id, route, axis, target, portable, sound } of pair.scenes) {
     await until(() => active(id), `Activate ${id}`);
     if (portable) assert(game(id).atCut, `${id} advanced before the first input`);
+    if (sound) assert(game(id).audio.includes("running"), `${id} has no active audio context`);
     await probe(route ?? [{ keys: "W", axis, target }], win(id));
     await until(() => Collage.snapshot().completed.includes(id), `Finish ${id}`);
   }

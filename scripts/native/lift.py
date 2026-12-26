@@ -35,7 +35,7 @@ def imports(text):
 
 
 class Program:
-    def __init__(self, isa, binary, base, regs, regions, procedures=None):
+    def __init__(self, isa, binary, base, regs, regions, procedures=None, replacements=None):
         self.isa, self.base, self.regs, self.regions = isa, base, regs, regions
         self.data_base = base
         for lo, hi, dst in regions:
@@ -89,6 +89,15 @@ class Program:
             if pc in exits:
                 self.edges[entry].extend(exits[pc])
                 entry = None
+        # A recipe may put the host boundary inside the engine. Stop following
+        # that function's callees, but preserve its address for function pointers.
+        self.stubs = list(self.external)
+        for entry, name in (replacements or {}).items():
+            if entry not in self.blocks:
+                raise ValueError(f'Cannot replace a non-entry address: {entry:#x}')
+            del self.blocks[entry], self.edges[entry]
+            self.imports[entry] = name
+            self.stubs.append(entry)
         if regs[1] - base not in self.blocks or COVER + len(self.blocks) > 0x100000:
             raise ValueError('Invalid resume point or too many blocks')
 
@@ -109,7 +118,7 @@ class Program:
             keep = self.blocks.keys()
         if self.regs[1] - self.base not in keep:
             raise ValueError('Cut lost its resume point')
-        used = sorted({p for entry in keep for p in self.edges[entry] if p in self.imports} | self.external.keys())
+        used = sorted({p for entry in keep for p in self.edges[entry] if p in self.imports} | set(self.stubs))
         module = ['(module', '(type $block (func))',
                   '(import "host" "unsupported" (func $unsupported (param i32)))',
                   '(import "host" "missing" (func $missing (param i32)))',
@@ -141,7 +150,7 @@ class Program:
             (then (call $page (i32.add (local.get $p) (i32.const 4096)))))
           (local.get $p))''')
         module.extend(self.isa.prelude(self, used))
-        for slot in self.external:
+        for slot in self.stubs:
             module.append(f'(elem (i32.const {(slot - self.start) // step}) $b{slot})')
         for i, entry in enumerate(self.blocks):
             if entry not in keep:

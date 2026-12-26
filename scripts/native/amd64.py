@@ -33,10 +33,11 @@ FLOAT = {M.ADDSS: 'f32.add', M.MULSS: 'f32.mul', M.SUBSS: 'f32.sub', M.DIVSS: 'f
          M.ADDSD: 'f64.add', M.MULSD: 'f64.mul', M.SUBSD: 'f64.sub', M.DIVSD: 'f64.div'}
 
 # System V assigns integer/pointer and floating arguments independently.
-# Describe the subset used at the graphics boundary. Pointers are still
+# Describe the subset used at the engine boundary. Pointers are still
 # native addresses; they fit exactly in the host's 53-bit number range.
 TYPES = {'i': 'i32', 'p': 'f64', 'f': 'f32', 'd': 'f64'}
 ARGUMENTS = {
+    'playSound': 'pf',
     'sin': 'd', 'cos': 'd', 'acos': 'd', 'asin': 'd', 'atan2': 'dd', 'pow': 'dd', 'fmod': 'dd',
     'sincos': 'dpp', 'sincosf': 'fpp',
     'glClear': 'i', 'glClearColor': 'ffff', 'glViewport': 'iiii', 'glEnable': 'i', 'glDisable': 'i',

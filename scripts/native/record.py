@@ -29,13 +29,13 @@ def build_recorder(root, output, arch, gl=False):
                     HERE / 'present.S', *graphics, '-o', output], check=True)
 
 
-def observations(root, binary, names):
-    # Optional game-specific telemetry for differential checks and checkpoints.
-    # The lifter doesn't need symbol names, source or debug information.
+def symbols(root, binary):
+    # Recipes can name data to observe and engine calls to replace. The
+    # block decoder itself doesn't need symbol names or debug information.
     notes = subprocess.check_output(['readelf', '-n', binary], text=True)
     build = re.search(r'Build ID: (\w+)', notes)
     debug = root / 'usr/lib/debug/.build-id' / build[1][:2] / (build[1][2:] + '.debug') if build else None
-    symbols = {}
+    objects, functions = {}, {}
     if debug and debug.is_file():
         # Local names such as "status" can occur in many compilation units.
         unit = None
@@ -43,25 +43,34 @@ def observations(root, binary, names):
             fields = line.split()
             if len(fields) == 6:
                 addr, binding, kind, _, size, name = fields
+                key = f'{unit}:{name}' if binding == 'l' else name
                 if kind == 'df':
                     unit = name
                 elif kind == 'O':
-                    key = f'{unit}:{name}' if binding == 'l' else name
-                    symbols[key] = (int(addr, 16), int(size, 16))
+                    objects[key] = (int(addr, 16), int(size, 16))
+                elif kind == 'F':
+                    functions[key] = int(addr, 16)
     else:
         for line in subprocess.check_output(['nm', '--defined-only', '-DS', binary], text=True).splitlines():
             parts = line.split()
-            if len(parts) == 4 and parts[2] in 'BDR':
-                addr, size, _, name = parts
-                symbols[name] = (int(addr, 16), int(size, 16))
+            if len(parts) == 4:
+                addr, size, kind, name = parts
+                if kind in 'BDR':
+                    objects[name] = (int(addr, 16), int(size, 16))
+                elif kind == 'T':
+                    functions[name] = int(addr, 16)
+    return objects, functions
+
+
+def observations(objects, names):
     watches = {}
     for item in names:
         if isinstance(item, str):
-            watches[item] = (*symbols[item], False, 0)
+            watches[item] = (*objects[item], False, 0)
         else:
             # Select scalar fields, not links that vary with address randomization.
             name, skip, length, kind = item
-            addr, size = symbols[name]
+            addr, size = objects[name]
             if (skip < 0 or length <= 0 or kind not in ('pointer', 'object')
                     or (size != 8 if kind == 'pointer' else skip + length > size)):
                 raise ValueError(f'Invalid observation range: {name}')
@@ -113,9 +122,13 @@ def record(root, recorder, scene, work, arch):
     controls = scene['keys']
     keys = list(controls)
     approach = masks(scene['approach'], keys)
-    watch = observations(root, binary, scene['observe'])
+    objects, functions = symbols(root, binary)
+    watch = observations(objects, scene['observe'])
     step = scene.get('tickStep', 1)
     gl = scene.get('opengl')
+    effects = scene.get('effects')
+    if effects and (arch != 'amd64' or effects['function'] not in functions):
+        raise ValueError('Expected a named x86-64 sound function')
     header = [len(approach), step, len(keys), *controls.values(), len(watch),
               *(word for span in watch.values() for word in span)]
     if arch == 'amd64':
@@ -162,6 +175,8 @@ def record(root, recorder, scene, work, arch):
             state = dict(arch=arch, regions=regions, width=w, height=h, ticks=ticks, held=held, pixels=pixels,
                          classes=classes, upper=upper, random=random, keys=syms, tickStep=step, output=output, paths=paths,
                          watch={k: [base + p, *span] for k, (p, *span) in watch.items()})
+            if effects:
+                state['replacements'] = {functions[effects['function']]: 'playSound'}
             if gl:
                 state['gpu'] = json.loads((work / 'gpu.json').read_text())
                 state['procedures'] = {int(p, 16): name for p, name in re.findall(

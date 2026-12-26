@@ -1,6 +1,6 @@
 // Same imports for the build-time comparison and the browser. No filesystem,
 // emulator, game-specific calls or input recording are available at playback.
-export function restore(module, image, state, graphics, gl, rasterize) {
+export function restore(module, image, state, { graphics, gl, rasterize, sound }) {
   const { width, height } = state;
   const keys = Object.values(state.keys);
   let { ticks, held, pixels, cut } = state, want = 0;
@@ -260,6 +260,11 @@ export function restore(module, image, state, graphics, gl, rasterize) {
   };
   const gpu = state.gpu && graphics(state.gpu, data, gl, lib);
   const api = {
+    playSound(p, gain) {
+      const name = string(p);
+      if (!Number.isFinite(gain)) throw Error(`Invalid volume for ${name}`);
+      sound?.(name, Math.max(0, Math.min(1, gain)));
+    },
     sin: Math.sin, cos: Math.cos, acos: Math.acos, asin: Math.asin, atan2: Math.atan2, pow: Math.pow,
     fmod: (x, y) => x % y,
     sincos(x, s, c) {

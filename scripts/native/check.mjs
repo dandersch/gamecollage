@@ -29,12 +29,20 @@ function rasterize(font, text, color) {
   return [entry, raw.subarray(12)];
 }
 
+const effects = new Set(Object.keys(state.effects ?? {}));
 async function load(dir) {
   const module = await WebAssembly.compile(readFileSync(join(dir, "data/game.wasm")));
   const image = readFileSync(join(dir, "data/state.bin"));
   const initial = JSON.parse(readFileSync(join(dir, "scene.json")));
-  const learn = initial.profile && initial.gpu && mode !== "verify" && rasterize;
-  return cut => restore(module, cut?.image ?? image, cut?.state ?? initial, graphics, null, learn);
+  const learn = initial.profile && mode !== "verify";
+  function sound(name) {
+    if (!learn && !Object.hasOwn(initial.effects ?? {}, name)) throw Error(`Uncaptured effect: ${name}`);
+    if (effects.has(name)) return;
+    effects.add(name);
+    writeFileSync(join(evidence, "effects.json"), JSON.stringify([...effects]));
+  }
+  return cut => restore(module, cut?.image ?? image, cut?.state ?? initial,
+    { graphics, sound, rasterize: learn && initial.gpu && rasterize });
 }
 
 function collect(game) {

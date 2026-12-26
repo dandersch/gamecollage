@@ -36,6 +36,30 @@ async function play(payload) {
     gl = surface.getContext("webgl2", { alpha: false, antialias: false, preserveDrawingBuffer: true });
     if (!gl) throw Error("This cut needs WebGL 2");
   }
+  const effects = state.effects && await load("effects.bin");
+  const audio = effects && new AudioContext();
+  const sounds = new Map(), voices = new Map();
+  if (audio) await Promise.all(Object.entries(state.effects).map(async ([name, [begin, end]]) => {
+    sounds.set(name, await audio.decodeAudioData(effects.slice(begin, end).buffer));
+  }));
+  let pending;
+  function sound(name, volume, offset = 0) {
+    const buffer = sounds.get(name);
+    if (!buffer) return console.warn(`Uncaptured effect: ${name}`);
+    if (offset >= buffer.duration) return;
+    // Retigger a repeated effect rather than mixing it with its own tail.
+    voices.get(name)?.source.stop();
+    const source = audio.createBufferSource(), gain = audio.createGain();
+    source.buffer = buffer;
+    gain.gain.value = volume;
+    source.connect(gain).connect(audio.destination);
+    voices.set(name, { source, volume, start: audio.currentTime - offset });
+    source.onended = () => { if (voices.get(name)?.source === source) voices.delete(name); };
+    source.start(0, offset);
+  }
+  function tails() {
+    return pending ?? [...voices].map(([name, v]) => [name, v.volume, audio.currentTime - v.start]);
+  }
   let game, mask = 0, animation, next, timer, saving = false;
 
   function draw() {
@@ -58,6 +82,11 @@ async function play(payload) {
   function wait(message, stopped = false) {
     cancelAnimationFrame(animation);
     mask = 0;
+    if (audio && !stopped) {
+      pending = game.tick === state.cut ? state.voices ?? [] : tails();
+      for (const { source } of voices.values()) source.stop();
+      voices.clear();
+    }
     window.sceneState.stopped = stopped;
     $("#save").disabled = stopped || saving;
     prompt.textContent = message;
@@ -66,7 +95,7 @@ async function play(payload) {
   }
 
   function restart() {
-    game = restore(module, image, state, state.gpu && graphics, gl);
+    game = restore(module, image, state, { graphics: state.gpu && graphics, gl, sound });
     draw();
     wait("Press a game key to play");
     canvas.focus();
@@ -96,6 +125,11 @@ async function play(payload) {
     if (window.sceneState.stopped) return restart();
     prompt.hidden = true;
     canvas.focus();
+    if (audio) {
+      audio.resume();
+      for (const voice of pending) sound(...voice);
+      pending = null;
+    }
     next = performance.now();
     animate(next);
   }
@@ -115,8 +149,10 @@ async function play(payload) {
       // Capture synchronously at a present boundary, before compression
       // yields to another input event or animation frame.
       const cut = game.snapshot();
+      if (audio) cut.state.voices = tails();
       const data = { state: cut.state, "game.wasm": await pack(code),
         "state.bin": await pack(cut.image), "licenses.txt": await pack(licenses) };
+      if (effects) data["effects.bin"] = await pack(effects);
       const file = new Blob([
         '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
         $("style").outerHTML, "<body>", shell, '<script type="module">\n',

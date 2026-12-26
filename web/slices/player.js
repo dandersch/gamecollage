@@ -10,7 +10,8 @@ function library(pairs) {
     if (scenes.every(scene => scene.portable)) {
       card.querySelector(".kicker").append(` · ${size(scenes[0].bytes + scenes[1].bytes)}`);
       $("portable").hidden = false;
-      $("controls").textContent = "Desktop · Keyboard · Silent";
+      $("controls").textContent = pairs.some(p => p.scenes.some(s => s.sound))
+        ? "Desktop · Keyboard · Sound effects" : "Desktop · Keyboard · Silent";
       $("source").href = "native-source.tar";
       $("source").textContent = "Source & licenses ↓";
     }

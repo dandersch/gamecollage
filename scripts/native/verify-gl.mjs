@@ -22,7 +22,7 @@ async function render(id, keys) {
   const canvas = Object.assign(document.createElement("canvas"), { width: state.width, height: state.height });
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, preserveDrawingBuffer: true });
   if (!gl) throw Error("WebGL 2 unavailable");
-  const game = restore(module, image, state, graphics, gl);
+  const game = restore(module, image, state, { graphics, gl });
   for (const mask of keys) game.step(mask);
   game.snapshot(); // Use the offline player's BGRA readback, not an encoded screenshot.
   gl.getExtension("WEBGL_lose_context")?.loseContext();

@@ -48,7 +48,7 @@ def slice_image(image, tags, text_start, text_end):
     return result, touched, kept, total
 
 
-def compile_slice(program, state, work, out):
+def compile_slice(program, state, work, out, sound_root):
     tags = (work / 'coverage.bin').read_bytes()
     hits, keep = program.closure(tags)
     base = program.data_base
@@ -65,6 +65,19 @@ def compile_slice(program, state, work, out):
             packed.extend(pixels.ljust(size, b'\0'))
     data = out / 'data'
     data.mkdir(parents=True, exist_ok=True)
+    if (work / 'effects.json').exists():
+        # Resolve only files requested by the simulation. Never let a guest
+        # filename escape the recipe's data directory or become a web URL.
+        state['effects'] = {}
+        audio = bytearray()
+        for name in sorted(json.loads((work / 'effects.json').read_text())):
+            clip = (sound_root / name).resolve()
+            if not clip.is_relative_to(sound_root) or clip.suffix != '.ogg' or not clip.is_file():
+                raise ValueError(f'Invalid sound effect: {name}')
+            begin = len(audio)
+            audio.extend(clip.read_bytes())
+            state['effects'][name] = [begin, len(audio)]
+        (data / 'effects.bin').write_bytes(audio)
     program.lift(data / 'game.wasm', keep)
     (data / 'state.bin').write_bytes(packed)
     state['slice'] = dict(hit=hits, kept=len(keep), blocks=len(program.blocks),
@@ -91,7 +104,11 @@ def scene_build(linux, dest, game, scene, arch):
         import amd64 as isa
     else:
         import rv64 as isa
-    program = Program(isa, binary, base, regs, state['regions'], state.pop('procedures', None))
+    program = Program(isa, binary, base, regs, state['regions'], state.pop('procedures', None),
+                      state.pop('replacements', None))
+    sound_root = (linux / 'root' / game['effects']['root']).resolve() if 'effects' in game else None
+    if sound_root and not sound_root.is_relative_to(linux / 'root'):
+        raise ValueError('Sound effects must be inside the installation')
     state.update(scene=name, game=scene['game'], title=scene['title'], hint=game['hint'] + ' · P pause · R retry',
                  playing=game.get('playing'), ended=game.get('ended'), metric=scene['metric'],
                  cut=len(masks(scene['approach'], list(game['keys']))),
@@ -105,12 +122,12 @@ def scene_build(linux, dest, game, scene, arch):
 
     # A full replay adds every missing dependency on each failed probe.
     # Rebuild once and demand a clean rerun, then open the native holdouts.
-    compile_slice(program, state, work, out)
+    compile_slice(program, state, work, out, sound_root)
     subprocess.run([*check, out, work, 'explore'], check=True, timeout=240)
     gaps = work / 'gaps.json'
     if gaps.exists():
         gaps.rename(work / 'repaired.json')
-        compile_slice(program, state, work, out)
+        compile_slice(program, state, work, out, sound_root)
         subprocess.run([*check, out, work, 'explore'], check=True, timeout=240)
         if gaps.exists():
             raise ValueError(f'{name}: incomplete repair, see {gaps}')
@@ -126,7 +143,7 @@ def scene_build(linux, dest, game, scene, arch):
     notices.append(Path('/usr/share/common-licenses/GPL-2').read_text())
     (out / 'data/licenses.txt').write_text('\n\n'.join(notices))
     return dict(id=name, title=scene['title'], game=scene['game'], entry=name, hint=state['hint'], portable=True,
-                goal=scene['goal'], axis=0, target=scene['target'],
+                sound=bool(state.get('effects')), goal=scene['goal'], axis=0, target=scene['target'],
                 route=[dict(keys=scene['action'], axis=0, target=scene['target'])])
 
 
