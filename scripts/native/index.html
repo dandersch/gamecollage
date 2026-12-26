@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Game collage</title>
+    <link rel="icon" href="data:," />
+    <style>
+      :root { color-scheme: dark; font: 14px system-ui; background: #10120f; color: #f1f2ea; }
+      body { margin: 0; }
+      [hidden] { display: none !important; }
+      #screen { display: flex; flex-direction: column; height: 100dvh; }
+      header, footer { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 16px; }
+      strong, footer span { margin-right: auto; }
+      footer, a { color: #a7aca3; font-size: 13px; }
+      button { border: 1px solid #353932; background: #21241e; color: inherit; font: 600 13px system-ui;
+        padding: 8px 13px; border-radius: 6px; cursor: pointer; }
+      button:hover, a:hover { color: #ceff82; border-color: #ceff82; }
+      kbd { color: #ceff82; }
+      main { flex: 1; position: relative; background: black; }
+      canvas { position: absolute; width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; outline: none; }
+      #prompt, output { position: absolute; left: 50%; transform: translateX(-50%); width: max-content;
+        max-width: 86%; padding: 10px 16px; background: #10120ff2; border: 1px solid #555b50;
+        border-radius: 6px; color: #f1f2ea; text-align: center; font-weight: 600; }
+      #prompt { bottom: 24%; }
+      #prompt:hover, output { border-color: #ceff82; color: #ceff82; }
+      output { top: 16px; font-size: 13px; }
+    </style>
+  </head>
+  <body>
+    <div id="screen">
+      <header hidden>
+        <strong></strong>
+        <button id="save"><kbd>M</kbd> Save moment ↓</button>
+        <button id="retry"><kbd>R</kbd> Restart</button>
+      </header>
+      <main>
+        <canvas id="canvas" tabindex="0"></canvas>
+        <button id="prompt" disabled>Opening moment…</button>
+        <output hidden></output>
+      </main>
+      <footer hidden><span></span><a download="licenses.txt">Licenses</a></footer>
+    </div>
+    <script type="module" src="play.mjs"></script>
+  </body>
+</html>

@@ -55,8 +55,9 @@
     }
     const sample = state();
     if (sample?.error) return Clip.fail(sample.error);
-    // Let Godot's opening camera interpolation settle before freezing.
-    if (sample?.position && (window.sceneState ? sample.tick >= 48 : ++warm >= 3)) {
+    // A restored frame is ready immediately. Godot's camera still needs
+    // to settle, and the Unreal viewer needs its initial render passes.
+    if (sample?.position && (sample.atCut || (window.sceneState ? sample.tick >= 48 : ++warm >= 3))) {
       if (window.deusExViewer) {
         const observe = async () => {
           const probe = await deusExViewer.conversationProbe();

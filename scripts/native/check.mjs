@@ -13,7 +13,7 @@ const coverage = mode === "explore" ? readFileSync(path) : new Uint8Array(0x1000
 async function load(dir) {
   const module = await WebAssembly.compile(readFileSync(join(dir, "data/game.wasm")));
   const image = readFileSync(join(dir, "data/state.bin"));
-  return () => restore(module, image, state);
+  return cut => restore(module, cut?.image ?? image, cut?.state ?? state);
 }
 
 function collect(game) {
@@ -75,10 +75,17 @@ if (mode === "explore") {
   let steps = 0;
   for (const [i, { keys, frames }] of checks.entries()) {
     if (mode === "profile" && i >= Number(count)) break;
-    const game = fresh();
+    let game = fresh();
     for (const [j, [ticks, data, pixels]] of frames.entries()) {
       try {
         if (j) game.step(keys[j - 1]);
+        // Re-cut twice, including while holding inputs. Both the first
+        // visible frame and its continuation must match the original.
+        if (mode === "verify" && (j === Math.floor(keys.length / 3) || j === Math.floor(2 * keys.length / 3))) {
+          const cut = game.snapshot();
+          game = fresh({ image: cut.image, state: JSON.parse(JSON.stringify(cut.state)) });
+        }
+        if (game.tick !== state.cut + j) throw Error(`Wrong frame: ${game.tick}`);
         if (game.ticks !== ticks) throw Error(`Clock: ${game.ticks} instead of ${ticks}`);
         if (hash(Buffer.concat(game.watch)) !== data) throw Error("Game state differs");
         if (hash(game.pixels) !== pixels) throw Error("Frame differs");

@@ -1,12 +1,19 @@
 const $ = id => document.getElementById(id);
 const label = index => `Collage ${String(index + 1).padStart(2, "0")}`;
-const mb = bytes => `${Math.round(bytes / 1e6)} MB`;
+const size = bytes => bytes < 1e6 ? `${Math.ceil(bytes / 1000)} KB` : `${+(bytes / 1e6).toFixed(1)} MB`;
 
 function library(pairs) {
   pairs.forEach(({ id, title, scenes }, i) => {
     const card = $("card").content.firstElementChild.cloneNode(true);
     card.href = `?play=${encodeURIComponent(id)}`;
     card.querySelector(".kicker").textContent = label(i);
+    if (scenes.every(scene => scene.portable)) {
+      card.querySelector(".kicker").append(` · ${size(scenes[0].bytes + scenes[1].bytes)}`);
+      $("portable").hidden = false;
+      $("controls").textContent = "Desktop · Keyboard · Silent";
+      $("source").href = "native-source.tar";
+      $("source").textContent = "Source & licenses ↓";
+    }
     card.querySelector("h2").textContent = title;
     scenes.forEach((scene, j) => {
       if (scene.cover) card.querySelectorAll(".art div")[j].style.backgroundImage = `url(${scene.id}/cover.webp)`;
@@ -37,6 +44,7 @@ function play({ title, scenes }, index) {
   $("title").textContent = title;
   $("number").textContent = label(index);
   document.title = `${title} · Game collage`;
+  const defaultHint = $("hint").textContent;
   let current = null, busy = false, failed = false;
   const ready = new Set(), completed = new Set();
   const other = () => scenes.find(scene => scene !== current);
@@ -70,6 +78,8 @@ function play({ title, scenes }, index) {
         item.frame.classList.toggle("active", active);
         item.tab.setAttribute("aria-pressed", active);
       }
+      $("hint").textContent = scene.hint || defaultHint;
+      $("save").hidden = !scene.portable;
       goal();
       await api(scene).setActive(true);
     } catch (error) {
@@ -81,6 +91,11 @@ function play({ title, scenes }, index) {
   const toggle = () => current && activate(other());
   window.Collage = { toggle, snapshot, activate: id => activate(scenes.find(s => s.id === id)) };
   $("switch").onclick = toggle;
+  $("save").onclick = () => {
+    const game = current.frame.contentWindow;
+    game.focus();
+    game.saveMoment();
+  };
   $("auto").onchange = () => { goal(); current.frame.contentWindow.focus(); };
   $("restart").onclick = () => location.reload();
   $("start").onclick = () => {
@@ -128,7 +143,7 @@ function play({ title, scenes }, index) {
     $("tabs").append(tab);
     const row = document.createElement("div");
     scene.status = document.createElement("span");
-    scene.status.textContent = `Loading · ${mb(scene.bytes)}`;
+    scene.status.textContent = `Loading · ${size(scene.bytes)}`;
     row.append(scene.game, scene.status);
     $("progress").append(row);
   }
@@ -140,12 +155,13 @@ function play({ title, scenes }, index) {
         const w = scene.frame.contentWindow;
         const percent = 100 * w.archiveLoaded / scene.bytes;
         if (percent > 0) scene.status.textContent = percent >= 99.5
-          ? "Starting…" : `${Math.floor(percent)}% · ${mb(scene.bytes)}`;
+          ? "Starting…" : `${Math.floor(percent)}% · ${size(scene.bytes)}`;
       }
       return;
     }
     const state = api(current).snapshot();
     if (state.error) return stop(state.error);
+    $("save").disabled = !!state.stopped || !!state.saving;
     if (!$("auto").checked || completed.has(current.id)) return;
     const { start, target, axis, conversation } = current;
     const reached = conversation ? state.conversation === conversation

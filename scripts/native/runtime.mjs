@@ -3,7 +3,7 @@
 export function restore(module, image, state) {
   const { width, height } = state;
   const keys = Object.values(state.keys);
-  let { ticks, held, pixels } = state, want = 0;
+  let { ticks, held, pixels, cut } = state, want = 0;
   const hex = n => `0x${(n >>> 0).toString(16)}`;
   const host = {
     unsupported(pc) { throw Error(`Unsupported instruction at ${hex(pc)}`); },
@@ -60,7 +60,8 @@ export function restore(module, image, state) {
 
   // New objects need not reuse Linux allocator addresses. Allocate in the
   // gap between the coverage map and the first captured mapping.
-  let heap = 0x100000, limit = Infinity;
+  const heapBase = 0x100000;
+  let heap = state.heap ?? heapBase, limit = Infinity;
   const lib = {
     memcpy: copy, memmove: copy,
     calloc(count, size) {
@@ -157,16 +158,26 @@ export function restore(module, image, state) {
       lib[name] = () => { throw Error(`Unsupported library call: ${name}`); };
     }
   }
-  const { memory, pc, frame } = new WebAssembly.Instance(module, { host, lib }).exports;
+  const { memory, pc, frame, ...regs } = new WebAssembly.Instance(module, { host, lib }).exports;
+  if (state.registers) {
+    pc.value = state.pc;
+    for (const [name, reg] of Object.entries(regs)) reg.value = BigInt(state.registers[name]);
+  }
   const bytes = new Uint8Array(memory.buffer), words = new Uint32Array(memory.buffer);
   const header = new DataView(image.buffer, image.byteOffset, image.byteLength);
+  const ranges = [];
   for (let pos = 0; pos < image.length;) {
     const start = header.getUint32(pos, true), size = header.getUint32(pos + 4, true);
     pos += 8;
-    if (start < 0x100000 || (start | size) & 4095 || pos + size > image.length) {
+    if (start < heapBase || (start | size) & 4095 || pos + size > image.length) {
       throw Error("Bad guest memory range");
     }
-    limit = Math.min(limit, start);
+    // A previous cut's heap can grow. Don't count it as a fixed mapping
+    // that would block the next allocation or duplicate it on every cut.
+    if (start !== heapBase || heap === heapBase) {
+      limit = Math.min(limit, start);
+      ranges.push([start, size]);
+    }
     bytes.set(image.subarray(pos, pos + size), start);
     bytes.fill(1, start >>> 12, (start + size) >>> 12);
     pos += size;
@@ -187,7 +198,8 @@ export function restore(module, image, state) {
         return bytes.subarray(p, p + size);
       });
     },
-    coverage: bytes.subarray(0, 0x100000),
+    coverage: bytes.subarray(0, heapBase),
+    get tick() { return cut; },
     get ticks() { return ticks; },
     get ended() { return !!state.playing && !sample(state.playing); },
     get metric() { return sample(state.metric); },
@@ -201,6 +213,24 @@ export function restore(module, image, state) {
       pixels = 0;
       try { frame(); }
       catch (e) { throw Error(`${e.message} (PC ${hex(pc.value)})`, { cause: e }); }
+      cut++;
+    },
+    snapshot() {
+      // At Present there is no outstanding Wasm stack or host callback.
+      // Copy only live mappings, in the same format as the initial cut.
+      const spans = ranges.slice();
+      if (heap > heapBase) spans.push([heapBase, Math.ceil((heap - heapBase) / 4096) * 4096]);
+      const image = new Uint8Array(spans.reduce((n, [, size]) => n + 8 + size, 0));
+      const header = new DataView(image.buffer);
+      let pos = 0;
+      for (const [start, size] of spans) {
+        header.setUint32(pos, start, true);
+        header.setUint32(pos + 4, size, true);
+        image.set(bytes.subarray(start, start + size), pos + 8);
+        pos += 8 + size;
+      }
+      const registers = Object.fromEntries(Object.entries(regs).map(([name, reg]) => [name, String(reg.value)]));
+      return { image, state: { ...state, registers, pc: pc.value, cut, ticks, held, pixels, heap } };
     },
   };
 }

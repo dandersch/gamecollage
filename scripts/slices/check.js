@@ -17,8 +17,9 @@
   const active = id => !Collage.snapshot().busy && game(id).active;
   const pairs = await fetch("pairs.json").then(r => r.json());
   const pair = pairs.find(p => p.id === new URLSearchParams(location.search).get("play"));
-  for (const { id, route, axis, target } of pair.scenes) {
+  for (const { id, route, axis, target, portable } of pair.scenes) {
     await until(() => active(id), `Activate ${id}`);
+    if (portable) assert(game(id).atCut, `${id} advanced before the first input`);
     await probe(route ?? [{ keys: "W", axis, target }], win(id));
     await until(() => Collage.snapshot().completed.includes(id), `Finish ${id}`);
   }
@@ -40,7 +41,7 @@
   frames.forEach((frame, i) => {
     assert(frame.contentDocument === docs[i], "Scene reloaded");
     const state = game(frame.dataset.scene), misses = frame.contentWindow.packageTrace?.().misses;
-    assert(!state.error && !state.renderErrors && !misses?.length, JSON.stringify({ state, misses }));
+    assert(!state.error && !state.miss && !state.renderErrors && !misses?.length, JSON.stringify({ state, misses }));
   });
   const blocks = frames.flatMap(f => f.contentWindow.performance.getEntriesByType("resource"))
     .filter(e => e.name.includes("/blocks/"));

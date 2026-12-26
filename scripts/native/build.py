@@ -1,12 +1,15 @@
 """Compile a running RV64 executable into a playable, self-contained browser scene."""
 
 import argparse
+from datetime import date
 from hashlib import sha256
 import json
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
+import tarfile
 
 from record import HERE, build_recorder, masks, record
 import rv64
@@ -72,7 +75,8 @@ def scene_build(linux, dest, game, scene):
     binary, base, regs, state, image = record(linux / 'root', dest / 'private/capture.so', plan, work)
     (work / 'snapshot.bin').unlink()
     program = rv64.read(binary)
-    state.update(scene=name, playing=game.get('playing'), metric=scene['metric'],
+    state.update(scene=name, game=scene['game'], title=scene['title'], hint=game['hint'] + ' · P pause · R retry',
+                 playing=game.get('playing'), metric=scene['metric'],
                  cut=len(masks(scene['approach'], list(game['keys']))),
                  binary=sha256(binary.read_bytes()).hexdigest())
     (work / 'scene.json').write_text(json.dumps(dict(state, profile=True)))
@@ -95,7 +99,15 @@ def scene_build(linux, dest, game, scene):
     subprocess.run([*check, out, work], check=True, timeout=120)
     subprocess.run(['magick', '-depth', '8', '-size', f'{state["width"]}x{state["height"]}',
                     f'bgra:{work}/cut.bgra', '-alpha', 'off', '-quality', '90', out / 'cover.webp'], check=True)
-    return dict(id=name, title=scene['title'], game=scene['game'], entry=name, hint=game['hint'],
+    for file in ['index.html', 'play.mjs', 'runtime.mjs']:
+        shutil.copyfile(HERE / file, out / file)
+    notices = [f'Game collage: extracted and translated to WebAssembly on {date.today()}.\n'
+               'See Source & licenses in the collection for corresponding source and build scripts.']
+    for package in game['packages']:
+        notices.append((linux / 'root/usr/share/doc' / package / 'copyright').read_text())
+    notices.append(Path('/usr/share/common-licenses/GPL-2').read_text())
+    (out / 'data/licenses.txt').write_text('\n\n'.join(notices))
+    return dict(id=name, title=scene['title'], game=scene['game'], entry=name, hint=state['hint'], portable=True,
                 goal=scene['goal'], axis=0, target=scene['target'],
                 route=[dict(keys=scene['action'], axis=0, target=scene['target'])])
 
@@ -115,6 +127,27 @@ def main():
         pair['scenes'] = [scene_build(linux, dest, config['games'][scene['game']], scene)
                           for scene in pair['scenes']]
     (dest / 'pairs.json').write_text(json.dumps(config['pairs']))
+    site = dest / 'site'
+    subprocess.run(['node', HERE.parent / 'slices/compose.mjs', dest / 'scenes', site, dest / 'pairs.json'], check=True)
+
+    # The optional source download is separate from all playable payloads.
+    # Never serve the working directory, guest sysroot or full memory images.
+    root = HERE.parents[1]
+    with tarfile.open(site / 'native-source.tar', 'w') as archive:
+        for name in ['build.py', 'capture.c', 'check.mjs', 'fetch.sh', 'index.html', 'play.mjs',
+                     'present.S', 'record.py', 'runtime.mjs', 'rv64.py']:
+            archive.add(HERE / name, f'scripts/native/{name}')
+        archive.add(args.recipe, 'scripts/native/scenes.json')
+        for name in ['scripts/slices/blocks.mjs', 'scripts/slices/compose.mjs', 'web/bridge.js', 'web/slices',
+                     'docs/native.md']:
+            archive.add(root / name, name)
+        for file in sorted((linux / 'source').iterdir()):
+            if file.is_file() and not file.is_symlink() and file.name.endswith(('.tar.gz', '.tar.xz', '.dsc')):
+                archive.add(file, f'debian/{file.name}')
+        for pair in config['pairs']:
+            for scene in pair['scenes']:
+                archive.add(dest / 'scenes' / scene['id'] / 'data/licenses.txt', f'licenses/{scene["id"]}.txt')
+    print(f'Serve only {site}')
 
 
 if __name__ == '__main__':

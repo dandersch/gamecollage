@@ -250,7 +250,7 @@ def lift(program, base, regs, path, keep=None):
       (local.get $p))''')
     for i, reg in enumerate(regs):
         name = f'x{i}' if i < 32 else f'f{i-32}'
-        module.append(f'(global ${name} (mut i64) (i64.const {reg}))')
+        module.append(f'(global ${name} (export "{name}") (mut i64) (i64.const {reg}))')
     params = ' '.join(f'(i32.wrap_i64 (global.get $x{i}))' for i in range(10, 18))
     for target in sorted(used):
         module.append(f'(func $b{target} (global.set $pc (i32.wrap_i64 (global.get $x1)))')

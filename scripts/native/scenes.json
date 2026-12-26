@@ -2,6 +2,7 @@
   "games": {
     "Freedoom": {
       "binary": "usr/games/chocolate-doom",
+      "packages": ["chocolate-doom", "freedoom"],
       "args": ["-iwad", "/usr/share/games/doom/freedoom2.wad", "-mmap", "-nosound", "-nomouse", "-nograbmouse", "-nogui", "-1", "-skill", "2"],
       "keys": { "W": 82, "S": 81, "J": 80, "L": 79, "A": 54, "D": 55, " ": 224, "E": 44 },
       "hint": "WASD move · ← → turn · Space fire · E use",
@@ -18,6 +19,7 @@
     },
     "Sopwith": {
       "binary": "usr/games/sopwith",
+      "packages": ["sopwith"],
       "args": ["-q"],
       "keys": { "D": 27, "A": 29, "W": 54, "F": 55, "S": 56, "H": 11, " ": 44, "B": 5 },
       "hint": "W/S pitch · A/D speed · F flip · Space fire · B bomb · H home",

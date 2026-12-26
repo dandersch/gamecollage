@@ -4,6 +4,19 @@ Play scenes from different games back to back in one browser tab. Reach a
 gameplay checkpoint to switch automatically or press **F1** to switch and
 return without reloading.
 
+## Cut a running Linux game into WebAssembly
+
+[Build two collages from Debian binaries](docs/native.md). **Crossfire**
+and **Free fall** pair four moments from Freedoom and SDL Sopwith. The
+compiler captures a running process, translates the machine code and keeps
+the memory pages the scene needs. Neither game needs a source port. The
+browser runs the cut locally. Press **M** during play to download a new
+moment as a single playable HTML file, then open it offline and take a
+different path.
+
+This is an experimental target for RV64 Linux games that present software
+frames through SDL2. It doesn't accept Windows executables or GPU renderers.
+
 ## Build a collage from installed games
 
 [Build two playable collages](docs/slicing.md) from your copies of Cruelty

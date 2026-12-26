@@ -1,0 +1,166 @@
+import { restore } from "./runtime.mjs";
+
+// This function and restore also run verbatim in a downloaded HTML file.
+// Only include the static player shell, never the parent, injected scripts,
+// URLs, inputs, or any of the build-time reference traces.
+async function play(payload) {
+  const $ = selector => document.querySelector(selector);
+  const shell = $("#screen").outerHTML;
+  const prompt = $("#prompt"), canvas = $("#canvas"), notice = $("output");
+  async function load(name) {
+    if (payload) {
+      const stream = new Blob([Uint8Array.fromBase64(payload[name])]).stream();
+      return new Uint8Array(await new Response(stream.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+    }
+    const response = await fetch(`data/${name}`);
+    if (!response.ok) throw Error(`Missing ${name}`);
+    return new Uint8Array(await response.arrayBuffer());
+  }
+  const [state, code, image, licenses] = await Promise.all([
+    payload ? payload.state : fetch("scene.json").then(r => r.json()),
+    load("game.wasm"), load("state.bin"), load("licenses.txt"),
+  ]);
+  const module = await WebAssembly.compile(code);
+  const { scene, width, height } = state;
+  const keys = Object.keys(state.keys);
+  document.title = `${state.game} · ${state.title}`;
+  canvas.setAttribute("aria-label", document.title);
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d", { alpha: false });
+  const frame = context.createImageData(width, height);
+  let game, mask = 0, animation, next, timer, saving = false;
+
+  function draw() {
+    const src = game.pixels, dst = frame.data;
+    for (let i = 0; i < src.length; i += 4) {
+      dst[i] = src[i + 2];
+      dst[i + 1] = src[i + 1];
+      dst[i + 2] = src[i];
+      dst[i + 3] = 255;
+    }
+    context.putImageData(frame, 0, 0);
+    window.sceneState = { scene, tick: game.tick, ticks: game.ticks, position: [game.metric],
+      atCut: game.tick === state.cut, saving };
+  }
+
+  function wait(message, stopped = false) {
+    cancelAnimationFrame(animation);
+    mask = 0;
+    window.sceneState.stopped = stopped;
+    $("#save").disabled = stopped || saving;
+    prompt.textContent = message;
+    prompt.hidden = false;
+    prompt.disabled = false;
+  }
+
+  function restart() {
+    game = restore(module, image, state);
+    draw();
+    wait("Press a game key to play");
+    canvas.focus();
+  }
+
+  function animate(time) {
+    // Match the guest's clock (not the monitor refresh rate). Never try
+    // to catch up a long interval spent with the browser tab hidden.
+    if (time >= next) {
+      try {
+        const before = game.ticks;
+        game.step(mask);
+        next = Math.max(next, time - 20) + Math.max(1, game.ticks - before);
+        draw();
+        if (game.ended) return wait("End of run · R to retry", true);
+      } catch (error) {
+        console.warn(error);
+        wait("Outside this cut · R to retry", true);
+        window.sceneState.miss = error.message;
+        return;
+      }
+    }
+    animation = requestAnimationFrame(animate);
+  }
+
+  function resume() {
+    if (window.sceneState.stopped) return restart();
+    prompt.hidden = true;
+    canvas.focus();
+    next = performance.now();
+    animate(next);
+  }
+
+  async function pack(bytes) {
+    const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"));
+    return new Uint8Array(await new Response(stream).arrayBuffer()).toBase64();
+  }
+
+  async function save() {
+    if (window.sceneState.stopped || saving) return;
+    $("#save").disabled = window.sceneState.saving = saving = true;
+    clearTimeout(timer);
+    notice.hidden = false;
+    notice.textContent = "Saving moment…";
+    try {
+      // Capture synchronously at a present boundary, before compression
+      // yields to another input event or animation frame.
+      const cut = game.snapshot();
+      const data = { state: cut.state, "game.wasm": await pack(code),
+        "state.bin": await pack(cut.image), "licenses.txt": await pack(licenses) };
+      const file = new Blob([
+        '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
+        $("style").outerHTML, "<body>", shell, '<script type="module">\n',
+        restore.toString(), "\n", play.toString(), "\nplay(", JSON.stringify(data).replaceAll("<", "\\u003c"),
+        ').catch(e => document.querySelector("#prompt").textContent = e.message);<\/script></body></html>',
+      ], { type: "text/html" });
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(file);
+      link.download = `${scene}-${cut.state.cut}.html`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+      notice.textContent = `Saved frame ${cut.state.cut} · ${Math.ceil(file.size / 1000)} KB · Play offline`;
+    } catch (error) {
+      notice.textContent = `Could not save: ${error.message}`;
+    } finally {
+      window.sceneState.saving = saving = false;
+      $("#save").disabled = !!window.sceneState.stopped;
+      timer = setTimeout(() => notice.hidden = true, 3200);
+    }
+  }
+
+  window.saveMoment = save;
+  if (!window.Clip) {
+    $("header").hidden = $("footer").hidden = false;
+    $("strong").textContent = `${document.title} · Frame ${state.cut}`;
+    $("footer span").textContent = state.hint;
+    $("footer a").href = URL.createObjectURL(new Blob([licenses], { type: "text/plain" }));
+    $("#save").onclick = save;
+    $("#retry").onclick = restart;
+  }
+  prompt.onclick = resume;
+  function input(event) {
+    const down = event.type === "keydown";
+    if (down && (event.altKey || event.metaKey || event.ctrlKey || event.repeat)) return;
+    const code = event.code || event.key;
+    const key = { ArrowLeft: "J", ArrowRight: "L", Space: " " }[code] ?? code.replace(/^Key/, "").toUpperCase();
+    if (key === "R" && down) return restart();
+    if (key === "M" && down) return save();
+    if (key === "P" && down && !window.sceneState.stopped) {
+      return prompt.hidden ? wait("Paused · P to resume") : resume();
+    }
+    const i = keys.indexOf(key);
+    if (i < 0 || window.sceneState.stopped) return;
+    event.preventDefault();
+    if (down) mask |= 1 << i;
+    else mask &= ~(1 << i);
+    if (down && !prompt.hidden) resume();
+  }
+  addEventListener("keydown", input);
+  addEventListener("keyup", input);
+  addEventListener("blur", () => { mask = 0; });
+  restart();
+}
+
+play().catch(error => {
+  document.querySelector("#prompt").textContent = error.message;
+  window.Clip?.fail(error.message);
+});

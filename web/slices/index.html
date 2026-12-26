@@ -13,9 +13,10 @@
       <div class="mast"><span class="mark" aria-hidden="true"></span> Game collage</div>
       <h1>Pick a collage</h1>
       <p>Play two scenes back to back. Reach a checkpoint to switch, or press <kbd>F1</kbd> anytime.</p>
+      <p id="portable" hidden>Press <kbd>M</kbd> to save the current frame as a playable, offline HTML file.</p>
       <nav id="pairs" aria-label="Collages"></nav>
       <footer>
-        <span>Desktop · Keyboard &amp; mouse</span>
+        <span id="controls">Desktop · Keyboard &amp; mouse</span>
         <a id="source">Deus Ex runtime source</a>
       </footer>
     </main>
@@ -24,13 +25,14 @@
         <a href="./" class="back" aria-label="Back to collages">←</a>
         <nav id="tabs" aria-label="Scenes"></nav>
         <button id="switch" disabled><kbd>F1</kbd> Switch</button>
+        <button id="save" hidden title="Download a playable HTML file at this frame"><kbd>M</kbd> Save moment ↓</button>
         <button id="restart" title="Reload both scenes">Restart</button>
       </header>
       <div id="stage"></div>
       <footer>
         <label><input type="checkbox" id="auto" checked /> Auto-switch</label>
         <strong id="goal" role="status"></strong>
-        <span class="hint">WASD move · Click to look · Esc release</span>
+        <span class="hint" id="hint">WASD move · Click to look · Esc release</span>
       </footer>
     </main>
     <section id="curtain">

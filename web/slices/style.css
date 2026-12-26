@@ -66,8 +66,15 @@ input { accent-color: var(--lime); }
 #start { margin: 24px 0 16px; padding: 14px; width: 100%; background: var(--lime); color: #10120f; font-size: 16px; }
 #start:disabled { background: #2b3027; color: var(--muted); }
 .return { font-size: 13px; color: var(--muted); }
+@media (min-width: 701px) and (max-height: 820px) {
+  #library:has(#portable:not([hidden])) { padding-block: 2.5vh 0; }
+  #library:has(#portable:not([hidden])) h1 { margin-top: 3vh; }
+  #portable:not([hidden]) + #pairs { margin-block: 21px; }
+}
 @media (max-width: 880px) {
   .hint { display: none; }
+  #player:has(#save:not([hidden])) footer { flex-wrap: wrap; row-gap: 4px; }
+  #player:has(#save:not([hidden])) .hint { display: block; width: 100%; }
   .card-body { padding: 18px; }
   .play { width: 34px; height: 34px; right: 18px; top: 18px; }
 }
