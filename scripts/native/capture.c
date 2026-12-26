@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -29,6 +30,19 @@ static void check(int ok, const char *message) {
 static void save(FILE *f, const void *data, size_t length) {
     check(fwrite(data, 1, length, f) == length, "write failed");
 }
+
+#if defined(CAPTURE_GL) || defined(CAPTURE_AL)
+// Linux can coalesce adjacent anonymous mappings. Bound each driver copy
+// with unreadable pages so the slicer's neighbor rule can't pull an unused
+// shader, texture, buffer or sound into the cut. Neither guard is saved.
+void *backing(size_t size) {
+    const size_t page = 4096;
+    size = (size + page - 1) & ~(page - 1);
+    uint8_t *p = mmap(NULL, size + 2 * page, PROT_NONE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+    check(p != MAP_FAILED && !mprotect(p + page, size, PROT_READ | PROT_WRITE), "cannot map resource");
+    return p + page;
+}
+#endif
 
 // Preserve the position of open replay writers for header backpatches.
 // No content or file descriptor crosses the browser boundary.

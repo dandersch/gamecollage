@@ -7,7 +7,6 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <unistd.h>
 
 #define REAL(name) ((typeof(&name))dlsym(RTLD_NEXT, #name))
@@ -53,14 +52,15 @@ void audio_step(uint32_t ticks) {
     previous = ticks;
 }
 
+void *backing(size_t size);
+
 // The driver owns the samples after alBufferData returns. Keep a private
 // page-aligned copy; the same coverage pass as textures selects live PCM.
 void alBufferData(ALuint id, ALenum format, const ALvoid *pcm, ALsizei size, ALsizei rate) {
     REAL(alBufferData)(id, format, pcm, size, rate);
     require(id < 1024 && !buffers[id].pcm && format == AL_FORMAT_MONO16 && size > 0 && !(size % 2)
             && rate > 0, "expected static mono16 buffers");
-    void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
-    require(p != MAP_FAILED, "could not map samples");
+    void *p = backing(size);
     memcpy(p, pcm, size);
     buffers[id] = (typeof(*buffers)){p, size, rate};
 }

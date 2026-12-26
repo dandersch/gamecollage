@@ -10,7 +10,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <unistd.h>
 
 #define REAL(name) ((typeof(&name))dlsym(RTLD_NEXT, #name))
@@ -25,11 +24,7 @@ static void require(int ok, const char *why) {
     }
 }
 
-static void *backing(size_t size) {
-    void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
-    require(p != MAP_FAILED, "could not map resource");
-    return p;
-}
+void *backing(size_t size);
 
 // Save font inputs privately. The profiler can ask the original SDL_ttf
 // library for strings that have never been rendered at the cut.
