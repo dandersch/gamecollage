@@ -1,6 +1,7 @@
 // Stack machine for the reachable CIL subset. Game object and component
 // references share a scene id. The declaring type disambiguates their fields.
 export function bind(methods, entities, host) {
+  const fields = (ref, type) => (entities[ref] ?? ref).scripts[type];
   for (const [name, body] of Object.entries(methods)) {
     for (const [op, key] of body) {
       if (['call', 'callvirt', 'newobj'].includes(op) && !methods[key] && !host[key])
@@ -20,6 +21,7 @@ export function bind(methods, entities, host) {
         case 'ldloc': stack.push(locals[a]); break;
         case 'stloc': locals[a] = stack.pop(); break;
         case 'ldloca': stack.push({get value() { return locals[a]; }, set value(v) { locals[a] = v; }}); break;
+        case 'ldc.i4.m1': stack.push(-1); break;
         case 'ldc.i4.0': case 'ldc.i4.1': case 'ldc.i4.2': case 'ldc.i4.3': case 'ldc.i4.4':
         case 'ldc.i4.5': case 'ldc.i4.6': case 'ldc.i4.7': case 'ldc.i4.8': stack.push(+op.at(-1)); break;
         case 'ldc.r4': stack.push(Number(a)); break;
@@ -31,9 +33,9 @@ export function bind(methods, entities, host) {
         case 'ldfld': case 'ldflda':
           x = stack.pop();
           // The only field address consumer is the read-only Int32.ToString.
-          stack.push(a === 'Vector3' ? x[b] : entities[x].scripts[a][b]);
+          stack.push(a === 'Vector3' ? x[b] : fields(x, a)[b]);
           break;
-        case 'stfld': y = stack.pop(); entities[stack.pop()].scripts[a][b] = y; break;
+        case 'stfld': y = stack.pop(); fields(stack.pop(), a)[b] = y; break;
         case 'dup': stack.push(stack.at(-1)); break;
         case 'pop': stack.pop(); break;
         case 'conv.i4': stack.push(stack.pop() | 0); break;
@@ -47,6 +49,8 @@ export function bind(methods, entities, host) {
         case 'brfalse': if (!stack.pop()) pc = a; break;
         case 'leave': stack.length = 0; pc = a; break;
         case 'br': pc = a; break;
+        case 'beq': if (stack.pop() === stack.pop()) pc = a; break;
+        case 'switch': pc = a[stack.pop()] ?? pc; break;
         case 'blt': case 'blt.un': case 'ble.un': case 'bgt': case 'bgt.un': case 'bge.un': case 'bne.un':
           y = stack.pop(); x = stack.pop();
           if (op === 'blt' ? x < y : op === 'blt.un' ? !(x >= y) : op === 'ble.un' ? !(x > y) :
@@ -54,7 +58,11 @@ export function bind(methods, entities, host) {
           break;
         case 'call': case 'callvirt': case 'newobj':
           x = stack.splice(stack.length - b, b);
-          y = methods[a] ? invoke(a, ...x) : host[a](...x);
+          if (op === 'newobj' && methods[a]) {
+            const type = a.slice(0, -'..ctor'.length);
+            y = {type, scripts: {[type]: {}}};
+            invoke(a, y, ...x);
+          } else y = methods[a] ? invoke(a, ...x) : host[a](...x);
           if (result) stack.push(y);
           break;
         case 'ret': return stack.pop();

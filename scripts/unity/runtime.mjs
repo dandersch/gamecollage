@@ -28,6 +28,9 @@ export function restore({methods, snapshot, order}, physics, sound = () => {}) {
   const compare = (id, tag) => entities[id].tag === tag;
   const world = physics(state);
   const invoke = bind(methods, entities, {
+    'Object..ctor': () => {},
+    'WaitForSeconds..ctor': seconds => Math.floor(seconds / dt) + 1,
+    'MonoBehaviour.StartCoroutine': (_, iterator) => resume(iterator),
     'Time.get_deltaTime': () => dt,
     'Input.GetAxis': name => name === 'Horizontal' ? state.h : state.v,
     'Input.GetKeyDown': () => false, // Pause belongs to the outer player.
@@ -39,7 +42,12 @@ export function restore({methods, snapshot, order}, physics, sound = () => {}) {
     'GameObject.Find': name => active().find(e => e.name === name)?.id ?? 0,
     'GameObject.FindWithTag': tag => tagged(tag)[0] ?? 0,
     'GameObject.FindGameObjectsWithTag': tagged,
-    'GameObject.SetActive': (id, value) => entities[id].active = !!value,
+    'GameObject.SetActive': (id, value) => {
+      const e = entities[id];
+      if (value && !e.active && !e.started) e.fresh = true;
+      e.active = !!value;
+      if (!value && e.mass) e.velocity = e.angular = vec(0, 0, 0);
+    },
     'Object.op_Inequality': (a, b) => entities[a] !== entities[b],
     'Object.Destroy': id => delete entities[id],
     'Object.Instantiate': (prefab, position, rotation) => {
@@ -57,7 +65,10 @@ export function restore({methods, snapshot, order}, physics, sound = () => {}) {
       if (up.y !== 1) throw Error('Only yaw rotations are supported');
       entities[id].yaw += degrees * Math.PI / 180;
     },
-    'Transform.get_forward': id => vec(Math.sin(entities[id].yaw), 0, Math.cos(entities[id].yaw)),
+    'Transform.get_forward': id => {
+      const {mass, rotation: {x, y, z, w}, yaw} = entities[id];
+      return mass ? vec(2*(x*z + w*y), 2*(y*z - w*x), 1 - 2*(x*x + y*y)) : vec(Math.sin(yaw), 0, Math.cos(yaw));
+    },
     'Vector3..ctor': (...args) => {
       if (args.length === 3) return vec(...args);
       args[0].value = vec(...args.slice(1));
@@ -101,6 +112,13 @@ export function restore({methods, snapshot, order}, physics, sound = () => {}) {
     'GameOver.ShowGameInfo': (_, wave) => state.over = wave,
   });
 
+  function resume(iterator) {
+    if (invoke(iterator.type + '.MoveNext', iterator)) {
+      iterator.wake = state.tick + iterator.scripts[iterator.type]['<>2__current'];
+      state.waiting.push(iterator);
+    }
+    return iterator;
+  }
   function dispatch(e, event, ...args) {
     for (const script of Object.keys(e.scripts)) {
       const key = `${script}.${event}`;
@@ -116,17 +134,17 @@ export function restore({methods, snapshot, order}, physics, sound = () => {}) {
       for (const e of objects) if (e.scripts[script]) invoke(script + '.Update', e.id);
     }
     if (state.over) return;
+    const due = state.waiting.filter(it => it.wake <= state.tick);
+    state.waiting = state.waiting.filter(it => it.wake > state.tick);
+    due.forEach(resume);
     for (const e of active()) if (e.fresh) {
       dispatch(e, 'Start');
+      e.started = true;
       delete e.fresh;
     }
     const contacts = world.simulate(active(), state.forces);
     state.forces = [];
     state.tick++;
-    const {first, initial, period, repeat} = state.background;
-    if (state.tick >= first && (state.tick - first) % period === 0) {
-      for (let i = state.tick === first ? initial : repeat; i > 0; i--) random(state.random);
-    }
     for (const [event, a, b] of contacts) {
       if (entities[a] && entities[b]) dispatch(entities[a], event, b);
       if (entities[b] && entities[a]) dispatch(entities[b], event, a);

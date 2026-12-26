@@ -15,13 +15,13 @@ public static class Probe {
         public int[] refs;
     }
     [Serializable] class Entity {
-        public int id, parent;
+        public int id, parent, constraints;
         public string name, tag, shape;
         public Vector3 position, scale, velocity, angular, center, size;
         public Quaternion rotation;
         public float mass, drag, angularDrag, maxSpin, friction, staticFriction, bounce, radius, fov;
         public Vector3[] rim;
-        public bool trigger, active, prefab;
+        public bool trigger, active, prefab, gravity;
     }
     [Serializable] class Scene {
         public float dt, fixedDt, bounceThreshold, contactOffset;
@@ -32,6 +32,7 @@ public static class Probe {
         public int frame;
         public string type, tag;
         public Vector3 position, velocity, force;
+        public Quaternion rotation;
         public UnityEngine.Random.State random;
     }
     static string Env(string key) { return Environment.GetEnvironmentVariable(key); }
@@ -42,6 +43,12 @@ public static class Probe {
     static int last = -1, frame = -1;
     static float h, v;
     static StreamWriter trace;
+    static readonly Dictionary<IEnumerator, int> waiting = new Dictionary<IEnumerator, int>();
+
+    public static void Yield(bool more, IEnumerator iterator) {
+        if (more) waiting[iterator] = Time.frameCount;
+        else waiting.Remove(iterator);
+    }
 
     public static void Begin() {
         Time.captureDeltaTime = Time.fixedDeltaTime;
@@ -101,6 +108,7 @@ public static class Probe {
             if (body) {
                 e.mass = body.mass; e.drag = body.drag; e.angularDrag = body.angularDrag;
                 e.velocity = body.velocity; e.angular = body.angularVelocity; e.maxSpin = body.maxAngularVelocity;
+                e.constraints = (int)body.constraints; e.gravity = body.useGravity;
             }
             var shape = go.GetComponent<Collider>();
             if (shape) {
@@ -133,6 +141,18 @@ public static class Probe {
                 }
             }
         }
+        // This recipe cuts during the first WaitForSeconds, before nested work.
+        foreach (var entry in waiting) {
+            var it = entry.Key;
+            var type = it.GetType();
+            var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            var owner = (Component)type.GetField("<>4__this", flags).GetValue(it);
+            var duration = (float)typeof(WaitForSeconds).GetField("m_Seconds", flags).GetValue(it.Current);
+            lines.Add(JsonUtility.ToJson(new Field { id = owner.gameObject.GetInstanceID(),
+                name = type.Name, kind = "Coroutine", script = type.DeclaringType.Name,
+                value = (int)type.GetField("<>1__state", flags).GetValue(it),
+                refs = new[] { Mathf.FloorToInt(duration / Time.deltaTime) + 1 - (Time.frameCount - entry.Value) } }));
+        }
         File.WriteAllLines(Path.Combine(dir, "scene.jsonl"), lines.ToArray());
     }
 
@@ -155,7 +175,7 @@ public static class Probe {
         var body = script.GetComponent<Rigidbody>();
         trace.WriteLine(JsonUtility.ToJson(new Sample { frame = frame - cut, type = script.GetType().FullName, tag = script.tag,
             position = script.transform.position, velocity = body ? body.velocity : Vector3.zero,
-            random = UnityEngine.Random.state }));
+            rotation = script.transform.rotation, random = UnityEngine.Random.state }));
     }
     static float Axis(float previous, int target) {
         return Mathf.MoveTowards(previous * target < 0 ? 0 : previous, target, 3 * Time.deltaTime);

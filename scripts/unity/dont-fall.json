@@ -9,13 +9,16 @@
     "PlayerController": ["Update", "OnCollisionEnter", "OnTriggerEnter"],
     "InputHandler": ["Update"],
     "EnemyController": ["Start", "Update"],
-    "YRotate": ["Update"]
+    "YRotate": ["Update"],
+    "ShootingBall": [],
+    "MoveForward": ["Start", "Update"]
   },
   "seed": 41,
   "frame": 25,
   "routes": {
     "impact": [[310, 0]],
     "edge": [[180, 4]],
-    "turn": [[40, 5], [35, 4], [40, 10], [25, 0]]
+    "turn": [[40, 5], [35, 4], [40, 10], [25, 0]],
+    "breakthrough": [[34, 2], [56, 8], [410, 0]]
   }
 }

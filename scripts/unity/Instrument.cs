@@ -18,6 +18,20 @@ class Instrument {
         body.Emit(OpCodes.Ret);
 
         foreach (var type in args[5].Split(',').Select(original.GetType)) {
+            foreach (var nested in type.NestedTypes) {
+                foreach (var move in nested.Methods.Where(m => m.Name == "MoveNext")) {
+                    var il = move.Body.GetILProcessor();
+                    foreach (var ret in move.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToArray()) {
+                        // Preserve branches to ret and the bool returned to Unity.
+                        ret.OpCode = OpCodes.Dup;
+                        var load = il.Create(OpCodes.Ldarg_0);
+                        var call = il.Create(OpCodes.Call, hooks["Yield"]);
+                        il.InsertAfter(ret, load);
+                        il.InsertAfter(load, call);
+                        il.InsertAfter(call, il.Create(OpCodes.Ret));
+                    }
+                }
+            }
             foreach (var method in type.Methods.Where(m => m.HasBody)) {
                 var il = method.Body.GetILProcessor();
                 var first = method.Body.Instructions[0];

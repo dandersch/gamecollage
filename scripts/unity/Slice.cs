@@ -22,6 +22,8 @@ class Slice {
         foreach (var script in scripts)
             foreach (JsonValue name in (JsonArray)script.Value)
                 pending.Enqueue(module.GetType(script.Key).Methods.Single(m => m.Name == (string)name));
+        foreach (JsonValue iterator in (JsonArray)JsonValue.Parse(args[2]))
+            pending.Enqueue(module.GetType((string)iterator).Methods.Single(m => m.Name == "MoveNext"));
 
         var seen = new Dictionary<string, MethodDefinition>();
         while (pending.Count != 0) {
@@ -51,6 +53,11 @@ class Slice {
                 if (arg is MethodReference) {
                     var callee = (MethodReference)arg;
                     if (scripts.ContainsKey(callee.DeclaringType.FullName)) pending.Enqueue(callee.Resolve());
+                    if (op == "newobj" && callee.DeclaringType.IsNested &&
+                        scripts.ContainsKey(callee.DeclaringType.DeclaringType.FullName)) {
+                        pending.Enqueue(callee.Resolve());
+                        pending.Enqueue(callee.DeclaringType.Resolve().Methods.Single(m => m.Name == "MoveNext"));
+                    }
                     row.Add(Key(callee));
                     row.Add(callee.Parameters.Count + (callee.HasThis && op != "newobj" ? 1 : 0));
                     row.Add(op == "newobj" || callee.ReturnType.MetadataType != MetadataType.Void);
@@ -58,7 +65,8 @@ class Slice {
                     var field = (FieldReference)arg;
                     row.Add(field.DeclaringType.Name);
                     row.Add(field.Name);
-                } else if (arg is Instruction) row.Add(code.IndexOf((Instruction)arg));
+                } else if (arg is Instruction[]) row.Add(new JsonArray(((Instruction[])arg).Select(t => (JsonValue)code.IndexOf(t))));
+                else if (arg is Instruction) row.Add(code.IndexOf((Instruction)arg));
                 else if (arg is VariableDefinition) row.Add(((VariableDefinition)arg).Index);
                 else if (arg is string) row.Add((string)arg);
                 else if (arg is float) row.Add((double)(float)arg);
