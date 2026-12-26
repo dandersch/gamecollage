@@ -17,6 +17,18 @@ for (const pair of pairs) {
     if (entries.some(f => f.isSymbolicLink())) {
       throw Error(`Refusing to publish links in ${scene.id}`);
     }
+    if (scene.unity) {
+      // A single Unity cut already contains its runtime, Wasm and resources.
+      // Keep it self-contained, including when the user saves it again.
+      const html = readFileSync(join(dir, "index.html"), "utf8");
+      const cut = html.match(/<script id="data" type="application\/json">(.*?)<\/script>/s);
+      const credits = html.match(/<script id="credits" type="text\/plain">(.*?)<\/script>/s);
+      if (!cut || !credits || JSON.parse(cut[1]).game !== scene.entry) throw Error(`Wrong Unity cut: ${scene.id}`);
+      scene.cover = scene.portable = true;
+      scene.bytes = Buffer.byteLength(html);
+      scenes.set(scene.id, { dir, files: [], html, credits: credits[1] });
+      continue;
+    }
     const godot = scene.entry.startsWith("res://");
     const report = JSON.parse(readFileSync(join(dir, godot ? "godot.pck.json" : "scene.json")));
     if (report.profile || report.scene !== scene.entry) throw Error(`Wrong build: ${scene.id}`);
@@ -39,10 +51,18 @@ copyFileSync(join(web, "bridge.js"), join(out, "bridge.js"));
 const archive = packFiles([...scenes.values()].flatMap(scene => scene.files), join(out, "blocks"));
 for (const pair of pairs) {
   for (const scene of pair.scenes) {
+    if (scene.unity) continue;
     scene.bytes = scenes.get(scene.id).files.reduce((total, path) => total + archive.get(path).bytes, 0);
   }
 }
-for (const [id, { dir, files }] of scenes) {
+for (const [id, { dir, files, html: standalone }] of scenes) {
+  if (standalone) {
+    mkdirSync(join(out, id));
+    copyFileSync(join(dir, "cover.webp"), join(out, id, "cover.webp"));
+    writeFileSync(join(out, id, "index.html"), standalone.replace("<body>", `<body>
+      <script src="../bridge.js"></script><script src="../frame.js"></script>`));
+    continue;
+  }
   cpSync(dir, join(out, id), { recursive: true, filter: path => !archive.has(path) });
   const index = Object.fromEntries(files.map(path => [
     relative(dir, path).split("/").map(encodeURIComponent).join("/"), archive.get(path),
@@ -70,7 +90,13 @@ if (pairs.every(pair => pair.scenes.every(scene => scene.portable))) {
   const text = name => readFileSync(join(out, name), "utf8");
   const bridge = `${text("bridge.js")}\n${text("frame.js")}`;
   const frames = {}, covers = {}, licenses = new Set();
-  for (const [id, { dir, files }] of scenes) {
+  for (const [id, { dir, files, html, credits }] of scenes) {
+    covers[id] = `data:image/webp;base64,${readFileSync(join(dir, "cover.webp"), "base64")}`;
+    if (html) {
+      frames[id] = html.replace("<body>", () => `<body><script>${bridge}</script>`);
+      licenses.add(credits);
+      continue;
+    }
     const payload = { state: JSON.parse(text(`${id}/scene.json`)) };
     for (const file of files) {
       const name = relative(join(dir, "data"), file);
@@ -78,7 +104,6 @@ if (pairs.every(pair => pair.scenes.every(scene => scene.portable))) {
       if (name === "licenses.txt") licenses.add(bytes.toString());
       payload[name] = gzipSync(bytes).toString("base64");
     }
-    covers[id] = `data:image/webp;base64,${readFileSync(join(dir, "cover.webp"), "base64")}`;
     frames[id] = readFileSync(join(dir, "index.html"), "utf8").replace(
       '<script type="module" src="play.mjs"></script>',
       () => `<script>${bridge}</script><script type="module">${embed(payload)}</script>`);

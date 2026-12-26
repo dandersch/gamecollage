@@ -33,7 +33,16 @@
     w.dispatchEvent(new w.KeyboardEvent("keydown", { code: "F1", key: "F1", cancelable: true }));
     await until(() => active(to), "F1 switch");
     const prev = game(from), tick = game(to).tick;
-    await until(() => game(to).tick > tick + 3, "Active engine did not advance");
+    await until(() => game(to).tick > tick + 3 || game(to).over, "Active engine did not advance");
+    // A runner can hit an obstacle during the switches. Exercise Try again
+    // and require new simulation ticks rather than accepting a stopped game.
+    if (game(to).over) {
+      assert(game(to).stopped && !game(to).running, "Expected a terminal state");
+      win(to).document.querySelector("#play").click();
+      const retry = game(to);
+      assert(retry.atCut && retry.running && !retry.over, "Retry did not restore the cut");
+      await until(() => game(to).tick > retry.tick + 3, "Retry did not advance");
+    }
     const after = game(from);
     assert(after.paused && prev.tick === after.tick && prev.frames === after.frames &&
       prev.virtualTime === after.virtualTime, `Inactive ${from} advanced`);

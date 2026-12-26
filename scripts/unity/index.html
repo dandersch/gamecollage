@@ -164,6 +164,7 @@
     URL.revokeObjectURL(url);
     await play(JSON.parse($('#data').textContent), new Uint8Array(wasm), save);
   } catch (error) {
+    window.Clip?.fail(error.message);
     $('p').textContent = 'Cannot open this cut: ' + error.message;
     $('#play').textContent = 'Unavailable'; console.error(error);
   }

@@ -44,6 +44,12 @@ export async function play(data, wasmBinary, save) {
     const player = objects.find(e => e.scripts.PlayerController || e.scripts.PlayerMovement);
     const atCut = state.tick === start.tick;
     const info = {scene:cut.game, tick:state.tick, atCut, position:player?.position, running, over:!!state.over};
+    if (window.Clip) {
+      // A collision can destroy the player on the last tick.
+      const p = info.position;
+      info.position = p ? [p.x, p.y, p.z] : [];
+      info.stopped = info.over;
+    }
     let hint;
     if (racing) {
       info.score = objects.find(e => e.scripts.GameData).scripts.GameData.score;
@@ -64,6 +70,8 @@ export async function play(data, wasmBinary, save) {
     $('#save').disabled = !!state.over;
     if (!running) {
       $('#play').textContent = state.over ? 'Try again' : atCut ? 'Play' : 'Resume';
+      // The collage already shows the objective and controls below the game.
+      $('p').hidden = !!window.Clip && atCut && !state.over;
       $('p').textContent = state.over ? hint : !atCut ? 'Paused' :
         start === cut.saved ? 'Continue from your saved moment.' : hint;
     }
@@ -177,6 +185,11 @@ export async function play(data, wasmBinary, save) {
     pause();
     save({...cut, saved:game.state});
   };
+  if (window.Clip) {
+    window.saveMoment = () => $('#save').click();
+    $('#save').hidden = true;
+    $('#cuts').hidden = true;
+  }
   for (const button of keys) {
     button.onpointerdown = event => {
       button.setPointerCapture(event.pointerId);
@@ -201,7 +214,12 @@ export async function play(data, wasmBinary, save) {
     event.preventDefault();
   });
   window.addEventListener('keyup', event => input(keyCode(event), 0));
-  window.addEventListener('blur', pause);
+  // The collage freezes the clock on switch. Leave the game running so
+  // returning to this frame doesn't require a second Play gesture.
+  window.addEventListener('blur', () => {
+    if (!window.Clip) return pause();
+    held.clear(); mask();
+  });
   window.addEventListener('resize', refresh);
   switchTo(slots[0]);
   requestAnimationFrame(frame);

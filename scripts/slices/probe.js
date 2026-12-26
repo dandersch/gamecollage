@@ -18,10 +18,10 @@ window.sample = (game = window) => {
 window.probe = async (steps = [{ keys: "W", ticks: 45 }], game = window) => {
   const read = () => sample(game);
   const start = read();
-  const canvas = game.document.querySelector("#scene, #canvas");
+  const canvas = game.document.querySelector("#scene, #canvas") ?? game.document.querySelector("canvas");
   canvas.focus();
   const send = (type, k) => canvas.dispatchEvent(new game.KeyboardEvent(type, {
-    code: `Key${k}`, key: k.toLowerCase(), keyCode: k.charCodeAt(0), which: k.charCodeAt(0),
+    code: k === " " ? "Space" : `Key${k}`, key: k.toLowerCase(), keyCode: k.charCodeAt(0), which: k.charCodeAt(0),
     bubbles: true, cancelable: true,
   }));
   const path = [];
