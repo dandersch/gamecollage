@@ -53,8 +53,7 @@ function deck(rim) {
   return texture;
 }
 
-export function view(canvas, initial) {
-  const renderer = new T.WebGLRenderer({canvas, alpha: true, antialias: true});
+export function view(renderer, initial) {
   const scene = new T.Scene();
   const objects = Object.values(initial.entities);
   const {rim} = objects.find(e => e.rim.length);
@@ -95,15 +94,10 @@ export function view(canvas, initial) {
   const warning = mesh(scene, new T.PlaneGeometry(.17, 23), new T.MeshBasicMaterial({color: 0xff6d65, transparent: true, opacity: .75}));
   warning.geometry.rotateX(-Math.PI/2);
   const models = new Map();
-  return state => {
+  return (state, aspect) => {
     const {entities} = state;
     const yaw = entities[cameraData.parent].yaw;
-    const aspect = canvas.clientWidth / canvas.clientHeight;
-    const dpr = Math.min(devicePixelRatio, 1.6);
-    if (canvas.width !== Math.floor(canvas.clientWidth*dpr) || canvas.height !== Math.floor(canvas.clientHeight*dpr)) {
-      renderer.setSize(canvas.clientWidth*dpr, canvas.clientHeight*dpr, false);
-      camera.aspect = aspect; camera.updateProjectionMatrix();
-    }
+    camera.aspect = aspect; camera.updateProjectionMatrix();
     // Pull back enough to see the near edge and to keep the arena on a phone.
     const distance = Math.max(28, 27/aspect);
     const elevation = .60 + Math.max(0, 1 - aspect)*.6;

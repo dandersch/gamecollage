@@ -66,7 +66,12 @@ def pack(path):
     return base64.b64encode(gzip.compress(path.read_bytes(), mtime=0)).decode()
 
 
-def bundle(out):
+def bundle(args):
+    out = args.out
+    data = (out / 'cut.json').read_text()
+    if args.pair:
+        other = OUT if args.game == 'kapara' else OUT / 'kapara'
+        data = '[' + data + ',' + (other / 'cut.json').read_text() + ']'
     deps = OUT / 'deps/node_modules'
     run(deps / '.bin/esbuild', SRC / 'play.mjs', '--bundle', '--format=esm', '--minify',
         f'--outfile={out}/play.js', env=dict(os.environ, NODE_PATH=str(deps)))
@@ -76,7 +81,7 @@ def bundle(out):
     page = page.replace('__BUNDLE__', pack(out / 'play.js'))
     page = page.replace('__WASM__', pack(deps / 'physx-js-webidl/physx-js-webidl.wasm'))
     page = page.replace('__CREDITS__', (SRC / 'licenses.txt').read_text())
-    page = page.replace('__CUT__', (out / 'cut.json').read_text().replace('<', r'\u003c'))
+    page = page.replace('__CUT__', data.replace('<', r'\u003c'))
     (site / 'index.html').write_text(page)
     print(f'{len(page.encode()):,} bytes offline')
 
@@ -84,4 +89,4 @@ def bundle(out):
 if __name__ == '__main__':
     args = options()
     slice_game(args)
-    bundle(args.out)
+    bundle(args)

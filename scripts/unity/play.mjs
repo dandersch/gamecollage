@@ -1,20 +1,15 @@
 import PhysX from 'physx-js-webidl';
+import {WebGLRenderer} from 'three';
 import {createPhysics} from './physics.mjs';
 import {restore} from './runtime.mjs';
 import {view} from './view.mjs';
+import {runner} from './runner.mjs';
 
-export async function play(cut, wasmBinary, save) {
+export async function play(data, wasmBinary, save) {
   const $ = selector => document.querySelector(selector);
   const keys = [...document.querySelectorAll('[data-bit]')];
   const masks = {KeyD:1, KeyA:2, KeyW:4, KeyS:8, ArrowRight:1, ArrowLeft:2, ArrowUp:4, ArrowDown:8};
   const held = new Map();
-  const starts = [cut.snapshot, cut.extra];
-  if (cut.saved) {
-    starts.push(cut.saved);
-    const button = document.createElement('button');
-    button.textContent = 'Saved'; $('#cuts').append(button);
-  }
-  const buttons = [...$('#cuts').children];
   for (let i = 0; i < 75; i++) {
     const star = document.createElementNS('http://www.w3.org/2000/svg', 'use');
     star.setAttribute('href','#star');
@@ -23,8 +18,10 @@ export async function play(cut, wasmBinary, save) {
     $('#stars').append(star);
   }
   const physics = createPhysics(await PhysX({wasmBinary, locateFile: name => name}));
-  const draw = view($('canvas'), cut.snapshot);
-  let game, running = false, start, then, elapsed, audio;
+  const canvas = $('canvas');
+  const renderer = new WebGLRenderer({canvas, alpha:true, antialias:true});
+  const slots = [data].flat().map(cut => ({cut, start:cut.saved ?? cut.snapshot}));
+  let slot, cut, game, start, racing, running = false, then, elapsed, audio;
   function sound(index) {
     if (!audio || !running) return;
     const tone = audio.createOscillator(), gain = audio.createGain(), t = audio.currentTime;
@@ -38,24 +35,38 @@ export async function play(cut, wasmBinary, save) {
   function refresh() {
     const state = game.state;
     const objects = Object.values(state.entities);
-    const player = objects.find(e => e.scripts.PlayerController);
-    const fields = player.scripts.PlayerController;
-    const wave = state.entities[fields.spawnManager].scripts.SpawnManager.WaveNumber;
-    $('#number').textContent = String(wave).padStart(2,'0');
-    $('output').textContent = [fields.hasPowerUp && `Power · ${Math.ceil(fields.powerupTime)}s`,
-      fields.hasPotion && `Giant · ${Math.ceil(fields.potionTime)}s`].filter(Boolean).join('   ');
+    const player = objects.find(e => e.scripts.PlayerController || e.scripts.PlayerMovement);
+    const atCut = state.tick === start.tick;
+    const info = {scene:cut.game, tick:state.tick, atCut, position:player?.position, running, over:!!state.over};
+    let hint;
+    if (racing) {
+      info.score = objects.find(e => e.scripts.GameData).scripts.GameData.score;
+      $('#number').textContent = info.score.toFixed(0);
+      hint = state.over === 'won' ? 'Course complete!' : state.over ? `Run ended at ${info.score.toFixed(0)}` :
+        start === cut.extra ? 'Drift left, then tap right at the bend.' : 'Tap left or right to slip through the gaps.';
+    } else {
+      const fields = player.scripts.PlayerController;
+      info.wave = state.entities[fields.spawnManager].scripts.SpawnManager.WaveNumber;
+      $('#number').textContent = String(info.wave).padStart(2,'0');
+      $('output').textContent = [fields.hasPowerUp && `Power · ${Math.ceil(fields.powerupTime)}s`,
+        fields.hasPotion && `Giant · ${Math.ceil(fields.potionTime)}s`].filter(Boolean).join('   ');
+      hint = state.over ? `You fell on wave ${info.wave}` : start === cut.extra ?
+        'Grab the gold diamond to launch your rival.' : 'Knock the red balls off the platform. Stay on it.';
+    }
     $('section').hidden = running;
     $('#pause').disabled = !running;
     $('#save').disabled = !!state.over;
-    const atCut = state.tick === start.tick;
     if (!running) {
       $('#play').textContent = state.over ? 'Try again' : atCut ? 'Play' : 'Resume';
-      $('p').textContent = state.over ? `You fell on wave ${wave}` : !atCut ? 'Paused' :
-        start === cut.extra ? 'Grab the gold diamond to launch your rival.' :
-        start === cut.saved ? 'Continue from your saved moment.' : 'Knock the red balls off the platform. Stay on it.';
+      $('p').textContent = state.over ? hint : !atCut ? 'Paused' :
+        start === cut.saved ? 'Continue from your saved moment.' : hint;
     }
-    window.sceneState = {scene: 'dont-fall', tick: state.tick, atCut, position: player.position, wave, running, over: !!state.over};
-    draw(state);
+    window.sceneState = info;
+    const dpr = Math.min(devicePixelRatio, 1.6);
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (canvas.width !== Math.floor(w*dpr) || canvas.height !== Math.floor(h*dpr))
+      renderer.setSize(w*dpr, h*dpr, false);
+    slot.draw(state, w/h);
   }
   function mask() {
     let bits = 0;
@@ -68,11 +79,39 @@ export async function play(cut, wasmBinary, save) {
     held.clear(); mask(); refresh();
   }
   function select(snapshot) {
-    game?.dispose();
-    start = snapshot;
-    game = restore({...cut, snapshot}, physics, sound);
-    buttons.forEach((button, i) => button.setAttribute('aria-pressed', starts[i] === start));
+    if (game) game.dispose();
+    slot.start = start = snapshot;
+    slot.game = game = restore({...cut, snapshot}, physics, sound);
+    for (const button of $('#cuts').children) button.setAttribute('aria-pressed', cut[button.dataset.start] === start);
     pause();
+  }
+  function switchTo(next) {
+    // Park the live PhysX scene, including its warm contact caches.
+    slot = next;
+    ({cut, game, start} = slot);
+    racing = cut.game === 'kapara';
+    slot.draw ??= (racing ? runner : view)(renderer, cut.snapshot);
+    $('main').classList.toggle('runner', racing);
+    $('h1').innerHTML = racing ? 'Kap<em>ara</em>' : "Don't <em>Fall</em>";
+    document.title = (racing ? 'Kapara' : "Don't Fall") + ' · Game collage';
+    canvas.setAttribute('aria-label', racing ? 'Obstacle course' : 'Three-dimensional arena');
+    $('.wave span').textContent = racing ? 'SCORE' : 'WAVE';
+    $('output').hidden = racing;
+    $('#swap').hidden = slots.length === 1;
+    $('#swap span').textContent = racing ? "Don't Fall" : 'Kapara';
+    $('.keys span').textContent = racing ? 'Steer' : 'Turn';
+    $('.keys div:last-child').hidden = racing;
+    $('#cuts').replaceChildren();
+    for (const [name, label] of [['snapshot', racing ? 'First gates' : 'First clash'],
+      ['extra', racing ? 'Slalom' : 'Power play'], ['saved', 'Saved']]) {
+      if (!cut[name]) continue;
+      const button = document.createElement('button');
+      button.textContent = label; button.dataset.start = name;
+      button.onclick = () => select(cut[name]);
+      button.setAttribute('aria-pressed', cut[name] === start);
+      $('#cuts').append(button);
+    }
+    if (game) pause(); else select(start);
   }
   function resume() {
     if (running) return;
@@ -84,18 +123,29 @@ export async function play(cut, wasmBinary, save) {
     running = true; then = performance.now(); elapsed = 0;
     refresh();
   }
-  function frame(now) {
+  function advance() {
+    const now = performance.now();
+    elapsed += Math.min(.2, (now - then)/1000); then = now;
+    const bits = mask();
+    while (elapsed >= game.state.dt && !game.state.over) {
+      game.step(bits); elapsed -= game.state.dt;
+    }
+  }
+  // Steering taps can be shorter than one rendered frame at 100 Hz.
+  function input(id, bit) {
+    if (running) advance();
+    if (bit) { resume(); held.set(id, bit); }
+    else held.delete(id);
+    mask();
+  }
+  function frame() {
     if (running) {
-      elapsed += Math.max(0, Math.min(.2, (now - then)/1000)); then = now;
-      const bits = mask();
-      while (elapsed >= game.state.dt && !game.state.over) {
-        game.step(bits); elapsed -= game.state.dt;
-      }
+      advance();
       if (game.state.over) pause(); else refresh();
     }
     requestAnimationFrame(frame);
   }
-  buttons.forEach((button, i) => button.onclick = () => select(starts[i]));
+  $('#swap').onclick = () => switchTo(slots.find(other => other !== slot));
   $('#play').disabled = false;
   $('#play').onclick = resume;
   $('#pause').onclick = pause;
@@ -107,9 +157,9 @@ export async function play(cut, wasmBinary, save) {
   for (const button of keys) {
     button.onpointerdown = event => {
       button.setPointerCapture(event.pointerId);
-      resume(); held.set(event.pointerId, +button.dataset.bit); mask();
+      input(event.pointerId, +button.dataset.bit);
     };
-    button.onlostpointercapture = event => { held.delete(event.pointerId); mask(); };
+    button.onlostpointercapture = event => input(event.pointerId, 0);
   }
   function keyCode({code, key}) {
     if (code) return code;
@@ -119,17 +169,18 @@ export async function play(cut, wasmBinary, save) {
   window.addEventListener('keydown', event => {
     if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return;
     const code = keyCode(event), bit = masks[code];
-    if (bit) { resume(); held.set(code, bit); mask(); }
+    if (bit && (!racing || bit <= 2)) input(code, bit);
+    else if (code === 'F1' && slots.length > 1) $('#swap').click();
     else if (code === 'Space') running ? pause() : resume();
     else if (code === 'KeyR') select(start);
     else if (code === 'KeyM') $('#save').click();
     else return;
     event.preventDefault();
   });
-  window.addEventListener('keyup', event => { held.delete(keyCode(event)); mask(); });
+  window.addEventListener('keyup', event => input(keyCode(event), 0));
   window.addEventListener('blur', pause);
   window.addEventListener('resize', refresh);
-  select(starts.at(cut.saved ? -1 : 0));
+  switchTo(slots[0]);
   requestAnimationFrame(frame);
   // Same solver and module as play, in a separate scene for reference checks.
   window.openCut = (snapshot = start) => restore({...cut, snapshot}, physics);

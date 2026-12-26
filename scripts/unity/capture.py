@@ -18,6 +18,8 @@ def options(archive=False):
     parser.add_argument('--game', choices=['dont-fall', 'kapara'], default='dont-fall')
     if archive:
         parser.add_argument('archive', nargs='?', type=Path)
+    else:
+        parser.add_argument('--pair', action='store_true', help='include the other built Unity cut')
     args = parser.parse_args()
     args.recipe = SRC / (args.game + '.json')
     args.spec = json.loads(args.recipe.read_text())

@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Don't Fall · Game collage</title>
+<title>Game collage</title>
 <link rel="icon" href="data:,">
 <style id="theme">
   * {box-sizing:border-box}
@@ -16,6 +16,11 @@
   footer {pointer-events:none} footer button {pointer-events:auto}
   h1 {font:italic 1000 clamp(24px,3.2vw,48px)/1 system-ui;letter-spacing:-.055em;margin:0;text-transform:uppercase;text-shadow:0 4px 0 #351b50}
   h1 em {color:#ffcd78}
+  #swap {margin-right:auto;gap:7px;font-size:13px}
+  .runner h1 em {color:#76f5ff}
+  .runner .keys span {color:white;text-shadow:0 1px 3px #171331,0 0 6px #171331}
+  .runner .keys button {background:#211837c9}
+  .runner .keys button.down {background:#76f5ff}
   button {justify-content:center;border:1px solid #ffffff38;background:#211837c9;color:inherit;border-radius:12px;min-height:42px;padding:0 15px;font:inherit;cursor:pointer;touch-action:none}
   button:hover:not(:disabled), button:focus-visible {background:#443164;border-color:#ffcf94}
   button:disabled {opacity:.5;cursor:default}
@@ -51,11 +56,21 @@
     .keys button.down {background:#76f5ff;color:#171331}
     section {bottom:max(155px,19%)} p {font-size:14px} output {top:20%}
     canvas {top:9%;height:min(83%,calc((100% - 252px - 9%) / .8))}
+    .runner canvas {top:0;height:100%}
+    .runner .keys div {width:100%;justify-content:space-between}
+    .runner section {bottom:max(79px,calc(64px + env(safe-area-inset-bottom)))}
+    .runner #play {min-width:140px}
+    .runner p {margin-bottom:9px}
+    #swap {padding:0 9px}
+  }
+  @media(max-width:560px) {
+    #swap {position:absolute;top:52px;min-height:34px}
+    p {max-width:90%}
   }
   @media(max-height:540px) and (min-width:550px) {
     .wave {top:12px} header {top:10px} footer {bottom:10px;justify-content:center}
     canvas {top:0;height:100%;width:80%}
-    section {right:3%;width:25%;top:50%;bottom:auto;transform:translateY(-50%)}
+    section,.runner section {right:3%;width:25%;top:50%;bottom:auto;transform:translateY(-50%)}
     #play {min-height:40px;min-width:130px;font-size:15px} p {margin-bottom:12px}
     .keys {position:absolute;bottom:0;width:100%;justify-content:space-between;pointer-events:none}
     .keys button {width:44px;min-height:44px;pointer-events:auto}
@@ -83,7 +98,8 @@
   </svg>
   <canvas aria-label="Three-dimensional arena"></canvas>
   <header>
-    <h1>Don't <em>Fall</em></h1>
+    <h1></h1>
+    <button id="swap" title="Switch games (F1)" hidden><svg viewBox="0 0 24 24"><path d="M3 8h17l-4-4M21 16H4l4 4"/></svg><span></span></button>
     <nav aria-label="Playback">
       <button class="icon" id="pause" title="Pause (Space)" aria-label="Pause"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="4"/></svg></button>
       <button class="icon" id="retry" title="Restart (R)" aria-label="Restart"><svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg></button>
@@ -92,9 +108,9 @@
   </header>
   <div class="wave"><span>WAVE</span><b id="number">01</b></div>
   <output></output>
-  <section><p>Knock the red balls off the platform. Stay on it.</p><button id="play" disabled>Loading…</button></section>
+  <section><p></p><button id="play" disabled>Loading…</button></section>
   <footer>
-    <nav id="cuts" aria-label="Starting moment"><button>First clash</button><button>Power play</button></nav>
+    <nav id="cuts" aria-label="Starting moment"></nav>
     <div class="keys">
       <div><button data-bit="2" data-arrow="←" aria-label="Turn left">A</button><button data-bit="1" data-arrow="→" aria-label="Turn right">D</button><span>Turn</span></div>
       <div><button data-bit="8" data-arrow="↓" aria-label="Roll backward">S</button><button data-bit="4" data-arrow="↑" aria-label="Roll forward">W</button><span>Roll</span></div>
@@ -124,7 +140,7 @@
       ...['#bundle','#wasm','#credits','#boot'].map(id => $(id).outerHTML)];
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob(html, {type:'text/html'}));
-    link.download = `dont-fall-${cut.saved.tick}.html`;
+    link.download = `${cut.game}-${cut.saved.tick}.html`;
     link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 10000);
   }
   try {
