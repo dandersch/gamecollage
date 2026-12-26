@@ -57,7 +57,67 @@ Don't Fall alone to `.cache/unity/site/index.html`. To use an existing
 archive, pass its path to `capture.py`. All build products and traces
 stay under `.cache/unity/`.
 
-## What crosses the engine boundary
+## Lift the native simulation
+
+**Second hit** is a separate three-second Don't Fall challenge. Press Play
+and coast to see the second collision push you off the island. Press **R**
+and hold **W + D** to escape. **M** saves a standalone HTML file. Reopening
+it replays at most 150 input masks from the checkpoint inside a fresh Wasm
+instance, restoring the solver's internal state before you steer again.
+
+On x86-64 Linux, use a recent Node.js and Chromium with Wasm tail calls.
+The build needs permission to read its own stopped child via `/proc`.
+It runs the pinned Linux release and takes several minutes on six cores.
+The last command uses `agent-browser` to check playback and offline saves.
+
+```sh
+sudo apt-get install gcc libc6-dev curl mono-mcs libmono-cecil-private-cil wabt
+npm install --prefix .cache/unity/deps --ignore-scripts three@0.180.0 esbuild@0.25.12
+uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/unity/native.py
+node scripts/unity/verify-browser.mjs "file://$PWD/.cache/unity/native/site/index.html"
+```
+
+Open `.cache/unity/native/site/index.html`. Keep the build private: it
+contains translated parts of the Unity player, other libraries and live
+process data. The game's MIT license doesn't cover the Unity engine.
+
+1. [The probe](../scripts/unity/Native.cs) lets the first collision warm
+   Mono's compiled callbacks. It drains the forces queued by the last
+   normal Update, then stops the process at a known simulation boundary.
+   Its entry point takes two axes, calls the game's steering and enemy
+   updates, advances Unity physics and reads the resulting poses.
+2. [The compiler](../scripts/native/sparse.py) runs that call in Unicorn,
+   fetching pages on demand. It translates executed x86-64 blocks across
+   Mono JIT memory, `UnityPlayer.so` and supporting libraries into one Wasm
+   module. It retains the initial bytes read by those paths. The sole
+   import, `host.miss`, reports missing addresses. No CIL interpreter,
+   Unity API emulation or separate physics library runs in the browser.
+3. [The builder](../scripts/unity/native.py) starts with nine constant
+   inputs and a reversal that exercises a rare array copy. It then probes
+   3,000 routes ranging from short taps to long turns.
+   For each missing address it runs one failing input sequence against the
+   original checkpoint, expands the slice and repeats the check.
+
+For comparison, seven fresh desktop players run Unity's regular frame loop
+with the same seeded start and injected axes. They never call the custom
+step function. The switch, pivot and brake routes stay out of training.
+Chromium matched all 20 float bit patterns (position, velocity and rotation
+of both bodies) on all 1,019 ticks through each fall or the time limit.
+The enemy state differed on four of 31 extra ticks **after** a fall. The
+reference traces stay outside the HTML.
+
+In a separate check, Chromium also matched all 6,824 playable ticks from
+48 randomized desktop runs. Another 1,000 fresh steering sequences ran
+for 137,446 ticks in Node without missing addresses or nonfinite poses.
+That stress test checked coverage only, not agreement with Unity.
+
+The entry point, choice of callbacks, camera and end conditions are still
+game-specific. This cut uses a single simulation thread and a procedural
+view. It excludes the full player loop, later waves, original rendering
+and audio. Unseen paths can still stop the cut or read data the training
+runs missed. This is a test of one warmed call, not a general Unity loader.
+
+## What crosses the engine boundary in the managed cuts
 
 1. Each recipe names the menu method,
    gameplay components, callback roots, update order, seed and input routes.
