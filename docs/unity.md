@@ -165,11 +165,13 @@ Open `.cache/unity/bowling/site/index.html`. Omit `--pair` to build
 Bowling alone. Unity 6 needs an X display for input even with `-nographics`.
 Keep these builds private for the same reasons as the Don't Fall cut.
 
-Press **Play** to roll straight. Tap **A/D** or **←/→** to queue a nudge
-for the highlighted beat. Holding repeats on subsequent beats. Each nudge
-presses the game's key for two physics steps. **F1** switches games,
-preserving both Wasm instances. **M** saves the active module and input
-history. Reopening a save replays that history, then accepts new input.
+Press **Play** to roll straight. Tap, hold or reverse **A/D** or **←/→**
+at any point in the 3.4-second throw. Unity samples steering every 20 ms.
+A tap that starts and ends between steps lasts one tick. Try a light touch:
+holding a direction from release can send the ball into the gutter.
+**F1** switches games, preserving both Wasm instances. **M** saves the
+active module and input history. Reopening a save replays that history,
+then accepts new input.
 
 The dispatcher discovery, worker scheduling and x86 compiler are shared.
 The probe also recognizes `Keyboard.current` reads of A, D and Space via
@@ -182,20 +184,35 @@ uses the measured lane and live camera and body poses. The HUD estimates
 fallen pins using the game's height test. One-shot audio calls are muted.
 The original art, mixer, score screen and next throw are outside the cut.
 
-**Coverage is exhaustive only for these five beats.** Arbitrary key timing
-could reach untraced paths or spin in guest code. The compiler caps each
-step and the builder traces all 243 combinations of left, neutral and right
-from one stopped process. The HTML contains no reference trajectories.
-Chromium matched all 143 observed words on **41,310 frames** (170 per throw,
-3.4 seconds at 50 Hz) against the x86 emulator, with 412,607 worker handoffs.
-A save at tick 35 matched three different continuations with networking off.
+**Coverage expands at build time.** The builder starts with 21 x86 traces
+and probes the resulting Wasm with 4,625 distinct throws. These include
+all 243 throws from the old five-beat controls, one- to four-tick taps at
+every start time, holds, reversals and spaced corrections. Each probe runs
+all 170 ticks, even after the ball drops below the lane.
 
-The build also resumes the stopped Linux player on the CPU for one straight
-throw. Fresh launches can settle the pins differently, so the comparison
-uses the same starting memory and filtered loop. All 170 frames matched.
-Three separate captures also matched their own CPU continuations for an
-early right tap, a late right tap and five left taps. These checks cover
-two Mono releases, not arbitrary Unity builds or IL2CPP.
+The builder groups failures by missing address and traces representative
+inputs from the same stopped process. It merges the newly reached blocks
+and initial bytes, recompiles, retries every failure, then checks the full
+set again. A build that cannot cover the probes fails. The HTML contains
+no reference trajectories and needs no training server. A new combination
+can still reach an uncaptured path. The player bounds each step and stops
+the throw on a trap.
+
+Completion alone doesn't establish accuracy. The checker compares 143
+words per tick against x86, including 24 probe routes that contributed no
+code or data to the build. It also resumes the stopped Linux player on the
+CPU for a right turn followed by a left correction. Fresh launches can
+settle the pins differently, so the comparison uses the same starting
+memory and filtered loop. These checks cover two Mono releases, not
+arbitrary Unity builds or IL2CPP.
+
+In a Unity 6 capture, 2,893 probes failed initially. Seven rounds of
+repair added 156 x86 traces and reduced that to zero. A separate test of
+1,200 unseen throws with staggered taps and holds still hit three missing
+paths. Chromium matched **38,250 frames** across 225 throws: the 21 seeds,
+156 repairs, 24 unmerged probes and 24 additional x86 recordings outside
+the probe set. The CPU continuation matched all 170 frames. With networking
+off, a save at tick 31 matched all three continuations through tick 170.
 
 ## What crosses the engine boundary in the managed cuts
 

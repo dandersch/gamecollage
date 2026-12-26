@@ -7,7 +7,7 @@ return without reloading.
 ## Extract a moment from a Unity release
 
 [Pair Bowling 3D with Don't Fall](docs/unity.md#pair-two-native-unity-versions).
-Curve a throw on five beats, press **F1** to switch from Unity 6 to Unity
+Steer at any point in a throw, press **F1** to switch from Unity 6 to Unity
 2022, then return to the same throw. Both Linux games run their own lifted
 frame loop and physics. Saving a moment keeps only the active game.
 
