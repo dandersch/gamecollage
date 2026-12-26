@@ -21,6 +21,7 @@ from lift import PAGE
 # The guest sees a private stack followed by one exchange page. Enter with
 # RDI pointing at the exchange page, and return to a sentinel, not to Mono.
 STACK, IO, STOP = 0x100000, 0x110000, 0x111000
+BLOCK_LIMIT = 5_000_000
 SYS_FUTEX, WAIT_PRIVATE, WAKE_PRIVATE = 202, 128, 129
 # Both threads suspend inside the same libc syscall() wrapper. It compares
 # RAX and returns; the caller only expects the System V nonvolatile state.
@@ -116,7 +117,7 @@ class Trace:
                 cpu.reg_write(UC_X86_REG_RSP, IO - 8)
                 # Count blocks in the existing hook rather than tracing
                 # every instruction just to bound a stalled guest.
-                ctypes.c_uint.from_buffer(slots).value = 1000000
+                ctypes.c_uint.from_buffer(slots).value = BLOCK_LIMIT
                 cpu.emu_start(self.entry, STOP)
                 pc = cpu.reg_read(UC_X86_REG_RIP)
                 if pc != STOP or working:
@@ -200,6 +201,7 @@ class Trace:
                 module.append(segment(start + j * PAGE, self.data[page]))
         module.extend(amd64.prelude(self, [], [f'''
           (global $pc (export "pc") (mut i64) (i64.const 0))
+          (global $budget (mut i32) (i32.const 0))
           (global $mxcsr (mut i64) (i64.const {self.mxcsr}))
           (func $jump (param $p i64) (global.set $pc (local.get $p)))
           (func $run
@@ -213,6 +215,7 @@ class Trace:
               (then (drop (call $page (i64.and (i64.add (local.get $p) (i64.const 4096)) (i64.const -4096))))))
             (i32.add (call $page (i64.and (local.get $p) (i64.const -4096))) (local.get $off)))
           (func (export "step") (result i32)
+            (global.set $budget (i32.const {BLOCK_LIMIT}))
             (global.set $r7 (i64.const {IO})) (global.set $r4 (i64.const {IO}))
             (call $push (i64.const {STOP})) (call $b{self.entry}) (i32.const {IO}))
           (global (export "io") i32 (i32.const {IO}))''']))
@@ -233,6 +236,10 @@ class Trace:
             module.append(f'(func $b{target} (call $miss (i64.const {target})) unreachable)')
         for n, (entry, block) in enumerate(self.blocks.items()):
             module.append(f'(elem (i32.const {n}) $b{entry}) (func $b{entry} {amd64.LOCALS}')
+            # Missing initial bytes can leave the guest spinning on an
+            # otherwise covered path. Bound playback as well as training.
+            module.append(f'''(if (i32.eqz (global.get $budget)) (then (call $miss (i64.const {entry})) unreachable))
+                (global.set $budget (i32.sub (global.get $budget) (i32.const 1)))''')
             for pc in block:
                 i = self.code[pc]
                 if i.mnemonic == Mnemonic.SYSCALL:

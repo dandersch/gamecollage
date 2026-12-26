@@ -41,6 +41,28 @@ class CodeSliceTest(unittest.TestCase):
             self.assertEqual(result.split(), ['131073', '131090', '131094'])
 
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
+    def test_sparse_step_bounds_a_spin_on_covered_code(self):
+        from sparse import Trace
+        # while (*io != 0) {}. The back edge is a known address even
+        # though the training run never waits for the value to change.
+        code = bytes.fromhex('833f00 75fb c3').ljust(PAGE, b'\0')
+        trace = Trace(0x40000000, 0, 0x1f80, lambda addr: code)
+        list(trace.train([bytes(4)]))
+        with TemporaryDirectory() as folder:
+            wasm = Path(folder) / 'spin.wasm'
+            trace.lift(wasm)
+            subprocess.run(['node', '--input-type=module', '-', wasm], text=True, check=True, timeout=10, input='''
+                import assert from 'node:assert/strict';
+                import {readFileSync} from 'node:fs';
+                const mod = new WebAssembly.Module(readFileSync(process.argv[2]));
+                const g = new WebAssembly.Instance(mod, {host: {miss() { throw Error('miss'); }}}).exports;
+                const io = new Uint32Array(g.memory.buffer, g.io.value, 1);
+                g.step();
+                io[0] = 1; assert.throws(g.step, /miss/);
+                io[0] = 0; g.step();
+            ''')
+
+    @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
     def test_sparse_wake_does_not_authorize_other_syscalls(self):
         from sparse import Trace
         # Load the syscall and operation from live input. Only a private
