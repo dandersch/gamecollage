@@ -7,9 +7,10 @@ return without reloading.
 ## Extract a moment from a Unity release
 
 [Lift Don't Fall's native simulation](docs/unity.md#lift-the-native-simulation).
-Keep the blue ball on the island for three seconds. Unity's native frame
-loop runs in WebAssembly and schedules the game's scripts, coroutines and
-3D physics. The cut uses game-specific controls and procedural graphics.
+Keep the marked ball on the island for seven seconds or start in wave two.
+Unity's native frame loop and one job worker take turns in WebAssembly.
+The browser follows Unity's camera and uses measured lighting on simplified
+shapes. Switch to **Remix** without resetting the simulation.
 
 [Play Kapara and Don't Fall in one offline HTML file](docs/unity.md). Start
 mid-slalom, press **F1** to jump into an arena duel, then return to the

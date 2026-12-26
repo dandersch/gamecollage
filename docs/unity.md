@@ -59,19 +59,21 @@ stay under `.cache/unity/`.
 
 ## Lift the native simulation
 
-**Second hit** is a separate three-second Don't Fall challenge. Press Play
+**Second hit** is a separate seven-second Don't Fall challenge. Press Play
 and coast to see the second collision push you off the island. Press **R**
-and hold **W + D** to escape. **M** saves a standalone HTML file. Reopening
-it replays at most 150 input masks from the checkpoint inside a fresh Wasm
-instance, restoring the solver's internal state before you steer again.
+and hold **W + D** to escape. Or select **Wave 2** and hold **W** to pick
+up the growth potion. **M** saves a standalone HTML file. Reopening it
+replays the input history from frame 186 in a fresh Wasm instance, rebuilding
+both threads and the solver before you steer again.
 
 On x86-64 Linux, use a recent Node.js and Chromium with Wasm tail calls.
-The build needs permission to read its own stopped child via `/proc`.
+The build needs permission to inspect its own stopped child via `/proc`
+and `ptrace`, plus a working OpenGL driver (Mesa software rendering works).
 It runs the pinned Linux release and takes several minutes on six cores.
 The last command uses `agent-browser` to check playback and offline saves.
 
 ```sh
-sudo apt-get install gcc libc6-dev curl mono-mcs libmono-cecil-private-cil wabt
+sudo apt-get install gcc libc6-dev curl mono-mcs libmono-cecil-private-cil wabt xvfb xauth libgl1 libgl1-mesa-dri
 npm install --prefix .cache/unity/deps --ignore-scripts three@0.180.0 esbuild@0.25.12
 uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/unity/native.py
 node scripts/unity/verify-browser.mjs "file://$PWD/.cache/unity/native/site/index.html"
@@ -81,11 +83,14 @@ Open `.cache/unity/native/site/index.html`. Keep the build private: it
 contains translated parts of the Unity player, other libraries and live
 process data. The game's MIT license doesn't cover the Unity engine.
 
-1. [The probe](../scripts/unity/Native.cs) runs through a collision and
-   collects the first power-up so Mono compiles both paths. It reloads the
-   seeded scene, then keeps the time, script and 3D physics phases of
-   Unity's `PlayerLoop`. Unity retains their order, coroutine queues and
-   the condition that determines how many fixed steps to run.
+1. [The instrumenter](../scripts/unity/Instrument.cs) finds literal
+   `GetAxis("Horizontal")` and `GetAxis("Vertical")` reads in MonoBehaviour
+   methods. [The probe](../scripts/unity/Native.cs) follows the reader's
+   collider, raycasts down to find the platform, observes `Camera.main` and
+   tracks bodies and triggers, including new `Instantiate<GameObject>` results.
+   Two warmup runs exercise a powered collision, wave transition and growth
+   potion so Mono compiles those paths. After reloading the seeded scene,
+   the probe retains the time, script and 3D physics phases of `PlayerLoop`.
 2. [The checkpoint](../scripts/unity/checkpoint.c) intercepts the first
    time update of frame 186. It checks the recursive call site in the
    pinned player, recovers the dispatcher and root from the live process,
@@ -98,37 +103,54 @@ process data. The game's MIT license doesn't cover the Unity engine.
    module. It retains the initial bytes read by those paths. The sole
    import, `host.miss`, reports missing addresses. No CIL interpreter,
    Unity API emulation or separate physics library runs in the browser.
-4. [The builder](../scripts/unity/native.py) starts with nine constant
-   inputs, a reversal that exercises a rare array copy and a pickup.
-   It probes 3,000 routes ranging from short taps to long turns and sweeps
-   21 reversal timings around the pickup to test grazing contacts.
-   For each missing address it runs one failing input sequence against the
-   original checkpoint, expands the slice and repeats the check.
+4. [The builder](../scripts/unity/native.py) also captures a parked
+   `Job.worker 0`. At a matching private futex wake, execution switches to
+   the worker's stack, registers and thread-local storage. The next wait
+   returns control to the main thread. Both use the same Wasm memory on
+   one CPU. This handles one worker and one wait site, not a parallel pool.
+5. Training starts with nine constant inputs and selected routes through
+   a reversal, both pickups and wave two.
+   It probes 3,000 routes ranging from short taps to long turns, 21 grazing
+   approaches to the first pickup and 228 ways of entering wave two. The
+   last group varies when to release the turn and whether to roll forward,
+   backward or coast from the second checkpoint.
+   The builder traces failing routes from the original checkpoint, starting
+   with one per missing address. If several failures share an address it
+   uses spare workers to trace more than one. It repeats the full check
+   after repairing the failures. These probes test coverage, not accuracy.
 
-For comparison, eight fresh desktop players run the default loop without
-the warmup, phase filter or clock shim. The switch, pivot and brake routes
-stay out of training. The checker compares 41 words per playable frame:
-three bodies' positions, velocities and rotations, the steering direction,
-Unity's frame counter, FixedUpdate, Update and LateUpdate counts, and the
-power-up's presence, position and rotation about Y. It stops at the first
-fall or the time limit. Only inputs go to the browser during verification.
+**Unity light** uses a [separate graphical player](../scripts/unity/Lighting.cs)
+to measure each material's average color over 32 × 17 normal directions,
+the sky, the deck and the light direction. [WebGL](../scripts/unity/lighting.mjs)
+applies those measurements to collision proxies with live shadows and the
+captured orthographic camera. The marker and stripes are new. Neither view
+includes the original meshes, textures, skybox, UI or audio.
 
-Chromium matched all 1,172 playable frames in those eight runs. With
-48 further randomized desktop runs and 20 nearby pickup approaches, the
-total was **10,705 exact frames across 76 runs**. An offline save at frame
-125 reproduced the remaining 25 frames, including the pickup on frame 147.
-Another 1,000 steering sequences completed 138,007 frames in Node with no
-missing addresses or nonfinite poses. That last check tested coverage only.
+Eleven fresh desktop players run the default loop without warmup, phase
+filter or clock shim. The switch, pivot and brake routes stay out of training.
+The checker compares 107 words per frame: eight collider slots (position,
+velocity, rotation, radius and trigger scale), camera pose and four frame
+and callback counters. Only input masks go to the browser during verification.
+Chromium matched **2,449 frames** with 5,961 completed worker handoffs.
+On the wave route the first rival disappeared on step 232 and two spawned
+on step 233. Holding W from step 240 enlarged the player on step 311.
+
+An extended comparison added 48 randomized desktop runs and 22 distinct
+turn or roll variations. Across all 81 runs Chromium matched **18,134
+frames** with 45,047 worker handoffs. An offline save on tick 269 matched
+the final 81 frames when coasting and branched when steered. Some of the
+turn variations also appear in the coverage probes.
 
 The playable cut runs at 50 Hz. In a separate timing experiment, cycling
 Unity's capture interval through 10, 30, 20 and 40 ms produced 96 frames
 with 120 physics steps. Wasm matched the desktop player on all 96 frames,
 including 24 with zero fixed steps and 48 with two.
 
-This is a single-threaded simulation slice of one Linux Unity version.
-The menu hook, input axes, object observations, camera and end conditions
-are game-specific. The procedural view excludes Unity's rendering and
-audio. New JIT compilation, later waves and unobserved branches can still
+This targets one Linux Unity version. Menu entry, scene startup, training
+routes, the cut frame and the fall threshold still belong to Don't Fall.
+Discovery assumes a single movement reader on a sphere above a mesh, the
+legacy input API and at most eight collider lifetimes. The cut ends at a
+fall or 350 ticks. New JIT compilation and unobserved branches can still
 stop the cut or read data the training runs missed.
 
 ## What crosses the engine boundary in the managed cuts
