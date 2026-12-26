@@ -143,6 +143,25 @@ def prelude(program, used, sparse=None):
     if program.fmod or sparse:
         yield '(global $st0 (mut f64) (f64.const 0)) (global $st1 (mut f64) (f64.const 0))'
 
+    # divq divides RDX:RAX. The quotient fits iff the divisor exceeds
+    # RDX. Shift the low word into the remainder one bit at a time,
+    # remembering the carry before the 65th bit is lost.
+    yield '''(func $divq (param $d i64) (local $q i64) (local $r i64) (local $n i32) (local $carry i32)
+        (local.set $q (global.get $r0)) (local.set $r (global.get $r2))
+        (if (i64.eqz (local.get $r)) (then
+          (global.set $r0 (i64.div_u (local.get $q) (local.get $d)))
+          (global.set $r2 (i64.rem_u (local.get $q) (local.get $d))) (return)))
+        (if (i64.ge_u (local.get $r) (local.get $d)) (then unreachable))
+        (local.set $n (i32.const 64))
+        (loop
+          (local.set $carry (i64.lt_s (local.get $r) (i64.const 0)))
+          (local.set $r (i64.or (i64.shl (local.get $r) (i64.const 1)) (i64.shr_u (local.get $q) (i64.const 63))))
+          (local.set $q (i64.shl (local.get $q) (i64.const 1)))
+          (if (i32.or (local.get $carry) (i64.ge_u (local.get $r) (local.get $d))) (then
+            (local.set $r (i64.sub (local.get $r) (local.get $d)))
+            (local.set $q (i64.or (local.get $q) (i64.const 1)))))
+          (br_if 0 (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+        (global.set $r0 (local.get $q)) (global.set $r2 (local.get $r)))'''
     if sparse:
         # Truncating x/y and multiplying back can round away the remainder.
         # Reduce by binary multiples of the divisor, then restore the sign.
@@ -448,8 +467,10 @@ def divide(p, i):
         dividend = f'(i64.or (i64.shl {reg(R.RDX)} (i64.const 32)) {reg(R.EAX)})'
         check = ''
     elif size == 8:
+        if not sign:
+            return f'(call $divq {divisor})'
         dividend = reg(R.RAX)
-        high = f'(i64.shr_s {dividend} (i64.const 63))' if sign else '(i64.const 0)'
+        high = f'(i64.shr_s {dividend} (i64.const 63))'
         # A genuine double-width dividend cannot be narrowed safely.
         check = f'(if (i64.ne {reg(R.RDX)} {high}) (then unreachable))'
     else:
@@ -529,8 +550,8 @@ def vector(p, i):
     elif op in (M.PBLENDW, M.BLENDPS):
         size = 2 if op == M.PBLENDW else 4
         result = shuffle(a, b, (n + 16 if i.immediate8 & (1 << (n // size)) else n for n in range(16)))
-    elif op in (M.BLENDVPS, M.PBLENDVB):
-        lanes = 'i32x4' if op == M.BLENDVPS else 'i8x16'
+    elif op in (M.BLENDVPS, M.BLENDVPD, M.PBLENDVB):
+        lanes = {M.BLENDVPS: 'i32x4', M.BLENDVPD: 'i64x2', M.PBLENDVB: 'i8x16'}[op]
         result = f'(v128.bitselect {b} {a} ({lanes}.lt_s {reg(R.XMM0)} {ZERO}))'
     elif op == M.ADDSUBPS:
         result = shuffle(f'(f32x4.sub {a} {b})', f'(f32x4.add {a} {b})',
@@ -697,6 +718,10 @@ def instruction(p, i):
             return write(p, i, '(global.get $mxcsr)')
         if op == M.LDMXCSR:
             return f'(global.set $mxcsr {operand(p, i, 0)})'
+        if op == M.FNSTCW:
+            # The sparse x87 subset uses the reset control word (round
+            # to nearest, exceptions masked). FLDCW remains unsupported.
+            return write(p, i, '(i64.const 895)')
         if op in (M.FNSTENV, M.FLDENV):
             # glibc feclearexcept saves, masks and restores the x87 status
             # word. No exceptions accumulate in our two-slot x87 model.
@@ -824,10 +849,11 @@ def instruction(p, i):
         return write(p, i, f'(i64x2.extract_lane 0 {swapped})')
     if op == M.POPCNT and not p.flags[i.ip]:
         return write(p, i, f'(i64.popcnt {operand(p, i, 1)})')
-    if op == M.TZCNT and width(i, 0) == 4:
+    if op == M.TZCNT and width(i, 0) in (4, 8):
+        count = '(i64.ctz (local.get $b))' if width(i, 0) == 8 else '(i64.extend_i32_u (i32.ctz (i32.wrap_i64 (local.get $b))))'
         return f'''(local.set $b {operand(p, i, 1)}) (global.set $c (i64.eqz (local.get $b)))
             (global.set $z (i32.and (i32.wrap_i64 (local.get $b)) (i32.const 1)))
-            {write(p, i, '(i64.extend_i32_u (i32.ctz (i32.wrap_i64 (local.get $b))))')}'''
+            {write(p, i, count)}'''
     if op in (M.BSR, M.BSF):
         index = '(i64.sub (i64.const 63) (i64.clz (local.get $b)))' if op == M.BSR else '(i64.ctz (local.get $b))'
         return f'''(local.set $b {operand(p, i, 1)}) (global.set $z (i64.eqz (local.get $b)))
@@ -853,14 +879,15 @@ def instruction(p, i):
         count = (i.immediate8 if op == M.ROL else -i.immediate8) % bits
         a = operand(p, i, 0)
         return write(p, i, f'(i64.or (i64.shl {a} (i64.const {count})) (i64.shr_u {a} (i64.const {bits-count})))')
-    if op in (M.SHRD, M.SHLD) and not p.flags[i.ip] and i.op2_kind == Kind.IMMEDIATE8 and width(i, 0) in (4, 8):
+    if op in (M.SHRD, M.SHLD) and not p.flags[i.ip] and width(i, 0) in (4, 8):
         bits = 8 * width(i, 0)
-        count = i.immediate8 % bits
-        if not count:
-            return ''
         first, second = ('shr_u', 'shl') if op == M.SHRD else ('shl', 'shr_u')
-        return write(p, i, f'''(i64.or (i64.{first} {operand(p, i, 0)} (i64.const {count}))
-            (i64.{second} {operand(p, i, 1)} (i64.const {bits-count})))''')
+        # Wasm masks a shift by 64 to zero. With CL=0 the second
+        # operand must supply no bits, rather than all 64 of them.
+        value = f'''(i64.or (i64.{first} {operand(p, i, 0)} (local.get $b))
+            (select (i64.const 0) (i64.{second} {operand(p, i, 1)} (i64.sub (i64.const {bits}) (local.get $b)))
+                (i64.eqz (local.get $b))))'''
+        return f'(local.set $b (i64.and {operand(p, i, 2)} (i64.const {bits-1})))' + write(p, i, value)
     if op == M.CMPSB and i.has_repe_prefix and not p.flags[i.ip] & ~(Flag.CF | Flag.ZF):
         return '''(block (loop (br_if 1 (i64.eqz (global.get $r1)))
             (local.set $a (i64.load8_u (call $ptr (global.get $r6) (i32.const 4095))))

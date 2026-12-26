@@ -147,6 +147,7 @@ class CodeSliceTest(unittest.TestCase):
             'movddup 24(%rdi), %xmm1', 'movddup %xmm2, %xmm1', 'pblendvb %xmm0, %xmm2, %xmm1',
             'movsldup %xmm2, %xmm1', 'movshdup %xmm1, %xmm1', 'pblendw $0x96, %xmm2, %xmm1',
             'blendps $9, %xmm2, %xmm1', 'blendvps %xmm0, %xmm2, %xmm1', 'pshufb 32(%rdi), %xmm1',
+            'blendvpd %xmm0, %xmm2, %xmm1',
             'palignr $5, %xmm2, %xmm1', 'palignr $21, %xmm2, %xmm1', 'palignr $32, %xmm2, %xmm1',
             'pmovsxwq %xmm0, %xmm1', 'pmovsxwq 32(%rdi), %xmm1', 'pmovzxdq %xmm1, %xmm1',
             'pmovzxwd %xmm0, %xmm1', 'pmovzxwd 36(%rdi), %xmm1', 'pminsd %xmm2, %xmm1',
@@ -161,6 +162,10 @@ class CodeSliceTest(unittest.TestCase):
             'roundss $10, %xmm1, %xmm1', 'roundss $9, 4(%rdi), %xmm1',
             'movsd 64(%rdi), %xmm3; roundsd $9, %xmm3, %xmm1',
             'ldmxcsr 72(%rdi); roundsd $4, 64(%rdi), %xmm1',
+            'mov (%rdi), %rdx; mov $64, %cl; shld %cl, %rdx, %rax; movq %rax, %xmm1',
+            'mov (%rdi), %rdx; mov $75, %cl; shrd %cl, %rdx, %rax; movq %rax, %xmm1',
+            'mov (%rdi), %edx; mov $17, %cl; shld %cl, %edx, %eax; movq %rax, %xmm1',
+            'tzcnt %rax, %rax; movq %rax, %xmm1', 'xor %eax, %eax; tzcnt %rax, %rax; movq %rax, %xmm1',
         ]
         asm = 'movaps 16(%rdi), %xmm2; movaps 32(%rdi), %xmm0\n'
         # Real x86 sums (2**26 + 1) and (-2**26 + 1) separately, then
@@ -216,6 +221,31 @@ class CodeSliceTest(unittest.TestCase):
                     assert.equal(io[0] + (io[1]<<64n), BigInt.asUintN(128,signed));
                     assert.equal(io[2], BigInt.asIntN(64,signed) === signed ? 0n : 257n);
                 }
+            ''')
+
+    @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
+    def test_wide_unsigned_division(self):
+        from sparse import Trace
+        # Load RDX:RAX and divide by the third input word, storing both results.
+        code = bytes.fromhex('488b07 488b5708 48f77710 488907 48895708 c3').ljust(PAGE, b'\0')
+        trace = Trace(0x40000000, 0, 0x1f80, lambda addr: code)
+        list(trace.train([struct.pack('<QQQ', 0, 1, 3)]))
+        with TemporaryDirectory() as folder:
+            wasm = Path(folder) / 'division.wasm'
+            trace.lift(wasm)
+            subprocess.run(['node', '--input-type=module', '-', wasm], text=True, check=True, timeout=10, input='''
+                import assert from 'node:assert/strict';
+                import {readFileSync} from 'node:fs';
+                const mod = new WebAssembly.Module(readFileSync(process.argv[2]));
+                const g = new WebAssembly.Instance(mod, {host: {miss() { throw Error('miss'); }}}).exports;
+                const io = new BigUint64Array(g.memory.buffer, g.io.value, 3), max = (1n<<64n)-1n;
+                for (const [low,high,d] of [[9n,0n,4n],[max,1n,3n],[max,max-1n,max],[17n,1n<<63n,max]]) {
+                    io.set([low, high, d]); g.step();
+                    const n = (high<<64n) + low;
+                    assert.deepEqual([...io], [n/d, n%d, d]);
+                }
+                io.set([0n, 9n, 9n]); assert.throws(g.step, WebAssembly.RuntimeError);
+                io.fill(0n); assert.throws(g.step, WebAssembly.RuntimeError);
             ''')
 
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
