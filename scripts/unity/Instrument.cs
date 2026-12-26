@@ -31,6 +31,14 @@ class Instrument {
             il.InsertBefore(first, il.Create(OpCodes.Call, hooks["End"]));
         }
         foreach (var type in args[5].Split(',').Select(original.GetType)) {
+            // Native lifting needs only the input seam. Keep forces and
+            // callbacks intact, including their original call conventions.
+            if (hooks.ContainsKey("Step")) {
+                foreach (var op in type.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions))
+                    if ((op.Operand as MethodReference)?.FullName == "System.Single UnityEngine.Input::GetAxis(System.String)")
+                        op.Operand = hooks["GetAxis"];
+                continue;
+            }
             foreach (var nested in type.NestedTypes) {
                 foreach (var move in nested.Methods.Where(m => m.Name == "MoveNext")) {
                     var il = move.Body.GetILProcessor();

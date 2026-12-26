@@ -58,7 +58,7 @@ def capture(recipe, archive, out, graphics, gpu=False):
                       'UnityEngine.PhysicsModule', 'UnityEngine.JSONSerializeModule', 'UnityEngine.ImageConversionModule', 'netstandard']
         run('mcs', '-target:library', '-nostdlib', '-noconfig',
             *(f'-r:{lib}/{name}.dll' for name in references if (lib / (name + '.dll')).exists()),
-            f'-out:{lib}/Probe.dll', SRC / 'Probe.cs', SRC / 'Visuals.cs')
+            f'-out:{lib}/Probe.dll', SRC / 'Probe.cs', SRC / 'Visuals.cs', SRC / 'Support.cs')
         run('mcs', f'-r:{CECIL}', f'-out:{root}/instrument.exe', SRC / 'Instrument.cs')
         run('mono', root / 'instrument.exe', out / dll, lib / 'Probe.dll',
             *recipe['menu'], recipe['begin'], types, recipe.get('fixed', ''), *recipe.get('ends', []))
