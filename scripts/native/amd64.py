@@ -23,7 +23,7 @@ VECTORS = {M.PXOR: 'v128.xor', M.XORPS: 'v128.xor', M.PAND: 'v128.and', M.ANDPS:
            M.ADDPD: 'f64x2.add', M.MULPD: 'f64x2.mul', M.SUBPD: 'f64x2.sub', M.DIVPD: 'f64x2.div',
            M.POR: 'v128.or', M.ORPS: 'v128.or', M.PADDD: 'i32x4.add', M.PADDQ: 'i64x2.add',
            M.PSUBW: 'i16x8.sub', M.PSUBQ: 'i64x2.sub', M.PMULLW: 'i16x8.mul', M.PCMPGTB: 'i8x16.gt_s',
-           M.PSUBB: 'i8x16.sub', M.PCMPEQB: 'i8x16.eq',
+           M.PSUBB: 'i8x16.sub', M.PCMPEQB: 'i8x16.eq', M.PMINUB: 'i8x16.min_u',
            M.PADDB: 'i8x16.add', M.PSUBD: 'i32x4.sub', M.PCMPGTD: 'i32x4.gt_s',
            M.PCMPGTW: 'i16x8.gt_s', M.PCMPEQD: 'i32x4.eq', M.PACKUSWB: 'i8x16.narrow_i16x8_u'}
 UNPACK = {M.PUNPCKLBW: 1, M.PUNPCKLWD: 2, M.PUNPCKLDQ: 4, M.PUNPCKLQDQ: 8,
@@ -485,9 +485,9 @@ def vector(p, i):
         # SSE takes the right operand for equal signed zeros and NaNs.
         cmp = 'lt' if op == M.MINPS else 'gt'
         result = f'(v128.bitselect {a} {b} (f32x4.{cmp} {a} {b}))'
-    elif op in (M.SQRTPS, M.RSQRTPS):
-        result = f'(f32x4.sqrt {b})'
-        if op == M.RSQRTPS:
+    elif op in (M.SQRTPS, M.RSQRTPS, M.RCPPS):
+        result = b if op == M.RCPPS else f'(f32x4.sqrt {b})'
+        if op != M.SQRTPS:
             result = f'(f32x4.div (f32x4.splat (f32.const 1)) {result})'
     elif op == M.CVTPS2DQ:
         rounded = f'(f32x4.nearest {b})'
@@ -720,6 +720,13 @@ def instruction(p, i):
         count = (i.immediate8 if op == M.ROL else -i.immediate8) % bits
         a = operand(p, i, 0)
         return write(p, i, f'(i64.or (i64.shl {a} (i64.const {count})) (i64.shr_u {a} (i64.const {bits-count})))')
+    if op == M.SHRD and not p.flags[i.ip] and i.op2_kind == Kind.IMMEDIATE8 and width(i, 0) in (4, 8):
+        bits = 8 * width(i, 0)
+        count = i.immediate8 % bits
+        if not count:
+            return ''
+        return write(p, i, f'''(i64.or (i64.shr_u {operand(p, i, 0)} (i64.const {count}))
+            (i64.shl {operand(p, i, 1)} (i64.const {bits-count})))''')
     if op == M.CMPSB and i.has_repe_prefix and not p.flags[i.ip] & ~(Flag.CF | Flag.ZF):
         return '''(block (loop (br_if 1 (i64.eqz (global.get $r1)))
             (local.set $a (i64.load8_u (call $ptr (global.get $r6) (i32.const 4095))))
@@ -729,13 +736,13 @@ def instruction(p, i):
             (global.set $r1 (i64.sub (global.get $r1) (i64.const 1)))
             (global.set $c (i64.lt_u (local.get $a) (local.get $b)))
             (global.set $z (i64.eq (local.get $a) (local.get $b))) (br_if 0 (global.get $z))))'''
-    if i.is_string_instruction and op in (M.MOVSW, M.MOVSQ, M.MOVSD, M.STOSQ):
+    if i.is_string_instruction and op in (M.MOVSW, M.MOVSQ, M.MOVSD, M.STOSB, M.STOSQ):
         # The System V ABI requires the direction flag clear at calls. An
         # explicit STD elsewhere in the code is an unsupported instruction.
-        size = {M.MOVSW: 2, M.MOVSD: 4}.get(op, 8)
+        size = {M.STOSB: 1, M.MOVSW: 2, M.MOVSD: 4}.get(op, 8)
         src = f'({LOAD[size]} (call $ptr (global.get $r6) (i32.const {PAGE-size})))'
         advance = f'(global.set $r6 (i64.add (global.get $r6) (i64.const {size})))'
-        if op == M.STOSQ:
+        if op in (M.STOSB, M.STOSQ):
             src, advance = '(global.get $r0)', ''
         move = f'''({STORE[size]} (call $ptr (global.get $r7) (i32.const {PAGE-size})) {src}) {advance}
             (global.set $r7 (i64.add (global.get $r7) (i64.const {size})))'''

@@ -116,7 +116,7 @@ class Trace:
                 cpu.reg_write(UC_X86_REG_RSP, IO - 8)
                 # Count blocks in the existing hook rather than tracing
                 # every instruction just to bound a stalled guest.
-                ctypes.c_uint.from_buffer(slots).value = 250000
+                ctypes.c_uint.from_buffer(slots).value = 1000000
                 cpu.emu_start(self.entry, STOP)
                 pc = cpu.reg_read(UC_X86_REG_RIP)
                 if pc != STOP or working:
