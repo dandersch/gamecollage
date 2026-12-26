@@ -19,7 +19,7 @@ if (!/^\d+$/.test(raw) || tick >= Math.min(ticks, states.length))
   throw Error(`${route}: select a starting frame from 0 to ${Math.min(ticks, states.length)-1}`);
 
 const module = await WebAssembly.compile(read('step.wasm'));
-const packed = game === 'squash' || game === 'blaster';
+const packed = Array.isArray(stage.actions);
 const start = (prepare, offset) => packed ? godot(module, prepare, offset) : unity(module, stage.frame.length, prepare, offset);
 let advance = start();
 let saved;

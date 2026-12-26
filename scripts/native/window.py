@@ -18,7 +18,7 @@ def select(window, game, routes):
         raise ValueError(f'Choose a recording file or one of: {", ".join(routes)}')
     if not isinstance(keys, list) or not 0 <= start < end <= min(len(keys), 5400):
         raise ValueError('Select a nonempty interval inside the recording (maximum 5400 frames)')
-    allowed = {'squash': 31, 'blaster': 0xffffff7f, 'native': 15, 'bowling': 3}[game]
+    allowed = {'blaster': 0xffffff7f, 'native': 15, 'bowling': 3}.get(game, 31)
     if any(type(key) is not int or key & ~allowed for key in keys[:end]):
         raise ValueError(f'Invalid {game} input')
     return keys[:start], keys[start:end]
@@ -37,7 +37,7 @@ def branches(game, demo, quick=False):
     # the clip. Do not carry over opening-only probes or training states.
     directions = [0, 1, 2] if game == 'bowling' else [0, 1, 2, 4, 5, 6, 8, 9, 10]
     buttons = directions.copy()
-    if game in ('squash', 'blaster'):
+    if game not in ('native', 'bowling'):
         buttons.extend([16, 17, 18, 20, 24])
     if game == 'blaster':
         buttons.extend([32, 36, 48, 64, 96])

@@ -70,7 +70,7 @@ def main():
         root = build(Path(source).resolve(), window)
         cut = json.loads((root / 'cut.json').read_text())
         game = cut['game']
-        if game not in ('squash', 'blaster', 'bowling', 'native') or game in modules:
+        if game not in ('squash', 'blaster', 'racing', 'platformer', 'bowling', 'native') or game in modules:
             parser.error('Choose distinct supported native games')
         if window:
             route, frame = 'clip', '0'

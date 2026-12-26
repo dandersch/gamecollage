@@ -52,18 +52,20 @@ def identify(data):
     # A clean Godot import assigns new resource IDs to embedded meshes.
     # Trust the digest recorded by our pinned export, never a sidecar
     # supplied alongside a third-party installation.
-    pin = OUT / 'blaster.sha256'
-    if pin.exists() and digest == pin.read_text().strip():
-        return 'blaster'
+    for name in ('blaster', 'racing', 'platformer'):
+        pin = OUT / f'{name}.sha256'
+        if pin.exists() and digest == pin.read_text().strip():
+            return name
     raise ValueError('Unknown Godot pack. Use the pinned demo or run scripts/godot/export.py.')
 
 
 def finished(page, index):
     tag, tick, _, count, _, _, first, _, _, _, height = struct.unpack_from('<11f', page, 4)
-    fps = tag == 1234568
-    if (not fps and tag != 1234567) or tick != (36 + index) * (1 if fps else 2):
+    if tag not in (1234567, 1234568, 1234569) or tick != (36 + index) * (2 if tag == 1234567 else 1):
         raise ValueError(f'Missing observation at frame {index}')
-    if fps:
+    if tag == 1234569:
+        return bool(struct.unpack_from('<f', page, 36)[0])
+    if tag == 1234568:
         return count <= 0 or height < -5 or all(h < 0 for h in struct.unpack_from('<10f', page, 64)[::3])
     return not count or first
 
@@ -79,7 +81,7 @@ def checkpoint(source=None, prefix=()):
         game = identify(data)
         if prefix:
             (root / 'prefix.bin').write_bytes(struct.pack(f'<{len(prefix)}I', *prefix))
-        observer = SRC / ('blaster.gd' if game == 'blaster' else 'observe.gd')
+        observer = SRC / {'blaster': 'blaster.gd', 'squash': 'observe.gd'}.get(game, 'world.gd')
         (root / 'game.pck').write_bytes(data)
         engine(root, pack.with_name(ENGINE))
         (root / 'override.cfg').write_text('[threading]\nworker_pool/max_threads=1\n')
@@ -115,7 +117,7 @@ def checkpoint(source=None, prefix=()):
                         if finished(page, index):
                             raise ValueError(f'Game ended before the cut at frame {index+1}')
                     tag, tick, length, count = struct.unpack_from('<4f', page, 4)
-                    words = int(length) if tag == 1234568 else 6 + 15*int(count)
+                    words = 6 + 15*int(count) if tag == 1234567 else int(length)
                     stage['frame'] = struct.unpack_from(f'<{words}f', page, 4)
                     stage['tick'] = int(tick)
                 with open(f'/proc/{pid}/mem', 'rb') as mem:

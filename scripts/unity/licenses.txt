@@ -15,6 +15,12 @@ Starter Kit FPS · https://github.com/KenneyNL/Starter-Kit-FPS
 Copyright (c) 2026 Kenney
 Models, sprites and sounds: CC0 · https://creativecommons.org/publicdomain/zero/1.0/
 
+Starter Kit Racing · https://github.com/KenneyNL/Starter-Kit-Racing
+Starter Kit 3D Platformer · https://github.com/KenneyNL/Starter-Kit-3D-Platformer
+Copyright (c) 2023 Kenney
+Models and sounds (including the skid sound by Landeplage): CC0
+https://creativecommons.org/publicdomain/zero/1.0/
+
 Jolt Physics · https://github.com/jrouwe/JoltPhysics
 Copyright 2021 Jorrit Rouwe
 

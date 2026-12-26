@@ -22,6 +22,14 @@ TICKS = 1800
 DIRECTIONS = (0, 1, 2, 4, 5, 6, 8, 9, 10)
 CHECK = SRC / 'check.mjs'
 SCORE = [16 if i % 35 == 0 else 0 for i in range(TICKS)]
+# Desktop inputs only: (frames, D/A/W/S buttons, with a one-tick Space
+# press on bit 4). Neither capture nor playback needs to know the route.
+RECORDINGS = {
+    'racing': [(76, 4), (26, 5), (75, 4), (26, 5), (114, 4), (27, 6), (42, 4), (30, 5), (64, 4)],
+    'platformer': [(8, 6), (36, 22), (16, 0), (6, 6), (21, 22), (22, 22), (18, 4), (15, 0),
+                   (32, 5), (12, 0), (8, 9), (24, 25), (30, 25), (15, 0), (22, 21), (9, 21),
+                   (15, 0), (12, 9), (15, 17), (12, 9), (24, 0), (25, 16), (30, 16), (53, 0)],
+}
 
 
 def probes(seed, count):
@@ -52,7 +60,7 @@ def reference(route, frames, prefix=()):
     states = list(prefix)
     for frame in frames:
         tag, _, length, count = struct.unpack_from('<4f', frame, 4)
-        words = int(length) if tag == 1234568 else 6 + 15*int(count)
+        words = 6 + 15*int(count) if tag == 1234567 else int(length)
         states.append(struct.unpack_from(f'<{words}I', frame, 4))
     return dict(keys=list(route[:len(states)]), states=states)
 
@@ -86,21 +94,30 @@ def compile_cut(out, args):
         at = max((n for n in bookmarks if len(route) >= n and route[:n] == demo[:n]), default=0)
         return at, bookmarks.get(at)
 
+    game = identify(args.source.read_bytes()) if args.source else 'squash'
     lead = []
+    tracks = {'score': SCORE} if game == 'squash' else {}
+    if game in RECORDINGS:
+        tracks['demo'] = [key if i == 0 else key & 15 for n, key in RECORDINGS[game] for i in range(n)]
     if args.window:
-        game = identify(args.source.read_bytes()) if args.source else 'squash'
-        tracks = {'score': SCORE} if game == 'squash' else {}
         if game == 'blaster' and args.window[0] == 'tour':
             tracks['tour'] = blaster.tour(args.source)
         lead, demo = window.select(args.window, game, tracks)
     with checkpoint(args.source, lead) as (player, fd, entry, worker, stage):
-        fps = stage['game'] == 'blaster'
-        if not fps and stage['actions'] != ['move_left', 'move_right', 'move_forward', 'move_back', 'jump']:
+        fps = game == 'blaster'
+        if game == 'squash' and stage['actions'] != ['move_left', 'move_right', 'move_forward', 'move_back', 'jump']:
             raise ValueError(f"Unexpected action map: {stage['actions']}")
-        if args.window:
+        if args.window or 'slots' in stage:
             control = 'clip'
-            stage['origin'] = len(lead)
+            if args.window:
+                stage['origin'] = len(lead)
+            else:
+                demo = tracks['demo']
             seeds, routes = window.branches(game, demo, args.quick)
+            if not args.window:
+                control = 'demo'
+                seeds = {control: seeds.pop('clip'), **seeds}
+                routes.extend(k[:len(demo)] for k in probes(110, 12 if args.quick else 96))
         elif fps:
             control = 'tour'
             demo = blaster.tour(args.source)
@@ -207,19 +224,19 @@ def bundle(out, pair=None, demo=None):
     game = stage.get('game', 'squash')
     clip = 'origin' in stage
     if demo is None:
-        name = 'clip' if clip else 'tour' if game == 'blaster' else 'score'
+        name = 'clip' if clip else 'demo' if 'slots' in stage else 'tour' if game == 'blaster' else 'score'
         demo = json.loads((out / 'references.json').read_text())[name]['keys']
-    cut = dict(game=game, ticks=len(demo) if clip else TICKS, stage=stage, demo=demo,
+    cut = dict(game=game, ticks=len(demo), stage=stage, demo=demo,
                snapshot=dict(tick=0, inputs=[], dt=1/60))
     if not clip:
-        at = 210 if game == 'blaster' else 104
+        at = len(demo)//2 if 'slots' in stage else 210 if game == 'blaster' else 104
         cut['extra'] = dict(tick=at, inputs=demo[:at])
     bundle_native(out, cut, pair)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--source', type=Path, help='compiled Squash the Creeps or FPS pack')
+    parser.add_argument('--source', type=Path, help='compiled Godot pack')
     parser.add_argument('--out', type=Path, help='private build directory')
     parser.add_argument('--window', nargs=3, metavar=('ROUTE', 'START', 'END'), help='trace just this interval')
     parser.add_argument('--quick', action='store_true', help='smaller coverage corpus for development')

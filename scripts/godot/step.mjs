@@ -4,9 +4,28 @@ import {machine} from '../native/sparse.mjs';
 // Then five vectors per live body: identity, position, velocity, pivot
 // rotation and animated visual position. A removed body leaves no slot.
 export const stride = 15;
-export const lost = frame => frame[0] === 1234568 ? frame[3] <= 0 || frame[10] < -5 : !frame[3] || frame[6] !== 0;
+export function lost(frame) {
+  if (frame[0] === 1234569) return !!frame[8];
+  if (frame[0] === 1234568) return frame[3] <= 0 || frame[10] < -5;
+  return !frame[3] || frame[6] !== 0;
+}
 
 export function observe(state, frame, stage, sound) {
+  if (frame[0] === 1234569) {
+    // The live matrix buffer is overwritten on the next step. Keep a copy
+    // of just the mixer channels to detect one-shots between paints.
+    const channels = frame.slice(21 + stage.slots*12);
+    if (sound) for (let i = 0; i < channels.length; i += 3) {
+      const id = channels[i];
+      if (id >= 0 && !stage.loops[id] && (state.channels[i] !== id || state.channels[i+1] !== channels[i+1]))
+        sound(id, channels[i+1], 10**(channels[i+2]/20));
+    }
+    state.channels = channels;
+    state.pose = frame;
+    state.entities = [{controlled:true, position:{x:frame[3], y:frame[4], z:frame[5]}}];
+    state.score = frame[7];
+    return;
+  }
   if (frame[0] === 1234568) {
     // Health, weapon and cooldown; audio cue, pitch and footstep pause;
     // camera pose, then one health vector per original drone slot.
@@ -40,14 +59,15 @@ export function start(module, prepare, offset = 0) {
   offset += guest.origin?.value ?? 0;
   const input = new Uint32Array(memory.buffer, io.value, 1);
   const state = new Float32Array(memory.buffer, io.value + 4, 1023);
-  const length = () => state[0] === 1234568 ? state[2] : 6 + state[3]*stride;
+  const length = () => state[0] === 1234567 ? 6 + state[3]*stride : state[2];
   function advance(keys) {
     input[0] = keys;
     step();
-    const fps = state[0] === 1234568;
-    const tick = (35 + ++offset) * (fps ? 1 : 2);
+    const arena = state[0] === 1234567;
+    const tick = (35 + ++offset) * (arena ? 2 : 1);
     const n = length();
-    if ((!fps && state[0] !== 1234567) || state[1] !== tick || !Number.isInteger(n) || n < (fps ? 39 : 6) || n > state.length)
+    const minimum = arena ? 6 : state[0] === 1234568 ? 39 : state[0] === 1234569 ? 21 : Infinity;
+    if (state[1] !== tick || !Number.isInteger(n) || n < minimum || n > state.length)
       throw Error(`Invalid Godot observation at physics tick ${tick}`);
     return state.subarray(0, n);
   }
