@@ -20,6 +20,10 @@
   "seed": 41,
   "frame": 100,
   "extra": {"route": "finish", "offset": 560},
+  "cameras": {
+    "dodge": [180, 297],
+    "finish": [0, 125, 560, 650, 800, 1320]
+  },
   "routes": {
     "coast": [[500, 0]],
     "veer": [[500, 2]],

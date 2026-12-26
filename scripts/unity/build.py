@@ -59,6 +59,11 @@ def slice_game(args):
     clock = callbacks.index(spec['fixed']) if 'fixed' in spec else 0
     cut = dict(game=args.game, snapshot=first, extra=extra, methods=methods,
                update=update, order=dict(before=callbacks[clock:], after=callbacks[:clock]))
+    if any(e.get('surface', -1) >= 0 for e in first['entities'].values()):
+        world, *rows = map(json.loads, (out / 'graphics.jsonl').read_text().splitlines())
+        world['meshes'] = [row for row in rows if 'vertices' in row]
+        world['surfaces'] = [row for row in rows if 'atlas' in row]
+        cut['graphics'] = world
     (out / 'cut.json').write_text(json.dumps(cut, separators=(',', ':')))
 
 

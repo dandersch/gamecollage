@@ -23,7 +23,7 @@ public static class Probe {
         public Vector3[] vectors;
     }
     [Serializable] class Entity {
-        public int id, parent, constraints;
+        public int id, parent, constraints, surface = -1;
         public string name, tag, shape;
         public Vector3 position, scale, velocity, angular, center, size;
         public Quaternion rotation;
@@ -51,6 +51,8 @@ public static class Probe {
     static readonly int cut = int.Parse(Env("CUT_FRAME"));
     static readonly int extra = int.Parse(Env("CUT_EXTRA"));
     static readonly string route = Env("CUT_INPUT");
+    static readonly bool graphics = Env("CUT_GRAPHICS") == "1";
+    static readonly HashSet<string> cameras = new HashSet<string>((Env("CUT_CAMERAS") ?? "").Split(','));
     static readonly HashSet<string> types = new HashSet<string>(Env("CUT_TYPES").Split(','));
     static int last = -1, frame = -1;
     static float h, v;
@@ -106,6 +108,8 @@ public static class Probe {
         var seen = new HashSet<int>();
         var pending = new Queue<GameObject>();
         foreach (var c in Object.FindObjectsOfType<Collider>()) pending.Enqueue(c.gameObject);
+        if (graphics)
+            foreach (var r in Object.FindObjectsOfType<MeshRenderer>()) pending.Enqueue(r.gameObject);
         foreach (var c in Object.FindObjectsOfType<MonoBehaviour>())
             if (types.Contains(c.GetType().FullName)) pending.Enqueue(c.gameObject);
         foreach (var camera in Object.FindObjectsOfType<Camera>()) pending.Enqueue(camera.gameObject);
@@ -118,6 +122,7 @@ public static class Probe {
                 active = go.activeSelf, prefab = !go.scene.IsValid(), parent = Reference(t.parent, pending) };
             var camera = go.GetComponent<Camera>();
             if (camera) e.fov = camera.fieldOfView;
+            if (graphics) e.surface = Visuals.SurfaceId(go);
             var body = go.GetComponent<Rigidbody>();
             if (body) {
                 e.mass = body.mass; e.drag = body.drag; e.angularDrag = body.angularDrag;
@@ -192,6 +197,7 @@ public static class Probe {
                 wake = scene.tick + Mathf.FloorToInt(duration / Time.deltaTime) + 1 - (Time.frameCount - entry.Value) }));
         }
         File.WriteAllLines(Path.Combine(dir, frame == cut ? "scene.jsonl" : "extra.jsonl"), lines.ToArray());
+        if (graphics && frame == cut && extra > 0) Visuals.Capture(dir);
     }
 
     // A single FixedUpdate is the clock, even if Unity runs several per render.
@@ -221,6 +227,7 @@ public static class Probe {
         if (last != Time.frameCount) {
             last = Time.frameCount;
             frame++;
+            if (graphics && cameras.Contains((frame-cut).ToString())) Visuals.Reference(dir, frame-cut);
             if (frame == cut || (extra > 0 && frame == cut + extra)) Snapshot();
             if (frame >= cut + route.Length) {
                 trace.Close();
