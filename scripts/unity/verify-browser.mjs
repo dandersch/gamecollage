@@ -7,14 +7,29 @@ import {fileURLToPath} from 'node:url';
 
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8');
 const {routes, extra} = JSON.parse(read('dont-fall.json'));
+const kapara = JSON.parse(read('kapara.json'));
 const browser = (...args) => execFileSync('agent-browser', ['--session', `unity-${process.pid}`, ...args],
   {encoding:'utf8', timeout:60000, maxBuffer:8 << 20});
+const state = () => JSON.parse(browser('eval', 'sceneState'));
+const distance = (a,b) => Math.hypot(a.x-b.x, a.y-b.y, a.z-b.z);
 
 function simulate(keys, moment) {
-  const cut = JSON.parse(document.querySelector('#data').textContent);
+  const cut = [JSON.parse(document.querySelector('#data').textContent)].flat().find(c => c.game === sceneState.scene);
   const game = window.openCut(cut[moment]);
   const samples = [];
   try {
+    if (cut.game === 'kapara') {
+      const objects = Object.values(game.state.entities);
+      const player = objects.find(e => e.scripts.PlayerMovement);
+      const camera = objects.find(e => e.fov);
+      const data = objects.find(e => e.scripts.GameData).scripts.GameData;
+      for (const key of keys) {
+        if (game.state.over) break;
+        samples.push({tick:game.state.tick, player:player.position, camera:camera.position, score:data.score});
+        game.step(key);
+      }
+      return {samples, over:game.state.over, tick:game.state.tick};
+    }
     for (const key of keys) {
       const {entities, forces, tick} = game.state;
       const active = Object.values(entities).filter(e => !e.prefab && e.active);
@@ -29,11 +44,32 @@ function simulate(keys, moment) {
   return samples;
 }
 
+function compareRun(name, offset = 0, moment = offset ? 'extra' : 'snapshot') {
+  const keys = kapara.routes[name].flatMap(([n, key]) => Array(n).fill(key)).slice(offset);
+  const trace = read(`../../.cache/unity/kapara/${name}.jsonl`).trim().split('\n').map(JSON.parse);
+  const end = trace.at(-1);
+  const frames = Object.groupBy(trace, s => s.frame);
+  const {samples, over, tick} = JSON.parse(browser('eval', `(${simulate})(${JSON.stringify(keys)}, '${moment}')`));
+  assert.equal(tick, end.frame + 1);
+  assert.equal(samples.length, tick - offset);
+  assert.equal(over, {'GameManager.CompleteLevel':'won', 'GameManager.EndGame':'lost'}[end.type]);
+  let player = 0, camera = 0, score = 0;
+  for (const [i, s] of samples.entries()) {
+    assert.equal(s.tick, offset + i);
+    const frame = frames[s.tick];
+    const view = frame.find(e => e.type === 'camera');
+    player = Math.max(player, distance(s.player, frame.find(e => e.type === 'PlayerMovement').position));
+    camera = Math.max(camera, distance(s.camera, view.position));
+    score = Math.max(score, Math.abs(s.score - view.observed));
+  }
+  console.log(`${name} from ${offset}: ${over} at ${tick}, max errors`, {player, camera, score});
+  assert.ok(Math.max(player, camera, score) < .001);
+}
+
 function compare(name, offset = 0) {
   const keys = routes[name].flatMap(([n, key]) => Array(n).fill(key)).slice(offset);
   const frames = Object.groupBy(read(`../../.cache/unity/${name}.jsonl`).trim().split('\n').map(JSON.parse), s => s.frame);
   const samples = JSON.parse(browser('eval', `(${simulate})(${JSON.stringify(keys)}, '${offset ? 'extra' : 'snapshot'}')`));
-  const distance = (a,b) => Math.hypot(a.x-b.x, a.y-b.y, a.z-b.z);
   let player = 0, enemy = 0, projectile = 0;
   const hits = [], expected = [];
   for (const [i, sample] of samples.entries()) {
@@ -67,11 +103,7 @@ function compare(name, offset = 0) {
   }
 }
 
-const save = new URL(`../../.cache/unity/verify-${process.pid}.html`, import.meta.url);
-try {
-  browser('open', process.argv[2] ?? new URL('../../.cache/unity/site/index.html', import.meta.url).href);
-  browser('set', 'viewport', '1024', '640', '2');
-  browser('wait', '--fn', '!!window.sceneState');
+function arena() {
   for (const name of Object.keys(routes)) compare(name);
   compare(extra.route, extra.offset);
 
@@ -82,19 +114,58 @@ try {
   browser('click', '#play');
   browser('wait', '--fn', 'sceneState.wave === 2');
   browser('press', 'Space');
-  const paused = JSON.parse(browser('eval', 'sceneState'));
+}
+
+function runner() {
+  for (const name of Object.keys(kapara.routes)) compareRun(name);
+  for (const name of ['finish','drift']) compareRun(name, kapara.extra.offset);
+  browser('keydown', 'ArrowRight');
+  browser('wait', '--fn', 'sceneState.position.x > 0.1');
+  browser('keyup', 'ArrowRight');
+  browser('click', '#cuts button:nth-child(2)');
+  browser('click', '#play');
+  browser('wait', '--fn', 'sceneState.tick > 570');
+  browser('press', 'Space');
+}
+
+const save = new URL(`../../.cache/unity/verify-${process.pid}.html`, import.meta.url);
+try {
+  browser('open', process.argv[2] ?? new URL('../../.cache/unity/site/index.html', import.meta.url).href);
+  browser('set', 'viewport', '1024', '640', '2');
+  browser('wait', '--fn', '!!window.sceneState');
+  const first = state().scene;
+  const check = {'dont-fall':arena, kapara:runner};
+  check[first]();
+  const paused = state();
   assert.equal(paused.running, false);
   assert.equal(paused.atCut, false);
+  if (browser('is', 'visible', '#swap').trim() === 'true') {
+    browser('press', 'F1');
+    assert.notEqual(state().scene, first);
+    check[state().scene]();
+    const other = state();
+    browser('click', '#swap');
+    assert.deepEqual(state(), paused);
+    browser('press', 'F1');
+    assert.deepEqual(state(), other);
+    browser('press', 'F1');
+  }
   browser('download', '#save', fileURLToPath(save));
   browser('set', 'offline', 'on');
   browser('open', save.href);
   browser('wait', '--fn', '!!window.sceneState');
-  assert.deepEqual(JSON.parse(browser('eval', 'sceneState')), {...paused, atCut: true});
-  const branch = key => JSON.parse(browser('eval', `(${simulate})(Array(32).fill(${key}), 'saved')`));
-  const forward = branch(4);
-  assert.deepEqual(forward, branch(4));
-  assert.notDeepEqual(forward.at(-1).player, branch(8).at(-1).player);
-  console.log(`offline wave ${paused.wave} at tick ${paused.tick}: repeatable and divergent branches`);
+  assert.deepEqual(state(), {...paused, atCut: true});
+  assert.equal(browser('is', 'visible', '#swap').trim(), 'false');
+  if (first === 'kapara') {
+    assert.ok(paused.tick < 652, 'save before the two native input paths split');
+    for (const name of ['finish','drift']) compareRun(name, paused.tick, 'saved');
+  } else {
+    const branch = key => JSON.parse(browser('eval', `(${simulate})(Array(32).fill(${key}), 'saved')`));
+    const forward = branch(4);
+    assert.deepEqual(forward, branch(4));
+    assert.notDeepEqual(forward.at(-1).player, branch(8).at(-1).player);
+  }
+  console.log(`offline ${first} at tick ${paused.tick}: divergent branches`);
 } finally {
   rmSync(save, {force:true});
   browser('close');
