@@ -19,6 +19,8 @@ def select(window, game, routes):
     if not isinstance(keys, list) or not 0 <= start < end <= min(len(keys), 5400):
         raise ValueError('Select a nonempty interval inside the recording (maximum 5400 frames)')
     allowed = {'blaster': 0xffffff7f, 'native': 15, 'bowling': 3}.get(game, 31)
+    if game.startswith('world-'):
+        allowed = 0xffffff3f
     if any(type(key) is not int or key & ~allowed for key in keys[:end]):
         raise ValueError(f'Invalid {game} input')
     return keys[:start], keys[start:end]
@@ -41,6 +43,8 @@ def branches(game, demo, quick=False):
         buttons.extend([16, 17, 18, 20, 24])
     if game == 'blaster':
         buttons.extend([32, 36, 48, 64, 96])
+    elif game.startswith('world-'):
+        buttons.extend([36, 52, 4 | (12 << 8), 4 | (4084 << 8)])
     ticks = len(demo)
     seeds = {'clip': demo}
     for key in buttons:
@@ -56,7 +60,7 @@ def branches(game, demo, quick=False):
         end = min(ticks, len(keys) + 180)
         while len(keys) < end:
             key = rng.choice(buttons)
-            if game == 'blaster' and i % 3:
+            if (game == 'blaster' or game.startswith('world-')) and i % 3:
                 key |= (rng.randint(-50, 50) & 4095) << 8 | (rng.randint(-25, 25) & 4095) << 20
             keys.extend([key] * rng.randint(1, 4 if i % 4 == 0 else 35))
         checks.append(keys[:end])

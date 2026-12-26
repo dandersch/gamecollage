@@ -3,7 +3,7 @@ extends SceneTree
 # A scene-tree boundary for 3D packs with a single moving physics body.
 # No node paths, script properties, asset names or action names are inputs.
 const Ogg = preload("audio.gd")
-const KEYS = [KEY_D, KEY_A, KEY_W, KEY_S, KEY_SPACE]
+const KEYS = [[KEY_D, KEY_RIGHT], [KEY_A, KEY_LEFT], [KEY_W, KEY_UP], [KEY_S, KEY_DOWN], [KEY_SPACE], [KEY_SHIFT]]
 const HIDDEN = Transform3D(Basis(Vector3.ZERO, Vector3.ZERO, Vector3.ZERO), Vector3.ZERO)
 var stream
 var tick := 0
@@ -20,14 +20,20 @@ var floor_y := INF
 func _initialize():
 	seed(41)
 	stream = FileAccess.open("user://exchange", FileAccess.WRITE)
-	for key in KEYS:
+	for bindings in KEYS:
 		var actions = []
-		for action in InputMap.get_actions():
-			if action.begins_with("ui_"):
-				continue
-			for event in InputMap.action_get_events(action):
-				if event is InputEventKey and key in [event.physical_keycode, event.keycode]:
-					actions.append(action)
+		# Arrows can orbit a camera independently of WASD. Only use them
+		# when there is no primary binding for this direction.
+		for key in bindings:
+			for action in InputMap.get_actions():
+				if action.begins_with("ui_"):
+					continue
+				for event in InputMap.action_get_events(action):
+					if event is InputEventKey and key in [event.physical_keycode, event.keycode]:
+						actions.append(action)
+						break
+			if actions:
+				break
 		stage.actions.append(actions)
 	change_scene_to_file(ProjectSettings.get_setting("application/run/main_scene"))
 
@@ -40,6 +46,11 @@ func _physics_process(_dt):
 				Input.action_press(action)
 			else:
 				Input.action_release(action)
+	if keys >> 8:
+		var event = InputEventMouseMotion.new()
+		event.relative = Vector2((((keys >> 8) + 2048) & 4095) - 2048, (((keys >> 20) + 2048) & 4095) - 2048)
+		event.screen_relative = event.relative
+		root.push_input(event, true)
 	return false
 
 func image(texture, limit = 0):
@@ -71,6 +82,12 @@ func draw(mesh, transform: Transform3D, node = null):
 	matrix(data, transform)
 	for i in mesh.get_surface_count():
 		var mat = node.get_active_material(i) if node else mesh.surface_get_material(i)
+		if not mat:
+			mat = StandardMaterial3D.new()
+		if not mat is BaseMaterial3D:
+			push_error("Custom shaders need a material adapter")
+			quit(1)
+			return
 		var item = {"id": geometries[mesh][i], "color": mat.albedo_color.to_html(false)}
 		var tex = mat.albedo_texture
 		if tex:
@@ -78,6 +95,9 @@ func draw(mesh, transform: Transform3D, node = null):
 				textures[tex] = textures.size()
 				stage.textures.append(image(tex))
 			item.map = textures[tex]
+			if mat.uv1_triplanar:
+				item.triplanar = [mat.uv1_scale.x, mat.uv1_scale.y, mat.uv1_scale.z,
+					mat.uv1_offset.x, mat.uv1_offset.y, mat.uv1_offset.z]
 		if node:
 			item.slot = instances.size()
 		else:
@@ -89,6 +109,13 @@ func draw(mesh, transform: Transform3D, node = null):
 func capture():
 	stage.title = ProjectSettings.get_setting("application/config/name")
 	stage.tick = tick
+	stage.background = RenderingServer.get_default_clear_color().to_html(false)
+	stage.ambient = "aaaaaa"
+	stage.light = [0, 1, 0]
+	if Engine.physics_ticks_per_second != 60 or not root.get_camera_3d() or root.get_camera_3d().projection != Camera3D.PROJECTION_PERSPECTIVE:
+		push_error("Expected 60 Hz physics and a perspective camera at the cut")
+		quit(1)
+		return false
 	for node in root.find_children("*", "", true, false):
 		if node is StaticBody3D:
 			floor_y = minf(floor_y, node.global_position.y)
@@ -96,7 +123,7 @@ func capture():
 			if body:
 				push_error("Ambiguous player body")
 				quit(1)
-				return
+				return false
 			body = node
 		if node is Label and node.text.is_valid_int():
 			counter = node
@@ -109,14 +136,28 @@ func capture():
 		if node is DirectionalLight3D:
 			var sun = node.global_basis.z
 			stage.light = [sun.x, sun.y, sun.z]
-		if node is WorldEnvironment:
+		if node is WorldEnvironment and node.environment:
 			var env = node.environment
 			stage.background = env.background_color.to_html(false)
 			stage.ambient = env.ambient_light_color.to_html(false)
-			if env.background_mode == Environment.BG_SKY and env.sky.sky_material is PanoramaSkyMaterial:
-				stage.sky = image(env.sky.sky_material.panorama, 1024)
+			if env.background_mode == Environment.BG_SKY and env.sky:
+				var sky = env.sky.sky_material
+				if sky is PanoramaSkyMaterial and sky.panorama:
+					stage.sky = image(sky.panorama, 1024)
+				elif sky is ProceduralSkyMaterial:
+					stage.background = sky.sky_horizon_color.to_html(false)
+					stage.zenith = sky.sky_top_color.to_html(false)
 		if node is AudioStreamPlayer or node is AudioStreamPlayer3D:
 			audio.append(node)
+	if not body or not stage.world or 21 + instances.size()*12 + audio.size()*3 > 1023:
+		push_error("Expected one moving body and a visible scene fitting the observation page")
+		quit(1)
+		return false
+	stage.firstPerson = body.is_ancestor_of(root.get_camera_3d()) and body.global_position.distance_to(root.get_camera_3d().global_position) < 2
+	# Begin first-person play with the pointer inside the game. A visible
+	# system cursor would query the X server for its position every frame.
+	if stage.firstPerson:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	# End a fall below the playfield before Godot unloads the scene.
 	floor_y = minf(floor_y, body.global_position.y) - 4
 	stage.slots = instances.size()
@@ -130,12 +171,13 @@ func capture():
 					resources.append(load("res://" + dir + file))
 	stage.sounds = Ogg.extract(resources.map(func(res): return res.resource_path))
 	stage.loops = resources.map(func(res): return res.loop)
+	return true
 
 func _process(_dt):
 	if tick < 35:
 		return false
-	if tick == 35:
-		capture()
+	if tick == 35 and not capture():
+		return true
 	var camera = root.get_camera_3d()
 	var data = PackedVector3Array()
 	data.append(Vector3(1234569, tick, 0))

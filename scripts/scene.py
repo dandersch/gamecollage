@@ -2,6 +2,7 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,7 +13,7 @@ SRC = Path(__file__).resolve().parent
 CACHE = SRC.parent / '.cache/scenes'
 
 
-def build(path, window):
+def build(path, window, trusted):
     if (path / 'cut.json').is_file():
         if window:
             raise ValueError('Tracing a new interval requires the installation, not an existing slice')
@@ -20,6 +21,10 @@ def build(path, window):
     if path.is_file() and path.suffix == '.pck':
         game = 'godot'
         command = [sys.executable, '-Bu', SRC / 'godot/build.py']
+        if trusted:
+            command = ['xvfb-run', '-a', *command]
+            for digest in trusted:
+                command.extend(['--trust-pck', digest])
     elif (path / 'UnityPlayer.so').is_file():
         for game in ('dont-fall', 'bowling'):
             spec = json.loads((SRC / f'unity/{game}.json').read_text())
@@ -46,6 +51,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cut', action='append', required=True, nargs=3, metavar=('GAME', 'ROUTE', 'FRAME'),
                         help='installation or build, route name or input JSON, FRAME or START:END; repeat to pair')
+    parser.add_argument('--trust-pck', action='append', default=[], metavar='SHA256',
+                        help='allow an unfamiliar Godot pack to run as your user; repeat for each trusted digest')
     parser.add_argument('-o', '--output', type=Path, default=CACHE / 'site/index.html')
     args = parser.parse_args()
     if len(args.cut) > 2:
@@ -67,10 +74,11 @@ def main():
     cuts, modules = [], {}
     for source, route, frame in args.cut:
         window = [route, *frame.split(':')] if ':' in frame else None
-        root = build(Path(source).resolve(), window)
+        root = build(Path(source).resolve(), window, args.trust_pck)
         cut = json.loads((root / 'cut.json').read_text())
         game = cut['game']
-        if game not in ('squash', 'blaster', 'racing', 'platformer', 'bowling', 'native') or game in modules:
+        if game in modules or (game not in ('squash', 'blaster', 'racing', 'platformer', 'bowling', 'native')
+                               and not re.fullmatch('world-[0-9a-f]{64}', game)):
             parser.error('Choose distinct supported native games')
         if window:
             route, frame = 'clip', '0'

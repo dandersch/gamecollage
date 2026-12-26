@@ -94,16 +94,22 @@ def compile_cut(out, args):
         at = max((n for n in bookmarks if len(route) >= n and route[:n] == demo[:n]), default=0)
         return at, bookmarks.get(at)
 
-    game = identify(args.source.read_bytes()) if args.source else 'squash'
+    game = identify(args.source.read_bytes(), args.trust_pck) if args.source else 'squash'
+    generic = game.startswith('world-')
     lead = []
     tracks = {'score': SCORE} if game == 'squash' else {}
+    if generic:
+        # A short input sample for packs with no supplied recording.
+        tracks['demo'] = [4]*20 + [52] + [36]*19 + [4 | (10 << 8)]*60 + [0]*80
     if game in RECORDINGS:
         tracks['demo'] = [key if i == 0 else key & 15 for n, key in RECORDINGS[game] for i in range(n)]
     if args.window:
         if game == 'blaster' and args.window[0] == 'tour':
             tracks['tour'] = blaster.tour(args.source)
         lead, demo = window.select(args.window, game, tracks)
-    with checkpoint(args.source, lead) as (player, fd, entry, worker, stage):
+    with checkpoint(args.source, lead, args.trust_pck) as (player, fd, entry, worker, stage):
+        if stage['game'] != game:
+            raise ValueError('Pack changed during capture')
         fps = game == 'blaster'
         if game == 'squash' and stage['actions'] != ['move_left', 'move_right', 'move_forward', 'move_back', 'jump']:
             raise ValueError(f"Unexpected action map: {stage['actions']}")
@@ -175,6 +181,11 @@ def compile_cut(out, args):
                 # Reuse a failing control for repair, but never count it as
                 # independent. A numerical difference still fails the build.
                 samples = [k[:len(demo)] for k in (blaster.probes if fps else probes)(904, 8)]
+                if generic:
+                    rng = random.Random(391)
+                    for keys in samples[::2]:
+                        for i, key in enumerate(keys):
+                            keys[i] = key | 32 | (rng.randint(-40, 40) & 4095) << 8 | (rng.randint(-12, 12) & 4095) << 20
                 controls = [pool.submit(run, keys) for keys in samples]
                 misses = probe(CHECK, samples, wasm=wasm)[2]
                 failed = [keys for _, _, keys in misses]
@@ -196,7 +207,7 @@ def compile_cut(out, args):
             from trainer import serve
 
             def expand(prefix):
-                keys = prefix if fps else [ord(c)-48 for c in prefix]
+                keys = prefix if fps or generic else [ord(c)-48 for c in prefix]
                 if not probe(CHECK, [keys], wasm=wasm)[2]:
                     return None
                 # Include the immediate successors of the missed branch,
@@ -207,7 +218,7 @@ def compile_cut(out, args):
                 return pages, reads, sizes, reference(route, frames, references[control]['states'][:at])
 
             bundle(out, args.pair, demo)
-            serve(args.serve, out, stage['game'], len(demo), None if fps else bytes(range(48, 80)),
+            serve(args.serve, out, stage['game'], len(demo), None if fps or generic else bytes(range(48, 80)),
                   trace, references, CHECK, expand)
         else:
             fixtures = out / 'references.json'
@@ -237,6 +248,8 @@ def bundle(out, pair=None, demo=None):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--source', type=Path, help='compiled Godot pack')
+    parser.add_argument('--trust-pck', action='append', default=[], metavar='SHA256',
+                        help='allow this exact pack to execute as your user; requires xvfb-run -a')
     parser.add_argument('--out', type=Path, help='private build directory')
     parser.add_argument('--window', nargs=3, metavar=('ROUTE', 'START', 'END'), help='trace just this interval')
     parser.add_argument('--quick', action='store_true', help='smaller coverage corpus for development')

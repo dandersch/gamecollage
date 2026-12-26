@@ -76,6 +76,33 @@ static unsigned char *io;
 static char keys[9] = "00000000";
 static _Atomic(FILE *) exchange;
 
+#ifdef CAPTURE_X11
+#include <X11/Xlib.h>
+
+// Godot ignores captured mouse mode in headless mode. Warm up with a real
+// X11 window, then keep window-manager queries off the guest's socket.
+// Xvfb without a window manager has no properties to report here.
+static typeof(XGetWindowProperty) *window_property;
+static int property(Display *display, Window w, Atom a, long offset, long length, Bool remove,
+                    Atom type, Atom *actual, int *format, unsigned long *count,
+                    unsigned long *remaining, unsigned char **data) {
+    if (!nanos) return window_property(display, w, a, offset, length, remove,
+                                      type, actual, format, count, remaining, data);
+    *actual = None;
+    *format = *count = *remaining = 0;
+    *data = NULL;
+    return Success;
+}
+
+void *dlsym(void *lib, const char *name) {
+    typeof(dlsym) *lookup = dlvsym(RTLD_NEXT, "dlsym", "GLIBC_2.2.5");
+    void *target = lookup(lib, name);
+    if (!target || strcmp(name, "XGetWindowProperty")) return target;
+    window_property = target;
+    return property;
+}
+#endif
+
 // The observer writes packed vectors to a private stream. Route just that
 // stream to the exchange page without serializing decimal floats in-game.
 size_t fwrite(const void *data, size_t size, size_t count, FILE *stream) {

@@ -45,7 +45,7 @@ def engine(root, local):
     return root / ENGINE
 
 
-def identify(data):
+def identify(data, trusted=()):
     digest = sha256(data).hexdigest()
     if digest == PACK_SHA256:
         return 'squash'
@@ -56,7 +56,10 @@ def identify(data):
         pin = OUT / f'{name}.sha256'
         if pin.exists() and digest == pin.read_text().strip():
             return name
-    raise ValueError('Unknown Godot pack. Use the pinned demo or run scripts/godot/export.py.')
+    if digest in trusted:
+        return f'world-{digest}'
+    raise ValueError('Unrecognized PCK. Only for trusted games, pass --trust-pck with the exact SHA-256 digest. '
+                     'A pack runs code with your account permissions.')
 
 
 def finished(page, index):
@@ -71,14 +74,14 @@ def finished(page, index):
 
 
 @contextmanager
-def checkpoint(source=None, prefix=()):
+def checkpoint(source=None, prefix=(), trusted=()):
     OUT.mkdir(mode=0o700, parents=True, exist_ok=True)
     pack = source or fetch(OUT / 'squash.pck',
                            'https://godotengine.github.io/godot-demo-projects/3d/squash_the_creeps/index.pck', PACK_SHA256)
     with TemporaryDirectory(dir=OUT) as tmp:
         root = Path(tmp)
         data = pack.read_bytes()
-        game = identify(data)
+        game = identify(data, trusted)
         if prefix:
             (root / 'prefix.bin').write_bytes(struct.pack(f'<{len(prefix)}I', *prefix))
         observer = SRC / {'blaster': 'blaster.gd', 'squash': 'observe.gd'}.get(game, 'world.gd')
@@ -86,13 +89,24 @@ def checkpoint(source=None, prefix=()):
         engine(root, pack.with_name(ENGINE))
         (root / 'override.cfg').write_text('[threading]\nworker_pool/max_threads=1\n')
         shim = root / 'checkpoint.so'
-        subprocess.run(['gcc', '-O2', '-Wall', '-fno-builtin', '-fPIC', '-shared', SRC / 'checkpoint.c',
+        x11 = game.startswith('world-')
+        flags = ['-DCAPTURE_X11'] if x11 else []
+        subprocess.run(['gcc', '-O2', '-Wall', '-fno-builtin', '-fPIC', '-shared', *flags, SRC / 'checkpoint.c',
                         '-o', shim, '-ldl'], check=True)
         # Resolve PLT entries before the cut and select portable libc/libm paths.
         env = dict(PATH='/usr/bin:/bin', HOME=root, LD_PRELOAD=shim, LD_BIND_NOW='1',
                    GLIBC_TUNABLES='glibc.cpu.hwcaps=-AVX512F,-AVX512VL,-AVX2,-AVX,-ERMS,-SSSE3,'
                                   '-AVX_Fast_Unaligned_Load,-SSE4_2,-FMA,-FMA4,-SSE4_1')
-        cmd = [root / ENGINE, '--quiet', '--headless', '--fixed-fps', '60', '--single-threaded-scene',
+        display = ['--headless']
+        if x11:
+            if 'DISPLAY' not in os.environ:
+                raise ValueError('Run the capture under xvfb-run -a to support mouse input')
+            env.update(DISPLAY=os.environ['DISPLAY'], GSETTINGS_BACKEND='memory')
+            if 'XAUTHORITY' in os.environ:
+                env['XAUTHORITY'] = os.environ['XAUTHORITY']
+            display = ['--display-driver', 'x11', '--rendering-driver', 'dummy', '--audio-driver', 'Dummy',
+                       '--accessibility-driver', 'dummy', '--disable-render-loop']
+        cmd = [root / ENGINE, '--quiet', *display, '--fixed-fps', '60', '--single-threaded-scene',
                '--main-pack', root / 'game.pck', '--script', observer]
         with subprocess.Popen(cmd, cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as player:
             try:
