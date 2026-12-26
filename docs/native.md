@@ -8,7 +8,7 @@ emulator, downloads the level pack or replays inputs to reach that frame.
 
 | Recipe in `scripts/native/` | Debian games | Target |
 | --- | --- | --- |
-| `threads.json` | Simutrans 124.3-2 with pak64 121.0-1 and Neverball | x86-64, cooperative pthread barriers, RGB565 and WebGL 2 |
+| `threads.json` | Simutrans 124.3-2 with pak64 121.0-1 and Neverball | x86-64, pthread barriers, mutexes and conditions, RGB565 and WebGL 2 |
 | `shaders.json` | OpenMRac 1.2-3 with Neverball and Neverputt | x86-64, GLSL 330 core to WebGL 2, OpenAL to Web Audio |
 | `opengl.json` | Neverball and Neverputt 1.6.0+git20180603-3+b1 | x86-64, OpenGL to WebGL 2, sound effects |
 | `scenes.json` (default) | Chocolate Doom 3.1.0-1 with Freedoom 0.13.0-2, SDL Sopwith 2.8.0-1 | x86-64 or RV64, software SDL2 frames, silent |
@@ -149,6 +149,14 @@ message. The checkpoint reads the sum of the 65 × 65 signed corner heights.
 Raising a slope can move several corners. A rejected edit doesn't count.
 The menu bar and status strip are outside the playable area.
 
+The recipe enables **Smart hide objects** through the game's display menu.
+Click the factory near the center and dismiss the terrain warning with **X**
+to see through it. The drawing thread covering the cursor asks the other
+threads to pause. They report in on one condition variable and sleep on
+another, sharing a mutex. The requester can now temporarily change the
+global drawing settings, draw the tile, restore the settings and wake its
+peers. All of this runs in the translated game code.
+
 The stock Linux process runs with `-threads 3`. It has two rendering
 workers and two world workers in addition to the main thread. At present,
 `threads.c` waits for all four workers to park at `pthread_barrier_wait`.
@@ -159,21 +167,30 @@ The main snapshot contains their stacks, the heap and the framebuffer.
 Callgrind traces only the training routes after the cut. The first lift
 includes whole functions containing observed instructions and one hop of
 direct callees. The native comparisons use separate runs without Callgrind.
-Each frame checks the number of barrier releases, the terrain grid, camera
-fields, paused-worker count, clock and exact converted SDL pixels.
+Each frame checks the number of barrier releases, terrain grid, camera
+fields, paused-worker count, Smart Hide flag, clock and exact converted SDL
+pixels. The build also reports condition waits and contended acquisitions
+in Wasm. Their counts depend on scheduling and can differ from Linux.
 
-The browser runs **one** Wasm instance on one host thread. At each barrier,
-the guest returns to JavaScript. The scheduler saves its registers and runs
-the next ready context. It releases a group only when all participants have
-arrived. In this scene the main thread and both drawing workers rendezvous
-twice per frame. The world pool stays parked. Before saving, the scheduler
-lets released workers reach their next wait. Offline saves carry those
-continuations, so no worker needs to restart from its entry point.
+The browser runs **one** Wasm instance on one host thread. The scheduler
+saves the guest registers at a barrier, busy mutex or condition wait and
+runs the next ready thread. The main thread and both drawing workers meet
+at two barriers per frame. The world pool stays parked. Uncontended locks
+continue in Wasm without a context switch.
 
-This handles fixed pools with barrier synchronization and uncontended
-critical sections. It does not provide parallel speedup, preemption, thread
-creation after the cut, blocking condition waits or general mutex contention.
-A missing participant stops the scene with a barrier deadlock.
+`pthread_cond_wait` queues the caller and releases its mutex in one step.
+Signal moves one existing waiter and broadcast moves all of them to the
+mutex queue. Only the owner can resume. Unlock hands ownership to the
+oldest waiter, even if the unlocker immediately tries to lock again.
+
+Other fixed pools can be asleep in `pthread_cond_wait` at the cut. The
+recorder tracks direct calls from the executable, excluding SDL's internal
+waits. Offline saves preserve the worker continuations, condition queues
+and associated mutexes. Choose a frame boundary where all jobs have
+finished and no wakeups or held locks carry over. Playback stops if the
+main thread cannot reach present or a mutex remains held after parking.
+There is no parallel speedup, preemption, thread creation after the cut,
+recursive locking or timed wait support.
 
 ## Where the 3D engine ends
 
