@@ -53,7 +53,7 @@ def reference(route, frames):
     return dict(keys=list(route[:len(frames)]), states=states)
 
 
-def compile_cut(out, quick):
+def compile_cut(out, quick, source):
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     wasm = out / 'step.wasm'
     score = [16 if i % 35 == 0 else 0 for i in range(TICKS)]
@@ -64,8 +64,10 @@ def compile_cut(out, quick):
     routes = [[key | (16 if i % period == 0 else 0) for i in range(TICKS)]
               for key in DIRECTIONS for period in (1, 32, 35, 38, TICKS+1)]
     routes.extend(probes(217, 24 if quick else 384))
+    # Keep the long jump-only cases from all landing on the same worker.
+    random.Random(41).shuffle(routes)
     references = {}
-    with checkpoint() as (player, fd, entry, worker, stage):
+    with checkpoint(source) as (player, fd, entry, worker, stage):
         if stage['actions'] != ['move_left', 'move_right', 'move_forward', 'move_back', 'jump']:
             raise ValueError(f"Unexpected action map: {stage['actions']}")
         (out / 'stage.json').write_text(json.dumps(stage))
@@ -127,11 +129,13 @@ def bundle(out, pair=None):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
+    parser.add_argument('--source', type=Path, help='installed Squash the Creeps PCK')
+    parser.add_argument('--out', type=Path, help='private build directory')
     parser.add_argument('--quick', action='store_true', help='smaller coverage corpus for development')
     parser.add_argument('--pair', type=Path, help='directory containing another native cut and step.wasm')
     parser.add_argument('--bundle-only', action='store_true', help='reuse the verified simulation')
     args = parser.parse_args()
-    out = OUT / ('quick' if args.quick else 'arena')
+    out = args.out or OUT / ('quick' if args.quick else 'arena')
     if not args.bundle_only:
-        compile_cut(out, args.quick)
+        compile_cut(out, args.quick, args.source)
     bundle(out, args.pair)

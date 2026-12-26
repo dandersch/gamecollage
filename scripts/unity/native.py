@@ -169,7 +169,7 @@ def lift(out, pid, entry, worker, shots, words, on_demand=False):
     return trace, {names.get(route, f'repair-{i}'): ref for i, (route, ref) in enumerate(references.items())}
 
 
-def capture(out, game='dont-fall', port=None, pair=False, on_demand=False):
+def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, source=None):
     spec = json.loads((SRC / f'{game}.json').read_text())
     shots = {}
     if game == 'bowling':
@@ -184,7 +184,7 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False):
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         root = Path(tmp)
-        player, lib = unpack(spec, OUT / ('linux.zip' if game == 'dont-fall' else f'{game}.zip'), root)
+        player, lib = unpack(spec, source or OUT / ('linux.zip' if game == 'dont-fall' else f'{game}.zip'), root)
         dll = 'Assembly-CSharp.dll'
         (lib / dll).rename(root / dll)
         run('gcc', '-O2', '-shared', '-fPIC', '-o', root / 'libcheckpoint.so', SRC / 'checkpoint.c')
@@ -300,15 +300,23 @@ def bundle(out, game='dont-fall', pair=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--game', choices=['dont-fall', 'bowling'], default='dont-fall')
+    parser.add_argument('--source', type=Path, help='installed player directory or original release archive')
+    parser.add_argument('--out', type=Path, help='private build directory')
     parser.add_argument('--pair', action='store_true', help='include the other built native Unity cut')
     parser.add_argument('--serve', type=int, metavar='PORT', help='keep the checkpoint for live repair on localhost')
     parser.add_argument('--on-demand', action='store_true', help='with --serve, start after the seed routes')
     args = parser.parse_args()
     if args.on_demand and not args.serve:
         parser.error('--on-demand requires --serve')
+    if args.source and not args.source.exists():
+        parser.error(f'No installed release at {args.source}')
     game = args.game
     out = OUT / ('native' if game == 'dont-fall' else game)
     if args.serve:
         out = out.with_name(out.name + '-live')
-    capture(out, game, args.serve, args.pair, args.on_demand)
+    if args.out:
+        out = args.out.resolve()
+    if args.source and args.source.is_dir() and out.is_relative_to(args.source.resolve()):
+        parser.error('Build outside the installed release')
+    capture(out, game, args.serve, args.pair, args.on_demand, args.source)
     bundle(out, game, args.pair)

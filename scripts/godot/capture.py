@@ -18,6 +18,7 @@ sys.path.insert(0, str(SRC.parent / 'native'))
 from sparse import Trace, parked_worker
 
 ENGINE = 'Godot_v4.7.1-stable_linux.x86_64'
+PACK_SHA256 = '237776e11713d4b4c18ffef48e4d0d3ce291be4382f5279b440d54749e98452b'
 
 
 def fetch(path, url, digest):
@@ -29,19 +30,30 @@ def fetch(path, url, digest):
 
 
 @contextmanager
-def checkpoint():
+def checkpoint(source=None):
     OUT.mkdir(mode=0o700, parents=True, exist_ok=True)
-    archive = fetch(OUT / 'linux.zip', f'https://github.com/godotengine/godot-builds/releases/download/4.7.1-stable/{ENGINE}.zip',
-                    'c7ff14fd28472c8d4f193043de30278dcf7e5241a1dcf7566b02e27addaa33ba')
-    pack = fetch(OUT / 'squash.pck', 'https://godotengine.github.io/godot-demo-projects/3d/squash_the_creeps/index.pck',
-                 '237776e11713d4b4c18ffef48e4d0d3ce291be4382f5279b440d54749e98452b')
+    pack = source or fetch(OUT / 'squash.pck',
+                           'https://godotengine.github.io/godot-demo-projects/3d/squash_the_creeps/index.pck', PACK_SHA256)
     with TemporaryDirectory(dir=OUT) as tmp:
         root = Path(tmp)
-        with ZipFile(archive) as z:
-            z.extract(ENGINE, root)
+        data = pack.read_bytes()
+        if sha256(data).hexdigest() != PACK_SHA256:
+            raise ValueError(f'Unexpected game pack: {pack}')
+        (root / 'game.pck').write_bytes(data)
+        local = pack.with_name(ENGINE)
+        if local.is_file():
+            binary = local.read_bytes()
+            if sha256(binary).hexdigest() != '32f8d7596c4b41185512b1c49d69f2da3be018fd784a53e349fa92a98a97bcde':
+                raise ValueError(f'Unexpected engine build: {local}')
+            (root / ENGINE).write_bytes(binary)
+            del binary
+        else:
+            archive = fetch(OUT / 'linux.zip', f'https://github.com/godotengine/godot-builds/releases/download/4.7.1-stable/{ENGINE}.zip',
+                            'c7ff14fd28472c8d4f193043de30278dcf7e5241a1dcf7566b02e27addaa33ba')
+            with ZipFile(archive) as z:
+                z.extract(ENGINE, root)
         (root / ENGINE).chmod(0o700)
         (root / 'override.cfg').write_text('[threading]\nworker_pool/max_threads=1\n')
-        (root / 'game.pck').symlink_to(pack)
         shim = root / 'checkpoint.so'
         subprocess.run(['gcc', '-O2', '-Wall', '-fno-builtin', '-fPIC', '-shared', SRC / 'checkpoint.c',
                         '-o', shim, '-ldl'], check=True)

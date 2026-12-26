@@ -1,6 +1,7 @@
 {
   "url": "https://github.com/MohammadGhaderi0/Don-t-fall/releases/download/v1.1/Don.t.Fall.Linux.zip",
   "sha256": "0f2dd6a281fb01e70c4226f4037563335be8cd2166f1ddccb074fd5c02ef853d",
+  "treeSha256": "70b49b7a0903cd4bb1d0102a91e4d3b2d140dcac1f86804c4e17cad67e683e7d",
   "player": "Don't Fall.x86_64",
   "menu": ["MainMenu", "PlayGame"],
   "begin": "SpawnManager",

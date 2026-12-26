@@ -1,6 +1,7 @@
 {
   "url": "https://github.com/for5en/unity-bowling-3d/releases/download/v1.0.0/Bowling3D_Linux_v1.0.zip",
   "sha256": "ef241ee871241182b8ff5bffc3f5853e01274f78d645bacc2f4b0a9063742270",
+  "treeSha256": "5215d0d2cd7256be1b1b0b3605bfd7fde5fb848b997f75ff72171d4923526286",
   "player": "Bowling3D/Bowling3D.x86_64",
   "menu": ["GameManager", "StartGame"],
   "begin": "BallMovement",

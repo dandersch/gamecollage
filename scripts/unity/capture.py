@@ -33,17 +33,35 @@ def run(*cmd, **kwargs):
     subprocess.run(cmd, check=True, **kwargs)
 
 
+def installation(path):
+    digest = hashlib.sha256()
+    for file in sorted(path.rglob('*')):
+        if file.is_symlink():
+            raise ValueError(f'Unexpected link in player: {file}')
+        if file.is_file():
+            digest.update(file.relative_to(path).as_posix().encode() + b'\0')
+            digest.update(hashlib.sha256(file.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def unpack(recipe, archive, root):
-    if not archive.exists():
-        run('curl', '-fL', recipe['url'], '-o', archive)
-    if hashlib.sha256(archive.read_bytes()).hexdigest() != recipe['sha256']:
-        raise ValueError(f'Wrong player archive: {archive}')
-    if zipfile.is_zipfile(archive):
-        with zipfile.ZipFile(archive) as game:
-            game.extractall(root)
-    else:
-        run('unar', '-quiet', '-no-directory', '-output-directory', root, archive)
     player = root / recipe['player']
+    if archive.is_dir():
+        # Never modify the installation. Validate the private copy before
+        # loading any code, including the player's native plugins.
+        shutil.copytree(archive, player.parent, symlinks=True, dirs_exist_ok=True)
+        if installation(player.parent) != recipe['treeSha256']:
+            raise ValueError(f'Wrong installed build: {archive}')
+    else:
+        if not archive.exists():
+            run('curl', '-fL', recipe['url'], '-o', archive)
+        if hashlib.sha256(archive.read_bytes()).hexdigest() != recipe['sha256']:
+            raise ValueError(f'Wrong player archive: {archive}')
+        if zipfile.is_zipfile(archive):
+            with zipfile.ZipFile(archive) as game:
+                game.extractall(root)
+        else:
+            run('unar', '-quiet', '-no-directory', '-output-directory', root, archive)
     player.chmod(0o700)
     return player, player.parent / (player.stem + '_Data/Managed')
 
