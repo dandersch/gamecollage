@@ -12,6 +12,34 @@ from record import read_image
 
 
 class CodeSliceTest(unittest.TestCase):
+    @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
+    def test_lift_disjoint_code_and_data_with_matching_low_bits(self):
+        from sparse import Trace
+        entry, helper, counter = 0x40000000, 0x7f0040000000, 0x7f0140000000
+        # Call a distant helper, add the live input to a persistent counter
+        # spanning two pages, and return the previous value to the caller.
+        pages = {
+            entry: b'\x48\xb8' + struct.pack('<Q', helper) + b'\xff\xd0\xc3',
+            helper: (b'\x48\xba' + struct.pack('<Q', counter + PAGE - 2) +
+                     b'\x8b\x07\xf0\x0f\xc1\x02\x89\x07\xc3'),
+            counter: b'private data'.ljust(PAGE-2, b'\0') + b'\x01\x00',
+            counter + PAGE: b'\x02\x00',
+        }
+        trace = Trace(entry, 0, 0x1f80, lambda addr: pages[addr].ljust(PAGE, b'\0'))
+        list(trace.train([struct.pack('<I', 5)]))
+        with TemporaryDirectory() as folder:
+            wasm = Path(folder) / 'step.wasm'
+            trace.lift(wasm)
+            self.assertNotIn(b'private data', wasm.read_bytes())
+            result = subprocess.check_output(['node', '--input-type=module', '-', wasm], text=True, input='''
+                import {readFileSync} from 'node:fs';
+                const mod = new WebAssembly.Module(readFileSync(process.argv[2]));
+                const g = new WebAssembly.Instance(mod, {host: {miss() { throw Error('miss'); }}}).exports;
+                const io = new Uint32Array(g.memory.buffer, g.io.value, 1);
+                for (const n of [17, 4, 0]) { io[0] = n; g.step(); console.log(io[0]); }
+            ''', timeout=10)
+            self.assertEqual(result.split(), ['131073', '131090', '131094'])
+
     @unittest.skipUnless(find_spec('iced_x86'), 'requires the x86-64 build tools')
     def test_signal_then_broadcast_across_saves(self):
         import amd64

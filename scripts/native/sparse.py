@@ -1,0 +1,181 @@
+"""Lift a warmed System V function across disjoint DSOs and anonymous JIT code."""
+import struct
+import subprocess
+
+from iced_x86 import Decoder, FlowControl as Flow, OpKind
+from unicorn import Uc, UC_ARCH_X86, UC_MODE_64, UC_HOOK_BLOCK, UC_HOOK_MEM_UNMAPPED, UC_HOOK_MEM_READ
+from unicorn.x86_const import (UC_X86_REG_FS_BASE, UC_X86_REG_MXCSR, UC_X86_REG_RDI,
+                               UC_X86_REG_RIP, UC_X86_REG_RSP)
+
+import amd64
+from lift import PAGE
+
+
+# The guest sees a private stack followed by one exchange page. Enter with
+# RDI pointing at the exchange page, and return to a sentinel, not to Mono.
+STACK, IO, STOP = 0x100000, 0x110000, 0x111000
+
+
+class Trace:
+    base = 0  # the decoder sees absolute, relocated PCs
+
+    def __init__(self, entry, fs, mxcsr, read_page):
+        self.entry, self.mxcsr, self.read_page = entry, mxcsr, read_page
+        self.regs = [0] * 16 + [fs]
+        self.pages, self.data, self.sizes = {}, {}, {}
+
+    def train(self, inputs):
+        # Each route starts in a clean address space. Keep the union of
+        # touched instructions and initial data, never the resulting state.
+        cpu = Uc(UC_ARCH_X86, UC_MODE_64)
+        cpu.reg_write(UC_X86_REG_FS_BASE, self.regs[16])
+        cpu.reg_write(UC_X86_REG_MXCSR, self.mxcsr)
+        cpu.mem_map(STACK, STOP - STACK + PAGE)
+
+        def fault(cpu, kind, addr, size, value, user):
+            page = addr & -PAGE
+            if page not in self.pages:
+                self.pages[page] = self.read_page(page)
+                if len(self.pages[page]) != PAGE:
+                    raise ValueError(f'Short page at {page:#x}')
+            cpu.mem_map(page, PAGE)
+            cpu.mem_write(page, self.pages[page])
+            return True
+
+        def read(cpu, kind, addr, size, value, user):
+            if STACK <= addr < STOP:
+                return
+            while size:
+                page, offset = addr & -PAGE, addr % PAGE
+                count = min(size, PAGE - offset)
+                if page not in self.data:
+                    self.data[page] = bytearray(PAGE)
+                # A split access can fault on its second page *after*
+                # Unicorn reports the read of the whole operand.
+                if page not in self.pages:
+                    fault(cpu, kind, page, count, value, user)
+                self.data[page][offset:offset+count] = self.pages[page][offset:offset+count]
+                addr += count
+                size -= count
+
+        def block(cpu, pc, size, user):
+            if size > PAGE:
+                raise ValueError(f'Cannot decode block at {pc:#x}')
+            self.sizes[pc] = max(size, self.sizes.get(pc, 0))
+
+        cpu.hook_add(UC_HOOK_MEM_UNMAPPED, fault)
+        cpu.hook_add(UC_HOOK_MEM_READ, read)
+        cpu.hook_add(UC_HOOK_BLOCK, block)
+        for tick, data in enumerate(inputs):
+            if len(data) > PAGE:
+                raise ValueError('Input exceeds exchange page')
+            cpu.mem_write(IO - 8, struct.pack('<Q', STOP) + data)
+            cpu.reg_write(UC_X86_REG_RDI, IO)
+            cpu.reg_write(UC_X86_REG_RSP, IO - 8)
+            cpu.emu_start(self.entry, STOP, count=500000)
+            pc = cpu.reg_read(UC_X86_REG_RIP)
+            if pc != STOP:
+                raise RuntimeError(f'Tick {tick}: did not return at {pc:#x}')
+            yield bytes(cpu.mem_read(IO, len(data)))
+
+    def decode(self):
+        self.code, self.edges, self.blocks = {}, {}, {}
+        for pc, size in sorted(self.sizes.items()):
+            page = pc & -PAGE
+            data = self.pages[page][pc-page:]
+            if len(data) < size:
+                data += self.pages[page + PAGE]
+            block = self.blocks[pc] = []
+            for i in Decoder(64, data[:size], ip=pc):
+                if i.ip != pc and i.ip in self.sizes:
+                    break
+                if i.is_invalid:
+                    raise ValueError(f'Bad instruction at {i.ip:#x}')
+                self.code[i.ip] = i
+                block.append(i.ip)
+            i = self.code[block[-1]]
+            edges = self.edges[pc] = []
+            if i.op0_kind == OpKind.NEAR_BRANCH64:
+                edges.append(i.near_branch_target)
+            if i.flow_control in (Flow.NEXT, Flow.CONDITIONAL_BRANCH, Flow.CALL, Flow.INDIRECT_CALL):
+                edges.append(i.next_ip)
+
+    def lift(self, path):
+        self.decode()
+        # Two full-width dictionaries. A PC and a page from unrelated
+        # libraries may share all 32 low bits. Probe until an exact match
+        # or an empty slot; never dispatch to a nearby captured block.
+        pages = sorted(self.pages)
+        start = 0x200000
+        module = ['(module (type $block (func))',
+                  '(import "host" "miss" (func $miss (param i64)))',
+                  f'(memory (export "memory") {(start + len(pages)*PAGE + 65535)//65536})',
+                  f'(table {len(self.blocks)} funcref)']
+        offset = 0
+        for name, keys, values in [('code', self.blocks, range(len(self.blocks))),
+                                   ('page', pages, range(start, start + PAGE*len(pages), PAGE))]:
+            bits = len(keys).bit_length() + 1
+            mask = (1 << bits) - 1
+            prime = 0x9e3779b97f4a7c15
+            table = bytearray(16 << bits)
+            for key, value in zip(keys, values):
+                slot = ((key * prime) >> (64-bits)) & mask
+                while table[16*slot+12]:
+                    slot = (slot + 1) & mask
+                struct.pack_into('<QII', table, 16*slot, key, value, 1)
+            module.append(segment(offset, table))
+            module.append(f'''(func ${name} (param $key i64) (result i32) (local $slot i32) (local $at i32)
+              (local.set $slot (i32.wrap_i64 (i64.shr_u (i64.mul (local.get $key) (i64.const {prime})) (i64.const {64-bits}))))
+              (loop
+                (local.set $at (i32.add (i32.const {offset}) (i32.shl (local.get $slot) (i32.const 4))))
+                (if (i32.eqz (i32.load offset=12 (local.get $at))) (then (call $miss (local.get $key)) unreachable))
+                (if (i64.eq (i64.load (local.get $at)) (local.get $key)) (then (return (i32.load offset=8 (local.get $at)))))
+                (local.set $slot (i32.and (i32.add (local.get $slot) (i32.const 1)) (i32.const {mask})))
+                (br 0)) unreachable)''')
+            offset += len(table)
+        if offset > STACK:
+            raise ValueError('Lookup tables overlap the guest stack')
+        for j, page in enumerate(pages):
+            if page in self.data and any(self.data[page]):
+                module.append(segment(start + j * PAGE, self.data[page]))
+        module.extend(amd64.prelude(self, [], [f'''
+          (global $pc (export "pc") (mut i64) (i64.const 0))
+          (global $mxcsr (mut i64) (i64.const {self.mxcsr}))
+          (func $jump (param $p i64) (global.set $pc (local.get $p)))
+          (func $run
+            (if (i64.eq (global.get $pc) (i64.const {STOP})) (then return))
+            (return_call_indirect (type $block) (call $code (global.get $pc))))
+          (func $ptr (param $p i64) (param $limit i32) (result i32) (local $off i32)
+            (if (i64.lt_u (i64.sub (local.get $p) (i64.const {STACK})) (i64.const {STOP-STACK}))
+              (then (return (i32.wrap_i64 (local.get $p)))))
+            (local.set $off (i32.and (i32.wrap_i64 (local.get $p)) (i32.const 4095)))
+            (if (i32.gt_u (local.get $off) (local.get $limit))
+              (then (drop (call $page (i64.and (i64.add (local.get $p) (i64.const 4096)) (i64.const -4096))))))
+            (i32.add (call $page (i64.and (local.get $p) (i64.const -4096))) (local.get $off)))
+          (func (export "step") (result i32)
+            (global.set $r7 (i64.const {IO})) (global.set $r4 (i64.const {IO}))
+            (call $push (i64.const {STOP})) (call $b{self.entry}) (i32.const {IO}))
+          (global (export "io") i32 (i32.const {IO}))''']))
+        cold = {target for edges in self.edges.values() for target in edges if target not in self.blocks}
+        for target in cold:
+            module.append(f'(func $b{target} (call $miss (i64.const {target})) unreachable)')
+        for n, (entry, block) in enumerate(self.blocks.items()):
+            module.append(f'(elem (i32.const {n}) $b{entry}) (func $b{entry} {amd64.LOCALS}')
+            for pc in block:
+                i = self.code[pc]
+                try:
+                    module.append(amd64.instruction(self, i))
+                except NotImplementedError:
+                    raise ValueError(f'Unsupported {pc:#x}: {i}') from None
+            if i.flow_control in (Flow.NEXT, Flow.CONDITIONAL_BRANCH):
+                module.append(f'(return_call $b{i.next_ip})')
+            module.append(')')
+        module.append(')')
+        subprocess.run(['wat2wasm', '--enable-tail-call', '-', '-o', path],
+                       input='\n'.join(module), text=True, check=True)
+
+
+def segment(offset, data):
+    offset += len(data) - len(data.lstrip(b'\0'))
+    encoded = ''.join(f'\\{b:02x}' for b in data.strip(b'\0'))
+    return f'(data (i32.const {offset}) "{encoded}")'

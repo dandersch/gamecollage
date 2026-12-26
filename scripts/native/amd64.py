@@ -16,7 +16,7 @@ LOAD = {1: 'i64.load8_u', 2: 'i64.load16_u', 4: 'i64.load32_u', 8: 'i64.load', 1
 STORE = {1: 'i64.store8', 2: 'i64.store16', 4: 'i64.store32', 8: 'i64.store', 16: 'v128.store'}
 ALU = {M.ADD: 'add', M.ADC: 'add', M.SUB: 'sub', M.SBB: 'sub', M.CMP: 'sub', M.NEG: 'sub',
        M.AND: 'and', M.TEST: 'and', M.OR: 'or', M.XOR: 'xor', M.IMUL: 'mul',
-       M.SHL: 'shl', M.SHR: 'shr_u', M.SAR: 'shr_s'}
+       M.SHL: 'shl', M.SHR: 'shr_u', M.SAR: 'shr_s', M.INC: 'add', M.DEC: 'sub'}
 VECTORS = {M.PXOR: 'v128.xor', M.XORPS: 'v128.xor', M.PAND: 'v128.and', M.ANDPS: 'v128.and',
            M.XORPD: 'v128.xor', M.ANDPD: 'v128.and', M.ORPD: 'v128.or', M.PADDW: 'i16x8.add',
            M.ADDPS: 'f32x4.add', M.MULPS: 'f32x4.mul', M.SUBPS: 'f32x4.sub', M.DIVPS: 'f32x4.div',
@@ -125,7 +125,7 @@ def live_flags(program):
     return writes
 
 
-def prelude(program, used):
+def prelude(program, used, sparse=None):
     program.flags = live_flags(program)
     # present.S stores the return address and caller's RSP in slots 1, 2.
     # XMM registers and flags are volatile across the SDL call. They do
@@ -138,9 +138,20 @@ def prelude(program, used):
     for name in 'czsop':
         yield f'(global ${name} (mut i32) (i32.const 0))'
     program.fmod = next((p for p in used if program.imports[p] in ('fmod', 'fmodf')), None)
-    if program.fmod:
+    if program.fmod or sparse:
         yield '(global $st0 (mut f64) (f64.const 0)) (global $st1 (mut f64) (f64.const 0))'
 
+    yield from sparse or address_space(program)
+    yield '''(func $push (param $x i64)
+        (global.set $r4 (i64.sub (global.get $r4) (i64.const 8)))
+        (i64.store (call $ptr (global.get $r4) (i32.const 4088)) (local.get $x)))
+      (func $pop (result i64)
+        (i64.load (call $ptr (global.get $r4) (i32.const 4088)))
+        (global.set $r4 (i64.add (global.get $r4) (i64.const 8))))'''
+    yield from host_calls(program, used)
+
+
+def address_space(program):
     # Compare the full pointer before narrowing it. Emit a few affine
     # windows (usually mappings, heap, stack), largest first for hot loads.
     yield '(func $project (export "project") (param $p i64) (result i32)'
@@ -158,13 +169,10 @@ def prelude(program, used):
       (func $jump (param $p i64)
         (if (i64.ge_u (i64.sub (local.get $p) (i64.const {program.base + program.start}))
                       (i64.const {program.end - program.start})) (then {extensions} unreachable))
-        (global.set $pc (i32.wrap_i64 (local.get $p))))
-      (func $push (param $x i64)
-        (global.set $r4 (i64.sub (global.get $r4) (i64.const 8)))
-        (i64.store (call $ptr (global.get $r4) (i32.const 4088)) (local.get $x)))
-      (func $pop (result i64)
-        (i64.load (call $ptr (global.get $r4) (i32.const 4088)))
-        (global.set $r4 (i64.add (global.get $r4) (i64.const 8))))'''
+        (global.set $pc (i32.wrap_i64 (local.get $p))))'''
+
+
+def host_calls(program, used):
     # Integer arguments: RDI, RSI, RDX, RCX, R8, R9, then the stack.
     params = [f'(global.get $r{i})' for i in (7, 6, 2, 1, 8, 9)]
     stack = [f'(i64.load (call $ptr (i64.add (global.get $r4) (i64.const {offset})) (i32.const 4088)))'
@@ -305,6 +313,8 @@ def arithmetic(p, i):
     op, size, flags = i.mnemonic, width(i, 0), p.flags[i.ip]
     if op == M.NEG:
         left, right = '(i64.const 0)', operand(p, i, 0)
+    elif op in (M.INC, M.DEC):
+        left, right = operand(p, i, 0), '(i64.const 1)'
     else:
         left, right = (operand(p, i, k) for k in (i.op_count - 2, i.op_count - 1))
     shift = op in (M.SHL, M.SAR, M.SHR)
@@ -334,9 +344,13 @@ def arithmetic(p, i):
         if flags & Flag.SF:
             code.append(f'(global.set $s (i64.lt_s {signed(size, result)} (i64.const 0)))')
         if flags & (Flag.CF | Flag.OF):
-            if shift or op == M.IMUL:
+            if op in (M.SHR, M.SAR, M.IMUL):
                 raise NotImplementedError
             carry = overflow = '(i32.const 0)'
+            if op == M.SHL:
+                bit = f'(i64.sub (i64.const {size*8}) {right})'
+                carry = f'(i32.and (i32.wrap_i64 (i64.shr_u {left} {bit})) (i32.const 1))'
+                overflow = f'(i32.xor {carry} (i64.lt_s {signed(size, result)} (i64.const 0)))'
             if ALU[op] in ('add', 'sub'):
                 sub = ALU[op] == 'sub'
                 x, y = (left, right) if sub else (result, left)
@@ -422,9 +436,31 @@ def vector(p, i):
         t = 'f32' if op == M.CVTTSS2SI else 'f64'
         b = scalar(i, b, t)
         return write(p, i, f'(i64.trunc_{t}_s {b})')
+    if op in (M.MOVMSKPS, M.MOVMSKPD):
+        lanes = 'i32x4' if op == M.MOVMSKPS else 'i64x2'
+        return write(p, i, f'(i64.extend_i32_u ({lanes}.bitmask {b}))')
     a = reg(i.op0_register)
     if op in VECTORS:
         result = f'({VECTORS[op]} {a} {b})'
+    elif op == M.CMPPS:
+        pred = i.immediate8 & 7
+        if pred in (3, 7):
+            result = f'(v128.or (f32x4.ne {a} {a}) (f32x4.ne {b} {b}))'
+        else:
+            result = f'(f32x4.{("eq", "lt", "le")[pred & 3]} {a} {b})'
+        if pred >= 4:
+            result = f'(v128.not {result})'
+    elif op in (M.MINPS, M.MAXPS):
+        # SSE takes the right operand for equal signed zeros and NaNs.
+        cmp = 'lt' if op == M.MINPS else 'gt'
+        result = f'(v128.bitselect {a} {b} (f32x4.{cmp} {a} {b}))'
+    elif op in (M.SQRTPS, M.RSQRTPS):
+        result = f'(f32x4.sqrt {b})'
+        if op == M.RSQRTPS:
+            result = f'(f32x4.div (f32x4.splat (f32.const 1)) {result})'
+    elif op == M.CVTPS2DQ:
+        rounded = f'(f32x4.nearest {b})'
+        result = f'(v128.bitselect (i32x4.trunc_sat_f32x4_s {rounded}) (i32x4.splat (i32.const -2147483648)) (f32x4.lt {rounded} (f32x4.splat (f32.const 2147483648))))'
     elif op in (M.PANDN, M.ANDNPS, M.ANDNPD):
         result = f'(v128.andnot {b} {a})'
     elif op in (M.MOVLHPS, M.MOVHLPS):
@@ -464,7 +500,7 @@ def vector(p, i):
     elif op in SHIFTS and i.op1_kind == Kind.IMMEDIATE8:
         result = f'({SHIFTS[op]} {a} (i32.const {i.immediate8}))'
     elif op in FLOAT or op in (M.CVTSI2SS, M.CVTSI2SD, M.CVTSS2SD, M.CVTSD2SS, M.COMISS, M.COMISD,
-                              M.UCOMISS, M.UCOMISD, M.CMPSS, M.CMPSD, M.SQRTSS, M.MINSS, M.MAXSS):
+                              M.UCOMISS, M.UCOMISD, M.CMPSS, M.CMPSD, M.SQRTSS, M.SQRTSD, M.MINSS, M.MAXSS):
         t = 'f32' if op in (M.CVTSI2SS, M.CVTSD2SS, M.COMISS, M.UCOMISS, M.CMPSS,
                             M.SQRTSS, M.MINSS, M.MAXSS) else FLOAT[op][:3] if op in FLOAT else 'f64'
         lanes = 'f32x4' if t == 'f32' else 'f64x2'
@@ -480,15 +516,17 @@ def vector(p, i):
             return f'''(global.set $z (i32.eqz (i32.or ({t}.lt {x} {y}) ({t}.gt {x} {y}))))
                 (global.set $p (i32.or ({t}.ne {x} {x}) ({t}.ne {y} {y})))
                 (global.set $c (i32.eqz ({t}.ge {x} {y}))) (global.set $s (i32.const 0)) (global.set $o (i32.const 0))'''
-        elif op in (M.CMPSS, M.CMPSD) and i.immediate8 in (1, 6):
+        elif op in (M.CMPSS, M.CMPSD) and i.immediate8 in (1, 2, 5, 6):
             y = scalar(i, b, t)
-            test = f'({t}.lt {x} {y})' if i.immediate8 == 1 else f'(i32.eqz ({t}.le {x} {y}))'
+            test = f'({t}.lt {x} {y})' if i.immediate8 & 1 else f'({t}.le {x} {y})'
+            if i.immediate8 >= 4:
+                test = f'(i32.eqz {test})'
             mask = f'(i32.sub (i32.const 0) {test})'
             if t == 'f32':
                 return write(p, i, f'(i32x4.replace_lane 0 {a} {mask})')
             return write(p, i, f'(i64x2.replace_lane 0 {a} (i64.extend_i32_s {mask}))')
-        elif op == M.SQRTSS:
-            value = f'(f32.sqrt {scalar(i, b, t)})'
+        elif op in (M.SQRTSS, M.SQRTSD):
+            value = f'({t}.sqrt {scalar(i, b, t)})'
         elif op in (M.MINSS, M.MAXSS):
             y = scalar(i, b, t)
             test = 'lt' if op == M.MINSS else 'gt'
@@ -511,8 +549,19 @@ def scalar(i, value, t):
 
 def instruction(p, i):
     op = i.mnemonic
-    if op in (M.NOP, M.ENDBR64):
+    if op in (M.NOP, M.ENDBR64, M.PREFETCHT0, M.MFENCE):
         return ''
+    if hasattr(p, 'mxcsr'):
+        if op == M.STMXCSR:
+            return write(p, i, '(global.get $mxcsr)')
+        if op == M.LDMXCSR:
+            return f'(global.set $mxcsr {operand(p, i, 0)})'
+        if op == M.FLD and i.op0_kind == Kind.MEMORY and width(i, 0) == 8:
+            return f'(global.set $st0 (f64.reinterpret_i64 {operand(p, i, 0)}))'
+        if op == M.FSQRT:
+            return '(global.set $st0 (f64.sqrt (global.get $st0)))'
+        if op == M.FSTP and i.op0_kind == Kind.MEMORY and width(i, 0) == 8:
+            return write(p, i, '(i64.reinterpret_f64 (global.get $st0))')
     # GCC inlines a two-slot x87 remainder loop with a libm fallback.
     # The host returns the full remainder so C2 (try again) is always clear.
     if p.fmod and op == M.FLD and i.op0_kind == Kind.MEMORY and width(i, 0) == 4:
@@ -552,6 +601,8 @@ def instruction(p, i):
         return f'(call $push {operand(p, i, 0)})'
     if op == M.POP and i.op0_kind == Kind.REGISTER:
         return put(i.op0_register, '(call $pop)')
+    if op == M.LEAVE:
+        return '(global.set $r4 (global.get $r5)) (global.set $r5 (call $pop))'
     if op == M.LEA:
         return put(i.op0_register, address(p, i))
     if op in (M.MOV, M.MOVZX, M.MOVSX, M.MOVSXD):
@@ -568,6 +619,23 @@ def instruction(p, i):
         return put(R.EAX if op == M.CWDE else R.RAX, signed(2 if op == M.CWDE else 4, reg(R.RAX)))
     if op in ALU and (op != M.IMUL or i.op_count >= 2):
         return arithmetic(p, i)
+    # No host thread can run in the middle of a lifted instruction.
+    if op in (M.XCHG, M.XADD) and not p.flags[i.ip] and i.op1_kind == Kind.REGISTER:
+        value = operand(p, i, 1)
+        if op == M.XADD:
+            value = f'(i64.add (local.get $a) {value})'
+        return f'''(local.set $a {operand(p, i, 0)}) {write(p, i, value)}
+            {put(i.op1_register, '(local.get $a)')}'''
+    if op == M.CMPXCHG and not (p.flags[i.ip] & ~Flag.ZF):
+        ax = {1: R.AL, 2: R.AX, 4: R.EAX, 8: R.RAX}[width(i, 0)]
+        return f'''(local.set $a {operand(p, i, 0)}) (global.set $z (i64.eq {reg(ax)} (local.get $a)))
+            (if (global.get $z) (then {write(p, i, operand(p, i, 1))}) (else {put(ax, '(local.get $a)')}))'''
+    if op == M.CMPXCHG16B:
+        return f'''(local.set $a (i64x2.extract_lane 0 {operand(p, i, 0)}))
+            (local.set $b (i64x2.extract_lane 1 {operand(p, i, 0)}))
+            (global.set $z (i32.and (i64.eq (global.get $r0) (local.get $a)) (i64.eq (global.get $r2) (local.get $b))))
+            (if (global.get $z) (then {write(p, i, '(i64x2.replace_lane 1 (i64x2.splat (global.get $r3)) (global.get $r1))')})
+              (else (global.set $r0 (local.get $a)) (global.set $r2 (local.get $b))))'''
     if op in (M.MUL, M.IMUL) and width(i, 0) == 1 and not p.flags[i.ip]:
         a, b = reg(R.AL), operand(p, i, 0)
         if op == M.IMUL:
@@ -581,17 +649,27 @@ def instruction(p, i):
         return divide(p, i)
     if op == M.NOT:
         return write(p, i, f'(i64.xor {operand(p, i, 0)} (i64.const -1))')
-    if op == M.BSR:
-        index = '(i64.sub (i64.const 63) (i64.clz (local.get $b)))'
+    if op == M.TZCNT and width(i, 0) == 4:
+        return f'''(local.set $b {operand(p, i, 1)}) (global.set $c (i64.eqz (local.get $b)))
+            (global.set $z (i32.and (i32.wrap_i64 (local.get $b)) (i32.const 1)))
+            {write(p, i, '(i64.extend_i32_u (i32.ctz (i32.wrap_i64 (local.get $b))))')}'''
+    if op in (M.BSR, M.BSF):
+        index = '(i64.sub (i64.const 63) (i64.clz (local.get $b)))' if op == M.BSR else '(i64.ctz (local.get $b))'
         return f'''(local.set $b {operand(p, i, 1)}) (global.set $z (i64.eqz (local.get $b)))
             (if (i32.eqz (global.get $z)) (then {write(p, i, index)}))'''
-    if op in (M.BT, M.BTR) and i.op0_kind == Kind.REGISTER:
+    if op in (M.BT, M.BTR, M.BTS, M.BTC) and i.op0_kind == Kind.REGISTER:
         bit = f'(i64.and {operand(p, i, 1)} (i64.const {8 * width(i, 0) - 1}))'
         a = operand(p, i, 0)
         test = f'(global.set $c (i32.and (i32.wrap_i64 (i64.shr_u {a} {bit})) (i32.const 1)))'
         if op == M.BTR:
             test += write(p, i, f'(i64.and {a} (i64.rotl (i64.const -2) {bit}))')
+        if op in (M.BTS, M.BTC):
+            fn = 'or' if op == M.BTS else 'xor'
+            test += write(p, i, f'(i64.{fn} {a} (i64.shl (i64.const 1) {bit}))')
         return test
+    if op in (M.ROL, M.ROR) and not p.flags[i.ip] and width(i, 0) == 4:
+        fn = 'rotl' if op == M.ROL else 'rotr'
+        return write(p, i, f'(i64.extend_i32_u (i32.{fn} (i32.wrap_i64 {operand(p, i, 0)}) (i32.wrap_i64 {operand(p, i, 1)})))')
     if op in (M.ROL, M.ROR) and not p.flags[i.ip] and width(i, 0) == 8:
         fn = 'rotl' if op == M.ROL else 'rotr'
         return write(p, i, f'(i64.{fn} {operand(p, i, 0)} {operand(p, i, 1)})')
@@ -600,6 +678,15 @@ def instruction(p, i):
         count = (i.immediate8 if op == M.ROL else -i.immediate8) % bits
         a = operand(p, i, 0)
         return write(p, i, f'(i64.or (i64.shl {a} (i64.const {count})) (i64.shr_u {a} (i64.const {bits-count})))')
+    if op == M.CMPSB and i.has_repe_prefix and not p.flags[i.ip] & ~(Flag.CF | Flag.ZF):
+        return '''(block (loop (br_if 1 (i64.eqz (global.get $r1)))
+            (local.set $a (i64.load8_u (call $ptr (global.get $r6) (i32.const 4095))))
+            (local.set $b (i64.load8_u (call $ptr (global.get $r7) (i32.const 4095))))
+            (global.set $r6 (i64.add (global.get $r6) (i64.const 1)))
+            (global.set $r7 (i64.add (global.get $r7) (i64.const 1)))
+            (global.set $r1 (i64.sub (global.get $r1) (i64.const 1)))
+            (global.set $c (i64.lt_u (local.get $a) (local.get $b)))
+            (global.set $z (i64.eq (local.get $a) (local.get $b))) (br_if 0 (global.get $z))))'''
     if i.is_string_instruction and op in (M.MOVSW, M.MOVSQ, M.MOVSD, M.STOSQ):
         # The System V ABI requires the direction flag clear at calls. An
         # explicit STD elsewhere in the code is an unsupported instruction.
