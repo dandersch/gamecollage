@@ -88,6 +88,7 @@ static void snapshot(uint32_t base) {
         int32_t *upper;
         uint16_t flags[384];
         int32_t letters[384];
+        char names[32][32];
     } locale __attribute__((aligned(4096)));
     memcpy(locale.flags, *__ctype_b_loc() - 128, sizeof locale.flags);
     memcpy(locale.letters, *__ctype_toupper_loc() - 128, sizeof locale.letters);
@@ -98,8 +99,11 @@ static void snapshot(uint32_t base) {
     save(out, header, sizeof header);
     save(out, registers, sizeof registers);
     for (unsigned i = 0; i < nkeys; ++i) {
-        SDL_Keycode sym = SDL_GetKeyFromScancode(codes[i]);
-        save(out, &sym, sizeof sym);
+        const char *name = SDL_GetScancodeName(codes[i]);
+        check(strlen(name) < sizeof locale.names[i], "key name too long");
+        strcpy(locale.names[i], name);
+        uint32_t key[] = {SDL_GetKeyFromScancode(codes[i]), (uintptr_t)locale.names[i]};
+        save(out, key, sizeof key);
     }
     char line[1024], perms[5];
     uintptr_t lo, hi;

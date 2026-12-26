@@ -66,11 +66,10 @@ def record(root, recorder, scene, work):
             with (work / 'snapshot.bin').open('rb') as f:
                 base, pixels, w, h, ticks, held, classes, upper = struct.unpack('<8I', f.read(32))
                 regs = struct.unpack('<64Q', f.read(512))
-                syms = struct.unpack(f'<{len(keys)}i', f.read(len(keys) * 4))
+                syms = {k: [controls[k], *struct.unpack('<iI', f.read(8))] for k in keys}
                 image = f.read()
             state = dict(width=w, height=h, ticks=ticks, held=held, pixels=pixels,
-                         classes=classes, upper=upper,
-                         keys={k: [controls[k], sym] for k, sym in zip(keys, syms)},
+                         classes=classes, upper=upper, keys=syms,
                          watch={k: [base + p, n] for k, (p, n) in watch.items()})
         # Keep digests, not a movie, for the comparison. Hash every byte of
         # the watched objects including internal pointers and padding.

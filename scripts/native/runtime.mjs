@@ -30,6 +30,9 @@ export function restore(module, image, state) {
     bytes.copyWithin(to, from, from + length);
     return to;
   }
+  function string(p) {
+    return new TextDecoder().decode(bytes.subarray(p, p + lib.strlen(p)));
+  }
 
   // SDL2 LP64 surface layout. The original renderer writes indexed pixels.
   // Reproduce SDL's INDEX8 -> RGB888 conversion, including subrect pitches.
@@ -79,6 +82,16 @@ export function restore(module, image, state) {
         if (!bytes[a] || bytes[a] !== bytes[b]) return bytes[a] - bytes[b];
       }
     },
+    strncasecmp(a, b, n) {
+      const lower = c => c >= 65 && c <= 90 ? c + 32 : c;
+      for (let i = 0; i < n; i++) {
+        touch(a + i, 1);
+        touch(b + i, 1);
+        const diff = lower(bytes[a + i]) - lower(bytes[b + i]);
+        if (diff || !bytes[a + i]) return diff;
+      }
+      return 0;
+    },
     strlen(p) {
       const end = bytes.indexOf(0, p);
       if (end === -1) throw Error("Unterminated string");
@@ -87,17 +100,18 @@ export function restore(module, image, state) {
     },
     strtol(p, end, base) {
       if (end || base !== 10) throw Error("Expected a decimal integer");
-      const text = new TextDecoder().decode(bytes.subarray(p, p + lib.strlen(p)));
-      return Number.parseInt(text, 10) || 0;
+      return Number.parseInt(string(p), 10) || 0;
     },
     __ctype_b_loc() { return state.classes; },
     __ctype_toupper_loc() { return state.upper; },
-    __snprintf_chk(p, max, flag, size, format, number) {
-      touch(format, 3);
-      if (bytes[format] !== 37 || bytes[format + 1] !== 100 || bytes[format + 2] || max > size) {
-        throw Error("Expected a bounded %d conversion");
-      }
-      const text = String(number), n = Math.min(max - 1, text.length);
+    __snprintf_chk(p, max, flag, size, format, a, b) {
+      const fmt = string(format);
+      if ((max >>> 0) > (size >>> 0)) throw Error("Invalid printf size");
+      let text;
+      if (fmt === "%d") text = String(a);
+      else if (fmt === "%-11s- %s") text = `${string(a).padEnd(11)}- ${string(b)}`;
+      else throw Error(`Unsupported format: ${fmt}`);
+      const n = Math.min(max - 1, text.length);
       touch(p, n + 1);
       for (let i = 0; i < n; i++) bytes[p + i] = text.charCodeAt(i);
       if (max) bytes[p + n] = 0;
@@ -105,6 +119,11 @@ export function restore(module, image, state) {
     },
     SDL_GetTicks() { return ++ticks; },
     SDL_Delay(n) { ticks += n; },
+    SDL_GetScancodeName(code) {
+      const key = keys.find(([c]) => code === c);
+      if (!key) throw Error(`Unknown scancode: ${code}`);
+      return key[2];
+    },
     SDL_PollEvent(p) {
       const diff = held ^ want;
       if (!diff || !p) return Number(!!diff);
@@ -156,11 +175,17 @@ export function restore(module, image, state) {
     touch(p, n);
     return bytes.subarray(p, p + n);
   });
+  function sample([name, offset, scale = 1]) {
+    const [addr, size] = state.watch[name];
+    if (offset < 0 || offset + 4 > size || offset % 4 || !scale) throw Error(`Bad metric: ${name}`);
+    return (read(addr + offset) | 0) / scale;
+  }
   return {
     watch,
     coverage: bytes.subarray(0, 0x100000),
     get ticks() { return ticks; },
-    get ended() { return !!state.playing && !read(state.watch[state.playing][0]); },
+    get ended() { return !!state.playing && !sample(state.playing); },
+    get metric() { return sample(state.metric); },
     get pixels() {
       if (!pixels) throw Error("No frame submitted");
       touch(pixels, width * height * 4);

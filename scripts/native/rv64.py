@@ -1,6 +1,7 @@
 """Lift RV64 Linux basic blocks to Wasm. The browser never decodes instructions."""
 
 import re
+import struct
 import subprocess
 
 from record import MEMORY_MB
@@ -51,6 +52,12 @@ def read(binary):
     # Unwind ranges also find address-taken functions with no direct caller.
     frames = subprocess.check_output(['readelf', '-wf', binary], text=True)
     entries = {int(pc, 16) for pc in re.findall(r' FDE .* pc=(\w+)\.\.', frames)}
+    # objdump resolves PC-relative address materialization. A load can
+    # instead reference a GOT slot relocated by the Linux dynamic loader.
+    relocs = subprocess.check_output(['readelf', '-Wr', binary], text=True)
+    relative = {int(p, 16): int(v, 16) for p, v in re.findall(
+        r'([0-9a-f]+)\s+\w+\s+R_RISCV_RELATIVE\s+([0-9a-f]+)', relocs)}
+    references = {}
     code = {}
     for line in text.split('Disassembly of section .text:')[1].splitlines():
         match = re.match(r'\s*([0-9a-f]+):\s+([0-9a-f]+)\s+(\S+)(?:\s+(\S+))?', line)
@@ -65,16 +72,46 @@ def read(binary):
             entries.add(int(args[-1], 16))
         if op in BRANCH or op in ('jal', 'jalr'):
             entries.add(after)
+        ref = re.search(r'# ([0-9a-f]+) ', line)
+        if ref and op in ('addi', 'ld'):
+            p = int(ref[1], 16)
+            references[pc] = relative.get(p, 0) if op == 'ld' else p
+
+    # A switch can enter in the middle of an otherwise straight-line block.
+    # GCC emits tables of signed 32-bit displacements from their own base.
+    sections = subprocess.check_output(['readelf', '-SW', binary], text=True)
+    section = re.search(r'\.rodata\s+PROGBITS\s+(\w+)\s+(\w+)\s+(\w+)', sections)
+    ro, data = 0, b''
+    if section:
+        ro, offset, size = (int(x, 16) for x in section.groups())
+        with open(binary, 'rb') as f:
+            f.seek(offset)
+            data = f.read(size)
+    callbacks = {}
+    for pc, target in references.items():
+        if target in code:
+            callbacks[pc] = [target]
+        elif ro <= target < ro + len(data):
+            table = []
+            for i in range(target - ro, len(data) - 3, 4):
+                dest = target + struct.unpack_from('<i', data, i)[0]
+                if dest not in code:
+                    break
+                table.append(dest)
+            if len(table) >= 2:
+                callbacks[pc] = table
+        entries.update(callbacks.get(pc, ()))
     blocks = {}
     for pc in code:
         if not blocks or pc in entries:
             block = blocks[pc] = []
         block.append(pc)
-    return code, blocks, imports
+    return code, blocks, imports, callbacks
 
 
-def closure(code, blocks, hits):
-    """Keep both arms and direct calls. Traces supply targets of indirect transfers."""
+def closure(program, hits):
+    """Follow both arms, calls and addresses of callbacks in reachable code."""
+    code, blocks, _, callbacks = program
     keep = set()
     pending = list(hits)
     while pending:
@@ -82,6 +119,8 @@ def closure(code, blocks, hits):
         if pc in keep or pc not in blocks:
             continue
         keep.add(pc)
+        for p in blocks[pc]:
+            pending.extend(callbacks.get(p, ()))
         op, args, after = code[blocks[pc][-1]]
         if op in BRANCH or op == 'jal':
             pending.append(int(args[-1], 16))
@@ -172,7 +211,7 @@ def instruction(pc, op, args, link):
 
 
 def lift(program, base, regs, path, keep=None):
-    code, blocks, imports = program
+    code, blocks, imports, _ = program
     profile = keep is None
     if profile:
         keep = blocks.keys()
@@ -189,7 +228,7 @@ def lift(program, base, regs, path, keep=None):
     for target in sorted(used):
         if imports[target] != 'SDL_RenderPresent':
             module.append(f'(import "lib" "{imports[target]}" (func $api{target} '
-                          '(param i32 i32 i32 i32 i32 i32) (result i32)))')
+                          '(param i32 i32 i32 i32 i32 i32 i32 i32) (result i32)))')
     # Direct jumps become tail calls. A table indexed by halfword handles
     # returns, switch tables and function pointers without a JS trampoline.
     mark = '(i32.store8 (local.get $tag) (i32.const 2))' if profile else ''
@@ -212,7 +251,7 @@ def lift(program, base, regs, path, keep=None):
     for i, reg in enumerate(regs):
         name = f'x{i}' if i < 32 else f'f{i-32}'
         module.append(f'(global ${name} (mut i64) (i64.const {reg}))')
-    params = ' '.join(f'(i32.wrap_i64 (global.get $x{i}))' for i in range(10, 16))
+    params = ' '.join(f'(i32.wrap_i64 (global.get $x{i}))' for i in range(10, 18))
     for target in sorted(used):
         module.append(f'(func $b{target} (global.set $pc (i32.wrap_i64 (global.get $x1)))')
         if imports[target] != 'SDL_RenderPresent':
