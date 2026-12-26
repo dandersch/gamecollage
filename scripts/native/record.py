@@ -209,7 +209,7 @@ def record(root, recorder, scene, work, arch):
         if gl:
             (work / 'last.bgra').rename(work / f'frame-{i}.bgra')
         # Keep digests, not a movie. After the initial OpenGL framebuffer
-        # compare the stream of draws and bindings rather than the rasterizer.
+        # compare draws, bindings and uniforms rather than the rasterizer.
         path = work / 'frames.bin'
         frames = []
         length = sum(span[1] for span in watch.values())

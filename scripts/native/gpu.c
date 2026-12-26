@@ -319,21 +319,56 @@ void *gpu_pixels(int w, int h) {
 
 // Compare what the native renderer submitted, independently of differences
 // in triangle rasterization and filtering between Mesa and the browser.
-static uint32_t draws[4096 * (9 + UNITS * 2)], count;
+static uint32_t commands[4096 * (9 + UNITS * 2)], count;
+
+// The same objects can be drawn in the same order with a different camera
+// or transform. Interleave uniform writes with draws, preserving float bits.
+static void uniform(GLint loc, GLsizei n, GLboolean transpose, const void *value, unsigned words) {
+    if (loc == -1) return;
+    require(n == 1 && !transpose, "uniform array or transpose");
+    require(count + 4 + words <= sizeof commands / sizeof *commands, "too many uniforms");
+    commands[count++] = UINT32_MAX; // Not a primitive mode.
+    commands[count++] = integer(GL_CURRENT_PROGRAM);
+    commands[count++] = loc;
+    commands[count++] = words;
+    memcpy(commands + count, value, words * sizeof *commands);
+    count += words;
+}
+
+void glUniform1i(GLint loc, GLint value) {
+    uniform(loc, 1, GL_FALSE, &value, 1);
+    REAL(glUniform1i)(loc, value);
+}
+
+void glUniform4fv(GLint loc, GLsizei n, const GLfloat *value) {
+    uniform(loc, n, GL_FALSE, value, 4);
+    REAL(glUniform4fv)(loc, n, value);
+}
+
+void glUniformMatrix3fv(GLint loc, GLsizei n, GLboolean transpose, const GLfloat *value) {
+    uniform(loc, n, transpose, value, 9);
+    REAL(glUniformMatrix3fv)(loc, n, transpose, value);
+}
+
+void glUniformMatrix4fv(GLint loc, GLsizei n, GLboolean transpose, const GLfloat *value) {
+    uniform(loc, n, transpose, value, 16);
+    REAL(glUniformMatrix4fv)(loc, n, transpose, value);
+}
+
 static void draw(GLenum mode, GLint first, GLsizei n, GLenum type) {
-    require(count + 9 + units * 2 <= sizeof draws / sizeof *draws, "too many draws");
+    require(count + 9 + units * 2 <= sizeof commands / sizeof *commands, "too many draws");
     uint32_t call[] = {mode, first, n, type, integer(GL_TEXTURE_BINDING_2D),
                        integer(GL_ARRAY_BUFFER_BINDING), integer(GL_ELEMENT_ARRAY_BUFFER_BINDING)};
-    memcpy(draws + count, call, sizeof call);
+    memcpy(commands + count, call, sizeof call);
     count += sizeof call / sizeof *call;
     if (nprog) {
-        draws[count++] = integer(GL_CURRENT_PROGRAM);
-        draws[count++] = integer(GL_VERTEX_ARRAY_BINDING);
+        commands[count++] = integer(GL_CURRENT_PROGRAM);
+        commands[count++] = integer(GL_VERTEX_ARRAY_BINDING);
         for (unsigned i = 0; i < units; ++i) {
             GLint pair[2];
             bindings(i, pair);
-            draws[count++] = pair[0];
-            draws[count++] = pair[1];
+            commands[count++] = pair[0];
+            commands[count++] = pair[1];
         }
     }
 }
@@ -353,8 +388,8 @@ void gpu_trace(FILE *out) {
     // entire approach in the driver's command queue before the readback.
     if (nprog) glFinish();
     if (out) {
-        uint32_t size = count * sizeof *draws;
-        require(fwrite(&size, 4, 1, out) == 1 && fwrite(draws, 1, size, out) == size, "trace failed");
+        uint32_t size = count * sizeof *commands;
+        require(fwrite(&size, 4, 1, out) == 1 && fwrite(commands, 1, size, out) == size, "trace failed");
     }
     count = 0;
 }

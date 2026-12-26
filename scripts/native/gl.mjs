@@ -13,6 +13,7 @@ export function graphics(initial, data, gl, heap) {
   const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
   const width = s.programs ? 9 + 2 * s.units.length : 7;
   const commands = new Uint32Array(4096 * width);
+  const values = new Float32Array(commands.buffer);
   let count = 0, submitted = 0;
   const u = {};
   s.attributes ??= [];
@@ -193,6 +194,12 @@ export function graphics(initial, data, gl, heap) {
     const { locations } = pipeline();
     const field = s.programs[s.program].uniforms[loc];
     require(n === 1 && !transpose && field?.[2].length === value.length, `uniform ${s.program}/${loc}`);
+    // Match gpu.c in submission order. Restoring a program on first link
+    // isn't a guest write and must not add anything to the trace.
+    require(count + 4 + value.length <= commands.length, "too many uniforms");
+    commands.set([0xffffffff, s.program, loc, value.length], count);
+    (value.length === 1 ? commands : values).set(value, count + 4);
+    count += 4 + value.length;
     field[2] = value;
     if (gl) upload(locations[loc], value);
   }
