@@ -143,7 +143,8 @@ def scene_build(linux, dest, game, scene, arch):
                'See Source & licenses in the collection for corresponding source and build scripts.']
     for package in game['packages']:
         notices.append((linux / 'root/usr/share/doc' / package / 'copyright').read_text())
-    notices.append(Path('/usr/share/common-licenses/GPL-2').read_text())
+    for path in sorted(set(re.findall(r'/usr/share/common-licenses/[\w-]+(?:\.\d+)*', '\n'.join(notices)))):
+        notices.append(Path(path).read_text())
     (out / 'data/licenses.txt').write_text('\n\n'.join(notices))
     return dict(id=name, title=scene['title'], game=scene['game'], entry=name, hint=state['hint'], portable=True,
                 sound=openal or bool(state.get('effects')), goal=scene['goal'], axis=0, target=scene['target'],
@@ -194,9 +195,26 @@ def main():
         for name in ['scripts/slices/blocks.mjs', 'scripts/slices/compose.mjs', 'scripts/slices/check.sh',
                      'scripts/slices/probe.js', 'scripts/slices/check.js', 'web/bridge.js', 'web/slices', 'docs/native.md']:
             archive.add(root / name, name)
-        for file in sorted((linux / 'source').iterdir()):
-            if file.is_file() and not file.is_symlink() and file.name.endswith(('.tar.gz', '.tar.xz', '.dsc')):
+        # The shared sysroot contains other games too. A single source
+        # package can build multiple executables (Neverball and Neverputt).
+        packages = {pkg for pair in config['pairs'] for scene in pair['scenes']
+                    for pkg in config['games'][scene['game']]['packages']}
+        for dsc in sorted((linux / 'source').glob('*.dsc')):
+            if dsc.is_symlink():
+                continue
+            desc = dsc.read_text()
+            binaries = re.search(r'^Binary: (.+)$', desc, re.M)[1].split(', ')
+            if not packages.intersection(binaries):
+                continue
+            packages.difference_update(binaries)
+            archive.add(dsc, f'debian/{dsc.name}')
+            for name in re.findall(r'^ [0-9a-f]{64} \d+ (\S+)$', desc, re.M):
+                file = dsc.with_name(name)
+                if file.is_symlink() or not file.is_file():
+                    raise ValueError(f'Missing source file: {name}')
                 archive.add(file, f'debian/{file.name}')
+        if packages:
+            raise ValueError(f'Missing source packages: {sorted(packages)}')
         for pair in config['pairs']:
             for scene in pair['scenes']:
                 archive.add(dest / 'scenes' / scene['id'] / 'data/licenses.txt', f'licenses/{scene["id"]}.txt')
