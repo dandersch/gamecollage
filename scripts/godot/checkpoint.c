@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 #include <xmmintrin.h>
@@ -75,6 +76,27 @@ static _Thread_local int armed;
 static unsigned char *io;
 static char keys[9] = "00000000";
 static _Atomic(FILE *) exchange;
+
+// Godot's RandomPCG::randomize uses both Unix seconds and elapsed usec.
+// Independent generators don't inherit the main GDScript seed.
+int gettimeofday(struct timeval *tv, void *tz) {
+    uint64_t t = nanos;
+    tv->tv_sec = 1700000000 + t / 1000000000;
+    tv->tv_usec = t % 1000000000 / 1000;
+    return 0;
+}
+
+// The pinned dummy audio driver sleeps between 4096-sample mixes. The
+// translated game has no device thread: only the main loop issues sound
+// events. Park the desktop mixer at its next buffer boundary as well, or
+// it can consume random numbers and retire voices between two game ticks.
+int nanosleep(const struct timespec *delay, struct timespec *remaining) {
+    int result = syscall(SYS_nanosleep, delay, remaining);
+    if (!delay->tv_sec && delay->tv_nsec == (4096LL * 1000000 / 44100) * 1000 && gettid() != getpid()) {
+        while (nanos) pause();
+    }
+    return result;
+}
 
 #ifdef CAPTURE_X11
 #include <X11/Xlib.h>
@@ -160,9 +182,8 @@ static void frame(void *page) {
 
 static void checkpoint(clockid_t id) {
     armed = 0;
-    struct timespec now;
-    syscall(SYS_clock_gettime, id, &now);
-    nanos = now.tv_sec * 1000000000ULL + now.tv_nsec;
+    if (id != CLOCK_MONOTONIC_RAW) abort();
+    nanos = 1000000000ULL;
     // We intercepted the next frame's first clock read. Undo the one
     // increment already executed so the wrapper can enter at the prologue.
     if (!exchange || *depth != 1) abort();
@@ -193,5 +214,12 @@ int clock_gettime(clockid_t id, struct timespec *out) {
     void *stack[4];
     if (armed && backtrace(stack, 4) == 4 && stack[2] == (unsigned char *)iteration + 58)
         checkpoint(id);
+    // The fixed-fps player uses this clock for elapsed time. Don't count
+    // disk loading, camera capture or a user's pause as game time. Leave
+    // libc's startup and timed waits on their own clocks until the cut.
+    if (id == CLOCK_MONOTONIC_RAW) {
+        *out = (struct timespec){.tv_sec=1};
+        return 0;
+    }
     return syscall(SYS_clock_gettime, id, out);
 }
