@@ -3,10 +3,10 @@ import {machine} from '../native/sparse.mjs';
 // Two input axes, one slot per body or trigger, audio cues, camera and phase counters.
 export const stride = 12, cameraWords = 11;
 
-export function start(module, length) {
-  const {memory, io, step, wakes} = machine(module);
+export function start(module, length, prepare, tick = 0) {
+  const guest = machine(module, prepare);
+  const {memory, io, step, wakes} = guest;
   const state = new Float32Array(memory.buffer, io.value, length);
-  let tick = 0;
   function advance(keys) {
     state[0] = (keys & 1) - (keys >> 1 & 1);
     state[1] = (keys >> 2 & 1) - (keys >> 3 & 1);
@@ -18,6 +18,8 @@ export function start(module, length) {
       throw Error(`Unity frame ${tick}: unexpected callback counts ${state.slice(-4)}`);
     return state;
   }
+  advance.guest = guest;
+  advance.frame = () => state;
   advance.wakes = wakes;
   return advance;
 }

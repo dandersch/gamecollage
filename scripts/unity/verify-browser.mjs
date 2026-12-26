@@ -375,6 +375,9 @@ try {
   assert.equal(browser('is', 'visible', '#swap').trim(), 'false');
   assert.equal(browser('is', 'visible', '#look'), graphics);
   if (['native', 'bowling', 'squash'].includes(first)) {
+    const saved = JSON.parse(browser('eval', `JSON.parse(document.querySelector('#data').textContent).saved`));
+    assert.equal(saved.tick, paused.tick);
+    assert.ok(saved.delta && !saved.inputs);
     check[first](paused.tick);
   } else if (first === 'kapara') {
     assert.ok(paused.tick < 652, 'save before the two native input paths split');

@@ -266,7 +266,7 @@ class Trace:
         module.extend(amd64.prelude(self, [], [f'''
           (global $pc (export "pc") (mut i64) (i64.const 0))
           (global $budget (mut i32) (i32.const 0))
-          (global $mxcsr (mut i64) (i64.const {self.mxcsr}))
+          (global $mxcsr (export "mxcsr") (mut i64) (i64.const {self.mxcsr}))
           (func $jump (param $p i64) (global.set $pc (local.get $p)))
           (func $run
             (if (i64.eq (global.get $pc) (i64.const {STOP})) (then return))
@@ -285,7 +285,7 @@ class Trace:
           (global (export "io") i32 (i32.const {IO}))''']))
         if self.worker:
             for key in SAVED:
-                module.append(f'(global $saved_{key} (mut i64) (i64.const {self.worker[key]}))')
+                module.append(f'(global $saved_{key} (export "saved_{key}") (mut i64) (i64.const {self.worker[key]}))')
             module.append('''(global $working (mut i32) (i32.const 0))
                 (global $wakes (export "wakes") (mut i32) (i32.const 0))
                 (func $switch (local $tmp i64)''')

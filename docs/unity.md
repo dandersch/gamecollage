@@ -63,8 +63,8 @@ stay under `.cache/unity/`.
 and coast to see the second collision push you off the island. Press **R**
 and hold **W + D** to escape. Or select **Wave 2** and hold **W** to pick
 up the growth potion. **M** saves a standalone HTML file. Reopening it
-replays the input history from frame 186 in a fresh Wasm instance, rebuilding
-both threads and the solver before you steer again.
+restores the solver, both stacks and the parked worker's registers directly
+at the saved frame. You can steer immediately, with no input replay.
 
 On x86-64 Linux, use a recent Node.js and Chromium with Wasm tail calls.
 The build needs permission to inspect its own stopped child via `/proc`
@@ -170,8 +170,8 @@ at any point in the 3.4-second throw. Unity samples steering every 20 ms.
 A tap that starts and ends between steps lasts one tick. Try a light touch:
 holding a direction from release can send the ball into the gutter.
 **F1** switches games, preserving both Wasm instances. **M** saves the
-active module and input history. Reopening a save replays that history,
-then accepts new input.
+active module and a compressed memory delta from its initial state. Even
+when you save again, the new file needs only that module and one delta.
 
 The dispatcher discovery, worker scheduling and x86 compiler are shared.
 The probe also recognizes `Keyboard.current` reads of A, D and Space via
@@ -189,7 +189,7 @@ chooses the clip, pitch and gain, including overlapping impacts on the same
 tick. Each frame has room for 32 triples; overflow fails the capture. The
 browser uses the [same Web Audio voices](../scripts/native/openal.mjs) as
 the OpenAL cuts, with synthesized effects in place of the recordings.
-Restoring a save or repairing a missed step silently replays past inputs.
+Restoring a save and retracing a missed step both suppress past sounds.
 The browser check compares nonempty voice starts with the x86 pitch and
 gain words during play and after restoring a save.
 

@@ -280,9 +280,9 @@ export async function mount(data, save, restore) {
   $('#play').onclick = resume;
   $('#pause').onclick = pause;
   $('#retry').onclick = () => select(start);
-  $('#save').onclick = () => {
+  $('#save').onclick = async () => {
     pause();
-    save({...cut, saved:game.state});
+    save({...cut, saved:game.freeze ? await game.freeze() : game.state});
   };
   if (window.Clip) {
     window.saveMoment = () => $('#save').click();

@@ -23,13 +23,12 @@ export function observe(state, frame, stage, sound) {
   state.spawned = frame[4];
 }
 
-export function start(module, prepare) {
-  const guest = machine(module);
-  prepare?.(guest);
+export function start(module, prepare, offset = 0) {
+  const guest = machine(module, prepare);
   const {memory, io, step, wakes} = guest;
   const input = new Uint32Array(memory.buffer, io.value, 1);
   const state = new Float32Array(memory.buffer, io.value + 4, 1023);
-  let tick = 70;
+  let tick = 70 + offset*2;
   function advance(keys) {
     input[0] = keys;
     step();
@@ -39,6 +38,8 @@ export function start(module, prepare) {
       throw Error(`Invalid Godot observation at physics tick ${tick}`);
     return state.subarray(0, length);
   }
+  advance.guest = guest;
+  advance.frame = () => state.subarray(0, 6 + state[3]*stride);
   advance.wakes = wakes;
   return advance;
 }
