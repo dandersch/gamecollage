@@ -129,10 +129,12 @@ or shrink the slice again.
    It checks selected game objects and the clock on every frame, plus exact
    SDL texture bytes or the ordered OpenGL draw signatures (mode, offset,
    count, type and bound object IDs). OpenMRac also checks the program,
-   vertex array and texture units at each draw, and the order, parameters
-   and float bits of the supported OpenAL commands. It restores a fresh
-   instance from a new cut twice per branch. Only then does `compose.mjs`
-   pack the site.
+   vertex array and texture units at each draw. The trace includes each
+   shader uniform write in order, with the exact float bits of vectors and
+   matrices. The same draws can otherwise hide a wrong camera transform.
+   The compiler also checks the order and parameters of OpenAL commands.
+   It restores a fresh instance from a new cut twice per branch. Only then
+   does `compose.mjs` pack the site.
 
 ## Where the 3D engine ends
 
@@ -175,13 +177,14 @@ to replace. Profiling and repair discover the Ogg files requested under
 requested gain. This replaces the native mixer. It doesn't reproduce its
 PCM output or background music.
 
-Matching draw signatures doesn't prove that pixels match. `verify-gl.mjs`
-plays the same branches in Chromium. It checks the clock and observed game
-state on **every frame**, then compares the **final image of each branch**
-against Mesa. It allows a mean absolute difference of 1 per RGB channel out
-of 255 for rasterization and filtering differences. This check catches a
-lighting error in which the texture darkens the highlights on the rails
-even though the game submits the right draws.
+Matching commands doesn't prove that pixels match. `verify-gl.mjs` plays
+the same branches in Chromium. It checks the clock, observed game state,
+graphics submissions and any OpenAL commands on **every frame**, then
+compares the **final image of each branch** against Mesa. To allow for
+rasterization and filtering differences, the mean absolute error may reach
+1 per RGB channel out of 255. This check catches a lighting error in which
+the texture darkens the highlights on the rails even though the game submits
+the right draws.
 
 ## Inspect or change a cut
 

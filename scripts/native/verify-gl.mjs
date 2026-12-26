@@ -24,12 +24,14 @@ async function* render(id, keys) {
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, preserveDrawingBuffer: true });
   if (!gl) throw Error("WebGL 2 unavailable");
   const game = restore(module, image, state, { graphics, gl });
+  const digest = async bytes => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)).toHex();
   // Keep a single live game and context across short CDP evaluations.
   // Software rendering a full lap exceeds the per-command timeout.
   const samples = [];
   for (const mask of keys) {
     game.step(mask);
-    samples.push([game.ticks, game.watch.map(bytes => bytes.toBase64())]);
+    samples.push([game.ticks, game.watch.map(bytes => bytes.toBase64()),
+      await digest(game.submission), game.al ? await digest(game.al.commands) : null]);
     if (samples.length === 200) {
       // Yielding alone leaves the entire GPU queue for the final readback.
       gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
@@ -62,13 +64,16 @@ try {
           actual = Buffer.from(value, "base64");
           break;
         }
-        for (const [ticks, spans] of value) {
-          const [clock, state] = frames[++frame];
+        for (const [ticks, spans, graphics, sound] of value) {
+          const [clock, state, draw, audio = null] = frames[++frame];
           const hash = createHash("sha256");
           for (const span of spans) hash.update(span, "base64");
+          const where = `${id} branch ${i} frame ${frame}`;
           if (ticks !== clock || hash.digest("hex") !== state) {
-            throw Error(`${id} branch ${i} frame ${frame}: game state or clock differs`);
+            throw Error(`${where}: game state or clock differs`);
           }
+          if (graphics !== draw) throw Error(`${where}: graphics commands differ`);
+          if (sound !== audio) throw Error(`${where}: OpenAL commands differ`);
         }
       }
       if (frame !== keys.length) throw Error("Missing browser frames");
