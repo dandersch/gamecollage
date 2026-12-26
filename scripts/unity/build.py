@@ -1,6 +1,9 @@
 """Build a browser cut from the uninstrumented DLL and the captured object graph."""
+import base64
+import gzip
 import json
 import math
+import os
 from capture import SRC, OUT, CECIL, run
 
 
@@ -49,5 +52,25 @@ def slice_game():
     (OUT / 'cut.json').write_text(json.dumps(cut, separators=(',', ':')))
 
 
+def pack(path):
+    return base64.b64encode(gzip.compress(path.read_bytes(), mtime=0)).decode()
+
+
+def bundle():
+    deps = OUT / 'deps/node_modules'
+    run(deps / '.bin/esbuild', SRC / 'play.mjs', '--bundle', '--format=esm', '--minify',
+        f'--outfile={OUT}/play.js', env=dict(os.environ, NODE_PATH=str(deps)))
+    site = OUT / 'site'
+    site.mkdir(exist_ok=True)
+    page = (SRC / 'index.html').read_text()
+    page = page.replace('__BUNDLE__', pack(OUT / 'play.js'))
+    page = page.replace('__WASM__', pack(deps / 'physx-js-webidl/physx-js-webidl.wasm'))
+    page = page.replace('__CREDITS__', (SRC / 'licenses.txt').read_text())
+    page = page.replace('__CUT__', (OUT / 'cut.json').read_text().replace('<', r'\u003c'))
+    (site / 'index.html').write_text(page)
+    print(f'{len(page.encode()):,} bytes offline')
+
+
 if __name__ == '__main__':
     slice_game()
+    bundle()

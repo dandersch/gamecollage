@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Don't Fall · Game collage</title>
+<link rel="icon" href="data:,">
+<style id="theme">
+  * {box-sizing:border-box}
+  body {margin:0;background:#171331;color:#fff6ee;font:600 14px system-ui,sans-serif;user-select:none;overflow:hidden}
+  main {position:relative;height:100dvh;overflow:hidden;isolation:isolate;touch-action:none}
+  .sky,canvas {position:absolute;inset:0;width:100%;height:100%;z-index:-1}
+  .sky {background:radial-gradient(ellipse 61% 37% at 66% 31%,#ffaa75,transparent 74%),linear-gradient(#281d55,#8b549f 18%,#fc827f 32%,#955285 46%,#251944 78%,#120f29)}
+  header, footer, nav, .keys, .keys div, button {display:flex;align-items:center;gap:10px}
+  header, footer {position:absolute;left:3%;right:3%;justify-content:space-between}
+  header {top:max(22px,env(safe-area-inset-top))} footer {bottom:max(23px,env(safe-area-inset-bottom))}
+  footer {pointer-events:none} footer button {pointer-events:auto}
+  h1 {font:italic 1000 clamp(24px,3.2vw,48px)/1 system-ui;letter-spacing:-.055em;margin:0;text-transform:uppercase;text-shadow:0 4px 0 #351b50}
+  h1 em {color:#ffcd78}
+  button {justify-content:center;border:1px solid #ffffff38;background:#211837c9;color:inherit;border-radius:12px;min-height:42px;padding:0 15px;font:inherit;cursor:pointer;touch-action:none}
+  button:hover:not(:disabled), button:focus-visible {background:#443164;border-color:#ffcf94}
+  button:disabled {opacity:.5;cursor:default}
+  button svg {width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+  .icon {width:43px;padding:0}
+  .wave {position:absolute;top:max(23px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);text-align:center;text-shadow:0 2px 4px #32173d}
+  .wave span {display:block;font:bold 11px monospace;letter-spacing:.22em;color:#ffdeb9}
+  .wave b {font:900 32px/1.1 system-ui;font-variant-numeric:tabular-nums}
+  output {position:absolute;top:14%;width:100%;text-align:center;color:#fff8ba;text-shadow:0 2px 4px #371a52}
+  section {position:absolute;bottom:6%;width:100%;text-align:center;pointer-events:none}
+  #play {pointer-events:auto;margin:auto;min-width:182px;min-height:54px;background:#ffce77;border:none;color:#291b3b;box-shadow:0 5px 0 #c86c57,0 8px 22px #1f0f3c73;font-size:18px;font-weight:850;border-radius:15px}
+  #play:hover {background:#ffe2a7;transform:translateY(-2px)}
+  #play:active {transform:translateY(3px)}
+  #play:before {content:'';border:7px solid transparent;border-left:11px solid;margin-right:-6px}
+  p {font-size:15px;text-shadow:0 2px 8px #211336,0 1px 3px #211336;margin:0 auto 16px}
+  #cuts {gap:3px;background:#110d26b5;border-radius:13px;padding:4px;border:1px solid #ffffff29}
+  #cuts button {font-size:13px;min-height:36px;padding:0 12px;background:transparent;color:#cac1df;border:0;border-radius:9px}
+  #cuts button:hover {color:white;background:#ffffff14}
+  #cuts button[aria-pressed=true] {background:#554479;color:white}
+  .keys {gap:20px;color:#d5cee9;font-size:13px}
+  .keys div {gap:5px}
+  .keys button {font:700 14px monospace;min-height:33px;width:34px;border-radius:8px;padding:0;background:#ffffff12;color:white}
+  .keys .down {color:#1b1740;background:#76f5ff;border-color:transparent}
+  [hidden] {display:none!important}
+  @media(max-width:900px),(pointer:coarse) {
+    header {top:max(14px,env(safe-area-inset-top))} nav {gap:5px}
+    .wave {top:72px} .wave b {font-size:25px}
+    #save {width:43px;padding:0} #save span {display:none}
+    footer {flex-direction:column-reverse;gap:18px;bottom:max(15px,env(safe-area-inset-bottom))}
+    .keys {width:100%;justify-content:space-between;gap:6px}
+    .keys span {display:none} .keys button {width:clamp(45px,14vw,72px);min-height:54px;font-size:0;background:#231936bd}
+    .keys button:after {content:attr(data-arrow);font-size:24px}
+    .keys button.down {background:#76f5ff;color:#171331}
+    section {bottom:max(155px,19%)} p {font-size:14px} output {top:20%}
+    canvas {top:9%;height:min(83%,calc((100% - 252px - 9%) / .8))}
+  }
+  @media(max-height:540px) and (min-width:550px) {
+    .wave {top:12px} header {top:10px} footer {bottom:10px;justify-content:center}
+    canvas {top:0;height:100%;width:80%}
+    section {right:3%;width:25%;top:50%;bottom:auto;transform:translateY(-50%)}
+    #play {min-height:40px;min-width:130px;font-size:15px} p {margin-bottom:12px}
+    .keys {position:absolute;bottom:0;width:100%;justify-content:space-between;pointer-events:none}
+    .keys button {width:44px;min-height:44px;pointer-events:auto}
+  }
+</style>
+<body>
+<template id="ui">
+<main>
+  <svg class="sky" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <defs>
+      <linearGradient id="sun" x2="0" y2="100%"><stop stop-color="#fffbd6"/><stop offset="1" stop-color="#ffae64"/></linearGradient>
+      <linearGradient id="ridge" x2="0" y2="100%"><stop stop-color="#bd6696"/><stop offset="1" stop-color="#452966"/></linearGradient>
+      <linearGradient id="near" x2="0" y2="100%"><stop stop-color="#502d68"/><stop offset="1" stop-color="#15112c"/></linearGradient>
+      <path id="star" d="M0 -6 1 -1 5 0 1 1 0 6 -1 1 -5 0 -1 -1Z" fill="#fff2de"/>
+    </defs>
+    <circle cx="952" cy="266" r="123" fill="#ffd4a4" opacity=".11"/><circle cx="952" cy="266" r="98" fill="url(#sun)"/>
+    <g fill="#ffe5bc" opacity=".5"><path d="M453 223h470l-140 7H394zM897 262h381l-182 5H881zM170 198h336l-215 5H133z"/></g>
+    <g id="stars"></g>
+    <path fill="#d07699" d="M0 325 114 251 277 302 432 262 593 316 734 269 907 320 1078 259 1138 284 1325 211 1440 245V445H0Z"/>
+    <path fill="url(#ridge)" d="M0 221 80 269 178 218 296 310 427 291 610 360 785 326 935 367 1068 309 1139 313 1305 240 1440 302V600H0Z"/>
+    <path fill="#885189" d="M0 315 149 269 242 309 326 293 571 389 954 385 1134 361 1285 287 1440 328V524H0Z"/>
+    <path fill="#633d7a" d="M0 313 121 344 207 320 383 398 770 482 1173 393 1278 342 1336 365 1440 319V601H0Z"/>
+    <path fill="url(#near)" d="M0 360 157 402 285 494 422 513 516 624 905 627 1152 514 1243 433 1336 432 1440 385V900H0Z"/>
+    <path fill="#17122f" opacity=".58" d="M0 468 84 505 133 583 281 611 392 762 571 837H964L1188 664 1350 574 1440 494V900H0Z"/>
+  </svg>
+  <canvas aria-label="Three-dimensional arena"></canvas>
+  <header>
+    <h1>Don't <em>Fall</em></h1>
+    <nav aria-label="Playback">
+      <button class="icon" id="pause" title="Pause (Space)" aria-label="Pause"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="4"/></svg></button>
+      <button class="icon" id="retry" title="Restart (R)" aria-label="Restart"><svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg></button>
+      <button id="save" title="Download playable HTML (M)" aria-label="Save moment"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg><span>Save moment</span></button>
+    </nav>
+  </header>
+  <div class="wave"><span>WAVE</span><b id="number">01</b></div>
+  <output></output>
+  <section><p>Knock the red balls off the platform. Stay on it.</p><button id="play" disabled>Loading…</button></section>
+  <footer>
+    <nav id="cuts" aria-label="Starting moment"><button>First clash</button><button>Power play</button></nav>
+    <div class="keys">
+      <div><button data-bit="2" data-arrow="←" aria-label="Turn left">A</button><button data-bit="1" data-arrow="→" aria-label="Turn right">D</button><span>Turn</span></div>
+      <div><button data-bit="8" data-arrow="↓" aria-label="Roll backward">S</button><button data-bit="4" data-arrow="↑" aria-label="Roll forward">W</button><span>Roll</span></div>
+    </div>
+  </footer>
+</main>
+</template>
+<script id="data" type="application/json">__CUT__</script>
+<script id="bundle" type="application/octet-stream">__BUNDLE__</script>
+<script id="wasm" type="application/octet-stream">__WASM__</script>
+<script id="credits" type="text/plain">__CREDITS__</script>
+<script id="boot" type="module">
+  const $ = selector => document.querySelector(selector);
+  document.body.append($('#ui').content.cloneNode(true));
+  async function unpack(id) {
+    const bytes = Uint8Array.from(atob($(id).textContent), c => c.charCodeAt(0));
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+    return new Response(stream).arrayBuffer();
+  }
+  function save(cut) {
+    // Whitelist the original template and packaged resources. Don't export
+    // live browser extensions, portal widgets or transient controls.
+    const head = [...document.head.querySelectorAll('meta[charset],meta[name=viewport],title,link[rel=icon],#theme')].map(e => e.outerHTML);
+    const data = $('#data').cloneNode(false);
+    data.textContent = JSON.stringify(cut).replaceAll('<', '\\u003c');
+    const html = ['<!doctype html><html lang="en">', ...head, '<body>', $('#ui').outerHTML, data.outerHTML,
+      ...['#bundle','#wasm','#credits','#boot'].map(id => $(id).outerHTML)];
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob(html, {type:'text/html'}));
+    link.download = `dont-fall-${cut.saved.tick}.html`;
+    link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  }
+  try {
+    const [code, wasm] = await Promise.all([unpack('#bundle'), unpack('#wasm')]);
+    const url = URL.createObjectURL(new Blob([code], {type:'text/javascript'}));
+    const {play} = await import(url);
+    URL.revokeObjectURL(url);
+    await play(JSON.parse($('#data').textContent), new Uint8Array(wasm), save);
+  } catch (error) {
+    $('p').textContent = 'Cannot open this cut: ' + error.message;
+    $('#play').textContent = 'Unavailable'; console.error(error);
+  }
+</script>
+</body></html>
