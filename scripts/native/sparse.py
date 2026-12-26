@@ -2,10 +2,11 @@
 import struct
 import subprocess
 
-from iced_x86 import Decoder, FlowControl as Flow, OpKind
-from unicorn import Uc, UC_ARCH_X86, UC_MODE_64, UC_HOOK_BLOCK, UC_HOOK_MEM_UNMAPPED, UC_HOOK_MEM_READ
-from unicorn.x86_const import (UC_X86_REG_FS_BASE, UC_X86_REG_MXCSR, UC_X86_REG_RDI,
-                               UC_X86_REG_RIP, UC_X86_REG_RSP)
+from iced_x86 import Decoder, FlowControl as Flow, Mnemonic, OpKind
+from unicorn import (Uc, UC_ARCH_X86, UC_MODE_64, UC_HOOK_BLOCK, UC_HOOK_INSN,
+                     UC_HOOK_MEM_UNMAPPED, UC_HOOK_MEM_READ)
+from unicorn.x86_const import (UC_X86_INS_SYSCALL, UC_X86_REG_FS_BASE, UC_X86_REG_MXCSR,
+                               UC_X86_REG_RAX, UC_X86_REG_RDI, UC_X86_REG_RIP, UC_X86_REG_RSI, UC_X86_REG_RSP)
 
 import amd64
 from lift import PAGE
@@ -14,6 +15,7 @@ from lift import PAGE
 # The guest sees a private stack followed by one exchange page. Enter with
 # RDI pointing at the exchange page, and return to a sentinel, not to Mono.
 STACK, IO, STOP = 0x100000, 0x110000, 0x111000
+SYS_FUTEX, WAKE_PRIVATE = 202, 129
 
 
 class Trace:
@@ -63,6 +65,15 @@ class Trace:
                 raise ValueError(f'Cannot decode block at {pc:#x}')
             self.sizes[pc] = max(size, self.sizes.get(pc, 0))
 
+        def syscall(cpu, user):
+            # No other thread can wait on a private futex in this slice.
+            # Reject waits and all other calls, even at a shared libc stub.
+            number, op = cpu.reg_read(UC_X86_REG_RAX), cpu.reg_read(UC_X86_REG_RSI)
+            if (number, op) != (SYS_FUTEX, WAKE_PRIVATE):
+                raise ValueError(f'Unsupported syscall {number} at {cpu.reg_read(UC_X86_REG_RIP):#x}')
+            cpu.reg_write(UC_X86_REG_RAX, 0)
+
+        cpu.hook_add(UC_HOOK_INSN, syscall, None, 1, 0, UC_X86_INS_SYSCALL)
         cpu.hook_add(UC_HOOK_MEM_UNMAPPED, fault)
         cpu.hook_add(UC_HOOK_MEM_READ, read)
         cpu.hook_add(UC_HOOK_BLOCK, block)
@@ -163,6 +174,11 @@ class Trace:
             module.append(f'(elem (i32.const {n}) $b{entry}) (func $b{entry} {amd64.LOCALS}')
             for pc in block:
                 i = self.code[pc]
+                if i.mnemonic == Mnemonic.SYSCALL:
+                    module.append(f'''(if (i32.or (i64.ne (global.get $r0) (i64.const {SYS_FUTEX}))
+                        (i64.ne (global.get $r6) (i64.const {WAKE_PRIVATE}))) (then unreachable))
+                        (global.set $r0 (i64.const 0)) (return_call $b{i.next_ip})''')
+                    continue
                 try:
                     module.append(amd64.instruction(self, i))
                 except NotImplementedError:

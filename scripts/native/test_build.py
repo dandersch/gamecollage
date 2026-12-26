@@ -40,6 +40,30 @@ class CodeSliceTest(unittest.TestCase):
             ''', timeout=10)
             self.assertEqual(result.split(), ['131073', '131090', '131094'])
 
+    @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
+    def test_sparse_wake_does_not_authorize_other_syscalls(self):
+        from sparse import Trace
+        # Load the syscall and operation from live input. Only a private
+        # wake can return zero without another guest thread running.
+        code = bytes.fromhex('8b07 8b7704 0f05 8907 c3').ljust(PAGE, b'\0')
+        trace = Trace(0x40000000, 0, 0x1f80, lambda addr: code)
+        self.assertEqual(list(trace.train([struct.pack('<II', 202, 129)])), [struct.pack('<II', 0, 129)])
+        with self.assertRaises(ValueError):
+            list(trace.train([struct.pack('<II', 202, 128)]))
+        with TemporaryDirectory() as folder:
+            wasm = Path(folder) / 'wake.wasm'
+            trace.lift(wasm)
+            subprocess.run(['node', '--input-type=module', '-', wasm], text=True, check=True, timeout=10, input='''
+                import assert from 'node:assert/strict';
+                import {readFileSync} from 'node:fs';
+                const mod = new WebAssembly.Module(readFileSync(process.argv[2]));
+                const g = new WebAssembly.Instance(mod, {host: {miss() { throw Error('miss'); }}}).exports;
+                const io = new Uint32Array(g.memory.buffer, g.io.value, 2);
+                io.set([202, 129]); g.step(); assert.equal(io[0], 0);
+                io.set([202, 128]); assert.throws(g.step, WebAssembly.RuntimeError);
+                io.set([39, 129]); assert.throws(g.step, WebAssembly.RuntimeError);
+            ''')
+
     @unittest.skipUnless(find_spec('iced_x86'), 'requires the x86-64 build tools')
     def test_signal_then_broadcast_across_saves(self):
         import amd64
