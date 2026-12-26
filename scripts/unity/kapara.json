@@ -1,0 +1,27 @@
+{
+  "url": "https://github.com/gioragutt/unity-kapara-game/releases/download/v0.0.5/Karapa.0.0.5.Linux.rar",
+  "sha256": "f7179c60d404cd677a2abdddcbce24030a788bafb01b9ead4b232a42888357e6",
+  "player": "Kapara.x86",
+  "menu": ["StartMenu", "StartGame"],
+  "begin": "ObstaclesGenerator",
+  "fixed": "PlayerMovement",
+  "observe": "GameData.score",
+  "ends": ["GameManager.EndGame", "GameManager.CompleteLevel"],
+  "scripts": {
+    "GameData": [],
+    "PlayerMovement": ["FixedUpdate"],
+    "GameScore": ["FixedUpdate"],
+    "FollowPlayer": ["FixedUpdate"],
+    "EndGameWhenFalling": ["FixedUpdate"],
+    "PlayerCollision": ["OnCollisionEnter"],
+    "EndGameTrigger": ["OnTriggerEnter"]
+  },
+  "seed": 41,
+  "frame": 100,
+  "extra": {"route": "coast", "offset": 100},
+  "routes": {
+    "coast": [[500, 0]],
+    "veer": [[500, 2]],
+    "dodge": [[100, 0], [9, 1], [80, 0], [10, 2], [500, 0]]
+  }
+}

@@ -12,6 +12,7 @@ public static class Probe {
         public int id;
         public string name, script, kind;
         public float value;
+        public Vector3 vector;
         public int[] refs;
     }
     [Serializable] class Iterator {
@@ -28,7 +29,8 @@ public static class Probe {
         public Quaternion rotation;
         public float mass, drag, angularDrag, maxSpin, friction, staticFriction, bounce, radius, fov;
         public Vector3[] rim;
-        public bool trigger, active, prefab, gravity;
+        public bool trigger, active, prefab, gravity, sleeping;
+        public string[] components;
     }
     [Serializable] class Scene {
         public float dt, fixedDt, bounceThreshold, contactOffset, h, v;
@@ -39,6 +41,7 @@ public static class Probe {
     [Serializable] class Sample {
         public int frame;
         public string type, tag;
+        public float observed;
         public Vector3 position, velocity, force;
         public Quaternion rotation;
         public UnityEngine.Random.State random;
@@ -52,6 +55,8 @@ public static class Probe {
     static int last = -1, frame = -1;
     static float h, v;
     static StreamWriter trace;
+    static MonoBehaviour watched;
+    static FieldInfo observed;
     static readonly Dictionary<IEnumerator, int> waiting = new Dictionary<IEnumerator, int>();
 
     public static void Yield(bool more, IEnumerator iterator) {
@@ -60,7 +65,7 @@ public static class Probe {
     }
 
     public static void Begin() {
-        Time.captureDeltaTime = Time.fixedDeltaTime;
+        Time.captureFramerate = Mathf.RoundToInt(1 / Time.fixedDeltaTime);
         UnityEngine.Random.InitState(int.Parse(Env("CUT_SEED")));
         trace = new StreamWriter(Path.Combine(dir, "trace.jsonl"));
     }
@@ -103,7 +108,7 @@ public static class Probe {
         foreach (var c in Object.FindObjectsOfType<Collider>()) pending.Enqueue(c.gameObject);
         foreach (var c in Object.FindObjectsOfType<MonoBehaviour>())
             if (types.Contains(c.GetType().FullName)) pending.Enqueue(c.gameObject);
-        pending.Enqueue(Camera.main.gameObject);
+        foreach (var camera in Object.FindObjectsOfType<Camera>()) pending.Enqueue(camera.gameObject);
         while (pending.Count > 0) {
             var go = pending.Dequeue();
             if (!seen.Add(go.GetInstanceID())) continue;
@@ -118,6 +123,7 @@ public static class Probe {
                 e.mass = body.mass; e.drag = body.drag; e.angularDrag = body.angularDrag;
                 e.velocity = body.velocity; e.angular = body.angularVelocity; e.maxSpin = body.maxAngularVelocity;
                 e.constraints = (int)body.constraints; e.gravity = body.useGravity;
+                e.sleeping = !e.prefab && e.active && body.IsSleeping();
             }
             var shape = go.GetComponent<Collider>();
             if (shape) {
@@ -133,14 +139,21 @@ public static class Probe {
                 var mesh = shape as MeshCollider;
                 if (mesh) e.rim = Support(mesh);
             }
+            // Fieldless components can still receive physics callbacks.
+            var components = Array.FindAll(go.GetComponents<MonoBehaviour>(), c => c && types.Contains(c.GetType().FullName));
+            e.components = Array.ConvertAll(components, c => c.GetType().FullName);
             lines.Add(JsonUtility.ToJson(e));
-            foreach (var c in go.GetComponents<MonoBehaviour>()) {
-                if (!c || !types.Contains(c.GetType().FullName)) continue;
+            foreach (var c in components) {
                 foreach (var f in c.GetType().GetFields(BindingFlags.Instance | BindingFlags.DeclaredOnly |
                                                       BindingFlags.Public | BindingFlags.NonPublic)) {
                     var field = new Field { id = e.id, script = c.GetType().FullName, name = f.Name, kind = f.FieldType.Name };
                     var value = f.GetValue(c);
-                    if (f.FieldType.IsPrimitive) field.value = Convert.ToSingle(value);
+                    if (field.script + "." + f.Name == Env("CUT_OBSERVE")) {
+                        watched = c;
+                        observed = f;
+                    }
+                    if (f.FieldType.IsPrimitive || f.FieldType.IsEnum) field.value = Convert.ToSingle(value);
+                    else if (value is Vector3) field.vector = (Vector3)value;
                     else if (value is IList) {
                         var list = (IList)value;
                         field.refs = new int[list.Count];
@@ -179,6 +192,28 @@ public static class Probe {
                 wake = scene.tick + Mathf.FloorToInt(duration / Time.deltaTime) + 1 - (Time.frameCount - entry.Value) }));
         }
         File.WriteAllLines(Path.Combine(dir, frame == cut ? "scene.jsonl" : "extra.jsonl"), lines.ToArray());
+    }
+
+    // A single FixedUpdate is the clock, even if Unity runs several per render.
+    public static void Fixed(MonoBehaviour script) {
+        last = -1;
+        Enter(script);
+        if (frame < cut || frame >= cut + route.Length) return;
+        var cam = Object.FindObjectOfType<Camera>().transform;
+        trace.WriteLine(JsonUtility.ToJson(new Sample { frame = frame - cut, type = "camera",
+            position = cam.position, rotation = cam.rotation, observed = Convert.ToSingle(observed.GetValue(watched)) }));
+    }
+    public static void End(string name) {
+        if (trace == null) return;
+        trace.WriteLine(JsonUtility.ToJson(new Sample { frame = frame - cut, type = name }));
+        trace.Flush();
+        Application.Quit();
+    }
+    public static bool GetKey(KeyCode code) {
+        if (frame < cut || frame >= cut + route.Length) return false;
+        int key = route[frame - cut] - '0';
+        return (key & 1) != 0 && (code == KeyCode.RightArrow || code == KeyCode.D) ||
+               (key & 2) != 0 && (code == KeyCode.LeftArrow || code == KeyCode.A);
     }
 
     // Sample before the first selected Update, after the native physics step.
