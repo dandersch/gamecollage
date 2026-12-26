@@ -100,3 +100,26 @@ x86 and a 1,800-frame continuation on the resumed desktop CPU. These
 checks do not prove every input is covered. A new path can still hit a
 missing block or depend on an unobserved byte. Capture, input mapping,
 visibility and rendering still need engine or game knowledge.
+
+## Repair a new input while you play
+
+Keep the stopped Godot player available to the [same local trainer as
+Unity](unity.md#repair-missing-paths-while-playing):
+
+```sh
+uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/godot/build.py --serve 8080 --on-demand
+```
+
+Open `http://127.0.0.1:8080/` once it starts listening. `--on-demand`
+trains the opening routes only. Omit it for a slower build with fewer
+interruptions. On a coverage trap the browser sends just the input sequence
+to the local process. It reproduces the miss, traces the new path on x86,
+and checks the expanded module against the old and new observations.
+The browser can pause or switch games during the rebuild. Its clock stops
+until it can replay through the failed frame. A downloaded HTML includes
+completed repairs but cannot request more.
+
+With `agent-browser` installed, try `node scripts/native/verify-repair.mjs
+http://127.0.0.1:8080/ .cache/godot4/live` on a fresh on-demand capture.
+It looks for a turn that actually traps, pauses during repair, rewinds,
+and crosses the same frame offline while comparing every observed word.

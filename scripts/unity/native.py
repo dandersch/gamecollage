@@ -241,9 +241,19 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
                 if port:
                     from trainer import serve
                     bundle(out, game, pair)
+                    check = SRC / 'native-check.mjs'
+                    ticks = spec.get('ticks', TICKS)
                     with open(f'/proc/{p.pid}/mem', 'rb') as mem:
-                        serve(port, out, game, spec.get('ticks', TICKS), trace, references,
-                              lambda route: train(mem.fileno(), entry, worker, route, words, not shots))
+                        def expand(prefix):
+                            command = ['node', check, out / 'step.wasm', 'throws' if shots else 'train']
+                            if not json.loads(subprocess.check_output(command, input=json.dumps([prefix]).encode())):
+                                return None
+                            route = prefix.ljust(ticks, '0')
+                            pages, data, sizes, states = train(mem.fileno(), entry, worker, route, words, not shots)
+                            return pages, data, sizes, dict(keys=route[:len(states)], states=states)
+
+                        serve(port, out, 'bowling' if shots else 'native', ticks, bytes(range(48, 52 if shots else 64)),
+                              trace, references, check, expand)
                 if shots:
                     control = references['right-counter']
                     (root / 'axes.bin').write_bytes(b''.join(axes(control['keys'])))

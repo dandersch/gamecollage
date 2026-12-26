@@ -54,7 +54,7 @@ def reference(route, frames):
     return dict(keys=list(route[:len(frames)]), states=states)
 
 
-def compile_cut(out, quick, source):
+def compile_cut(out, args):
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     wasm = out / 'step.wasm'
     seeds = {'score': SCORE, 'coast': [0]*180, 'cross': [18]*10 + [2]*10 + [0]*40 + [9]*90 + [0]*50}
@@ -63,11 +63,11 @@ def compile_cut(out, quick, source):
     seeds.update({f'turn{i}': route[:320] for i, route in enumerate(probes(43, 12))})
     routes = [[key | (16 if i % period == 0 else 0) for i in range(TICKS)]
               for key in DIRECTIONS for period in (1, 32, 35, 38, TICKS+1)]
-    routes.extend(probes(217, 24 if quick else 384))
+    routes.extend(probes(217, 24 if args.quick else 384))
     # Keep the long jump-only cases from all landing on the same worker.
     random.Random(41).shuffle(routes)
     references = {}
-    with checkpoint(source) as (player, fd, entry, worker, stage):
+    with checkpoint(args.source) as (player, fd, entry, worker, stage):
         if stage['actions'] != ['move_left', 'move_right', 'move_forward', 'move_back', 'jump']:
             raise ValueError(f"Unexpected action map: {stage['actions']}")
         (out / 'stage.json').write_text(json.dumps(stage))
@@ -82,6 +82,8 @@ def compile_cut(out, quick, source):
                     trace.merge(pages, data, sizes)
                     references[name] = reference(pending[name], frames)
                     print(f'{name}: {len(frames)} frames, {len(trace.sizes)} blocks', flush=True)
+                if args.on_demand:
+                    break
                 report = probe(CHECK, checks, trace=trace)
                 if not report[2] and checks is not routes:
                     checks = routes
@@ -101,21 +103,38 @@ def compile_cut(out, quick, source):
                 raise ValueError('Coverage did not converge')
             # Never merge these traces. They independently check that the
             # compiled code can branch on inputs it wasn't trained on.
-            samples = list(probes(904, 8))
+            samples = [] if args.on_demand else list(probes(904, 8))
             controls = pool.map(train, repeat(fd), repeat(entry), repeat(worker), samples)
             for i, (_, _, _, frames) in enumerate(controls):
                 references[f'control-{i}'] = reference(samples[i], frames)
+        trace.lift(wasm)
+        if not args.on_demand:
+            if probe(CHECK, routes, wasm=wasm) != report:
+                raise ValueError('Stripping the checkpoint changed the probe results')
+            print(f'{steps} frames on {len(routes)} routes matched the full-page survey; {wasm.stat().st_size} bytes')
+        if args.serve:
+            from trainer import serve
+
+            def expand(prefix):
+                keys = [ord(c)-48 for c in prefix]
+                if not probe(CHECK, [keys], wasm=wasm)[2]:
+                    return None
+                # Include the immediate successors of the missed branch,
+                # without charging a short input for a 30-second x86 run.
+                route = (keys + [0]*90)[:TICKS]
+                pages, data, sizes, frames = train(fd, entry, worker, route)
+                return pages, data, sizes, reference(route, frames)
+
+            bundle(out, args.pair)
+            serve(args.serve, out, 'squash', TICKS, bytes(range(48, 80)), trace, references, CHECK, expand)
+        else:
+            fixtures = out / 'references.json'
+            fixtures.write_text(json.dumps(references, separators=(',', ':')))
+            subprocess.run(['node', CHECK, wasm, fixtures], check=True)
         cpu = reference(SCORE, desktop(player, bytes(SCORE)))
         if cpu != references['score']:
             raise ValueError('The resumed CPU player disagrees with the emulated route')
         print(f'{len(SCORE)} frames matched the resumed desktop player', flush=True)
-    trace.lift(wasm)
-    fixtures = out / 'references.json'
-    fixtures.write_text(json.dumps(references, separators=(',', ':')))
-    subprocess.run(['node', CHECK, wasm, fixtures], check=True)
-    if probe(CHECK, routes, wasm=wasm) != report:
-        raise ValueError('Stripping the checkpoint changed the probe results')
-    print(f'{steps} frames on {len(routes)} routes matched the full-page survey; {wasm.stat().st_size} bytes')
 
 
 def bundle(out, pair=None):
@@ -133,8 +152,15 @@ if __name__ == '__main__':
     parser.add_argument('--quick', action='store_true', help='smaller coverage corpus for development')
     parser.add_argument('--pair', type=Path, help='directory containing another native cut and step.wasm')
     parser.add_argument('--bundle-only', action='store_true', help='reuse the verified simulation')
+    parser.add_argument('--serve', type=int, metavar='PORT', help='keep the checkpoint for live repair on localhost')
+    parser.add_argument('--on-demand', action='store_true', help='with --serve, start after the seed routes')
     args = parser.parse_args()
-    out = args.out or OUT / ('quick' if args.quick else 'arena')
+    if args.on_demand and not args.serve:
+        parser.error('--on-demand requires --serve')
+    if args.serve and args.bundle_only:
+        parser.error('--serve requires a live capture')
+    out = args.out or OUT / ('live' if args.serve else 'quick' if args.quick else 'arena')
     if not args.bundle_only:
-        compile_cut(out, args.quick, args.source)
-    bundle(out, args.pair)
+        compile_cut(out, args)
+    if not args.serve:
+        bundle(out, args.pair)

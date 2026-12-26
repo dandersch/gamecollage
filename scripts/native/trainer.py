@@ -8,37 +8,30 @@ from threading import Lock
 import time
 import traceback
 
-from capture import SRC, run
 from player import pack
 
 
-def serve(port, out, game, ticks, trace, references, train):
-    lane = game == 'bowling'
-    name = 'bowling' if lane else 'native'
-    buttons = b'0123' if lane else b'0123456789:;<=>?'
+def serve(port, out, name, ticks, buttons, trace, references, check, expand):
     token = secrets.token_urlsafe(24)
     tag = f'<meta name="trainer" content="{token}" data-game="{name}">'
     lock = Lock()
     page = out / 'site/index.html'
     wasm = out / 'step.wasm'
     packed = pack(wasm)
-    check = ['node', SRC / 'native-check.mjs']
     fixtures = out / 'references.json'
     fixtures.write_text(json.dumps(references))
-    run(*check, wasm, fixtures)
+    subprocess.run(['node', check, wasm, fixtures], check=True)
 
     def repair(prefix):
         nonlocal trace, packed
         # Another tab may have repaired this path already. Never take an
         # address, instruction, memory patch or filesystem path from a page.
-        missed = subprocess.check_output([*check, wasm, 'throws' if lane else 'train'],
-                                         input=json.dumps([prefix]).encode())
-        if not json.loads(missed):
-            return packed
         start = time.monotonic()
-        route = prefix.ljust(ticks, '0')
-        pages, data, sizes, states = train(route)
-        if len(states) < len(prefix):
+        result = expand(prefix)
+        if result is None:
+            return packed
+        pages, data, sizes, reference = result
+        if len(reference['states']) < len(prefix):
             raise ValueError('Trace terminated before the requested input')
         # Decode into new dictionaries. A compiler failure or a different
         # outcome on a previously verified route must not poison the union.
@@ -47,10 +40,10 @@ def serve(port, out, game, ticks, trace, references, train):
         candidate.merge(pages, data, sizes)
         binary = out / 'candidate.wasm'
         candidate.lift(binary)
-        ref = {f'live-{len(references)}': dict(keys=route[:len(states)], states=states)}
+        ref = {f'live-{len(references)}': reference}
         tests = out / 'candidate.json'
         tests.write_text(json.dumps(references | ref))
-        run(*check, binary, tests)
+        subprocess.run(['node', check, binary, tests], check=True)
         new = pack(binary)
         html = page.read_text()
         if html.count(packed) != 1:

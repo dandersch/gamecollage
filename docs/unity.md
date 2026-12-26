@@ -234,7 +234,7 @@ xvfb-run -a uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scri
 ```
 
 Open `http://127.0.0.1:8080/` when the trainer starts listening. For an
-end-to-end test, run `node scripts/unity/verify-repair.mjs http://127.0.0.1:8080/`
+end-to-end test, run `node scripts/native/verify-repair.mjs http://127.0.0.1:8080/`
 in another terminal. It finds a single tap that actually traps, drives the
 browser through that tick, saves and checks the remaining frames offline.
 Omit `--game bowling` to train Don't Fall. With `--pair` only the selected
@@ -242,7 +242,7 @@ game has a live checkpoint. Use one trainer per game, on a trusted machine.
 
 On a missing address the browser freezes the simulation and sends **only
 the button history through the failed tick** to the same origin. The
-[trainer](../scripts/unity/trainer.py) checks the checkpoint token, input
+[trainer](../scripts/native/trainer.py) checks the checkpoint token, input
 alphabet and length, reproduces the trap, then traces those inputs followed
 by coasting. It checks the replacement Wasm against the x86 observations
 for the new route and every earlier reference before publishing. The page
