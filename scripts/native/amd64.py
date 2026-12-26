@@ -568,7 +568,7 @@ def scalar(i, value, t):
 
 def instruction(p, i):
     op = i.mnemonic
-    if op in (M.NOP, M.ENDBR64, M.PREFETCHT0, M.MFENCE):
+    if op in (M.NOP, M.ENDBR64, M.PREFETCHT0, M.MFENCE, M.CLD):
         return ''
     if hasattr(p, 'mxcsr'):
         if op == M.STMXCSR:
@@ -660,6 +660,12 @@ def instruction(p, i):
         if op == M.IMUL:
             a, b = signed(1, a), signed(1, b)
         return put(R.AX, f'(i64.mul {a} {b})')
+    if op == M.MUL and width(i, 0) == 4:
+        return f'''(local.set $r (i64.mul {reg(R.EAX)} {operand(p, i, 0)}))
+            {put(R.EAX, '(local.get $r)')}
+            (global.set $r2 (i64.shr_u (local.get $r) (i64.const 32)))
+            (global.set $c (i64.ne (global.get $r2) (i64.const 0)))
+            (global.set $o (global.get $c))'''
     if op == M.MUL and width(i, 0) == 8 and not p.flags[i.ip]:
         return f'''(local.set $b {operand(p, i, 0)})
             (global.set $r2 (call $high (global.get $r0) (local.get $b)))
