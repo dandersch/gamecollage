@@ -1,11 +1,16 @@
 import {readFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {fallen, start} from './native-step.mjs';
+import {probe} from '../native/survey.mjs';
 import {verify} from '../native/verify.mjs';
 
 const [, , file, mode, seedArg, hold, ticks] = process.argv;
 const module = new WebAssembly.Module(readFileSync(file));
-if (mode === 'train' || mode === 'throws') {
+if (mode === 'probe') {
+  const {game, stage} = JSON.parse(readFileSync(join(dirname(file), 'cut.json')));
+  probe(module, (m, prepare, offset) => start(m, stage.frame.length, prepare, offset),
+    frame => game !== 'bowling' && fallen(frame));
+} else if (mode === 'train' || mode === 'throws') {
   const {frame} = JSON.parse(readFileSync(join(dirname(file), 'stage.json')));
   let seed = Number(seedArg);
   const rand = n => ((seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) >>> 8) % n;

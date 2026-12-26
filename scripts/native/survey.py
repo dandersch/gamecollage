@@ -1,7 +1,10 @@
 """Discover initial reads on alternate inputs without retracing covered code."""
+import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+import random
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -34,3 +37,69 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None):
                 trace.collect_reads((root / str(i)).read_bytes())
     return (sum(r['steps'] for r in results), [r['digest'] for r in results],
             [case for r in results for case in r['missing']])
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description='Check a finished native slice on independent takeover inputs.')
+    parser.add_argument('build', type=Path, help='build directory containing cut.json and step.wasm')
+    parser.add_argument('--seed', type=int, default=776032)
+    parser.add_argument('--samples', type=int, default=240)
+    parser.add_argument('--save-miss', type=Path, help='save the earliest failing input tape for desktop replay')
+    args = parser.parse_args()
+    if args.samples < 1:
+        parser.error('Choose at least one sample')
+    cut = json.loads((args.build / 'cut.json').read_bytes())
+    game, demo, stage = cut['game'], cut.get('demo'), cut['stage']
+    if not demo:
+        parser.error('Rebundle the build with a demo input tape before surveying takeovers')
+    if args.save_miss and stage.get('origin'):
+        parser.error('Cannot export a desktop recording without the original lead-in')
+    godot = 'actions' in stage
+    pointer = game == 'blaster' or stage.get('firstPerson')
+    jump = godot and stage['actions'][4]
+    sprint = godot and len(stage['actions']) > 5 and stage['actions'][5]
+    directions = (0, 1, 2) if game == 'bowling' else (1, 2, 4, 5, 6, 8, 9, 10, 0, 4, 4)
+    rng = random.Random(args.seed)
+    routes, openings = [], []
+    for i in range(args.samples):
+        # Compare fresh starts with takeovers in later parts of the level.
+        at = 0 if i % 4 == 0 or len(demo) <= 20 else rng.randrange(len(demo)-20)
+        keys = demo[:at]
+        end = min(len(demo), at + 240)
+        while len(keys) < end:
+            key = rng.choice(directions)
+            if (game == 'blaster' or sprint) and rng.random() < .65:
+                key |= 32
+            if game == 'blaster' and rng.random() < .12:
+                key |= 64
+            if pointer and rng.random() < .8:
+                key |= (rng.randint(-28, 28) & 4095) << 8 | (rng.randint(-13, 13) & 4095) << 20
+            if jump and rng.random() < .35:
+                key |= 16
+            # Movement, aim and fire can be held. Jump and swap are taps.
+            keys.append(key)
+            keys.extend([key & ~(16 | 64)] * rng.randint(4, 40))
+        if not at:
+            openings.append(len(routes))
+        routes.append(keys[:end])
+    check = Path(__file__).resolve().parents[1] / ('godot/check.mjs' if godot else 'unity/native-check.mjs')
+    steps, _, misses = probe(check, routes, wasm=args.build / 'step.wasm', demo=demo)
+    failed = {tuple(keys) for _, _, keys in misses}
+    initial = sum(tuple(routes[i]) in failed for i in openings)
+    count = len(openings)
+    split = f'{initial}/{count} from opening'
+    if count < len(routes):
+        split += f', {len(misses)-initial}/{len(routes)-count} after takeover'
+    print(f'{game}: {len(misses)}/{len(routes)} samples trapped over {steps} simulated steps '
+          f'({split})')
+    if misses:
+        errors = Counter(message for message, _, _ in misses)
+        for message, frequency in errors.most_common(3):
+            print(f'{message} ({frequency}×)')
+        message, tick, keys = min(misses, key=lambda miss: miss[1])
+        print(f'First miss on input {tick+1}: {message}')
+        if args.save_miss:
+            start = max(0, tick+1 - round(2/cut['snapshot']['dt']))
+            with args.save_miss.open('x') as output:
+                json.dump({'game':game, 'from':start, 'to':tick+1, 'keys':keys[:tick+1]}, output)
+        raise SystemExit(1)
