@@ -1,3 +1,5 @@
+import { replay } from "./replay.mjs";
+
 // Shared by the live CPU player and isolated GPU captures. Without
 // programmable stages, emulate the compatibility pipeline in WebGL 2.
 export function linkProgram(gl, stages, inputs = {}, feedback) {
@@ -131,8 +133,17 @@ export function graphics(initial, data, gl, heap) {
     } else require(local.includes(cap), `capability ${cap}`);
   }
 
-  if (gl && !s.programs) {
-    const program = linkProgram(gl);
+  let library, blobs, streaming;
+  // Wasm memory isn't populated until after the host calls have been linked.
+  function prepare() {
+    if (!gl) return;
+    if (s.library) {
+      blobs = s.library.blobs.map(([p, size]) => data(p, size));
+      library = replay(gl, s.library, blobs, linkProgram);
+    }
+    gl.bindVertexArray(streaming = gl.createVertexArray());
+    if (s.programs) return;
+    const program = library?.programs.get(0)?.handle ?? linkProgram(gl);
     gl.useProgram(program);
     for (let i = 0; i < gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS); i++) {
       const { name, size } = gl.getActiveUniform(program, i);
@@ -144,7 +155,6 @@ export function graphics(initial, data, gl, heap) {
     gl.uniform1i(u.separateSpecular, s.separateSpecular);
   }
   if (gl) {
-    gl.bindVertexArray(gl.createVertexArray());
     for (const cap of direct) enable(cap, enabled.has(cap));
     gl.clearColor(...s.clear);
     gl.blendFunc(...s.blend);
@@ -180,7 +190,7 @@ export function graphics(initial, data, gl, heap) {
         require(header.test(source), "expected GLSL 330 core");
         return [type, source.replace(header, "")];
       });
-      const handle = gl && linkProgram(gl, stages, program.inputs);
+      const handle = gl && (library?.programs.get(s.program)?.handle ?? linkProgram(gl, stages, program.inputs));
       gl?.useProgram(handle);
       const locations = {}, samplers = [];
       for (const [loc, uniform] of Object.entries(program.uniforms)) {
@@ -214,7 +224,7 @@ export function graphics(initial, data, gl, heap) {
   // Upload on first use. Merely being resident at the cut doesn't make an
   // object part of the slice. Never dereference a driver-side handle.
   function invalidate(id) {
-    if (gl && textures.has(id)) gl.deleteTexture(textures.get(id));
+    if (gl && textures.has(id) && library?.textures.get(id) !== textures.get(id)) gl.deleteTexture(textures.get(id));
     textures.delete(id);
   }
   function texture(id, target = TEX) {
@@ -223,11 +233,13 @@ export function graphics(initial, data, gl, heap) {
       require(p && w && h && kind === target, `texture ${id}/${target}`);
       const faces = target === CUBE ? 6 : 1, size = w * h * 4;
       const raw = data(p, size * faces);
-      const object = gl?.createTexture();
+      // A later upload can reuse the name but never the cut's backing.
+      const captured = library && s.library.images[id] === p && library.textures.get(id);
+      const object = captured || gl?.createTexture();
       textures.set(id, object);
       if (gl) {
         gl.bindTexture(target, object);
-        for (let i = 0; i < faces; i++) {
+        for (let i = 0; !captured && i < faces; i++) {
           const face = faces === 1 ? TEX : gl.TEXTURE_CUBE_MAP_POSITIVE_X + i;
           gl.texImage2D(face, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, raw, size * i);
         }
@@ -235,7 +247,7 @@ export function graphics(initial, data, gl, heap) {
         gl.texParameteri(target, gl.TEXTURE_WRAP_T, wrapT);
         gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, min);
         gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, mag);
-        if (min >= 9984) gl.generateMipmap(target);
+        if (!captured && min >= 9984) gl.generateMipmap(target);
       }
     } else gl?.bindTexture(target, textures.get(id));
   }
@@ -250,6 +262,61 @@ export function graphics(initial, data, gl, heap) {
   }
   function pointer(i, size, type, stride, offset) {
     s.attributes[i] = [s.vbo, size, type, stride, offset];
+  }
+  // Match a static draw once by its actual indexed vertex spans. Identical
+  // counts, texture names or positions in the frame are not identities.
+  // Client arrays and rewritten buffers always use the streaming path.
+  const meshes = new Map(), changed = new Set();
+  function mesh(mode, first, n, type, inputs) {
+    if (!n || (type && changed.has(s.ebo))) return;
+    const live = [];
+    for (const i of inputs) {
+      const a = s.programs ? s.inputs[i].enabled && s.inputs[i].pointer : enabled.has(attrs[i]) && s.attributes[i];
+      if (!a) continue;
+      if (!a[0] || changed.has(a[0])) return;
+      live[i] = a;
+    }
+    const key = JSON.stringify([s.program, mode, first, n, type, type && s.ebo, live]);
+    if (meshes.has(key)) return meshes.get(key);
+    let base = first, rows = n, ids;
+    if (type) {
+      const Index = { 5121: Uint8Array, 5123: Uint16Array, 5125: Uint32Array }[type];
+      if (!Index) return;
+      const raw = data(...s.buffers[s.ebo]);
+      if (first % Index.BYTES_PER_ELEMENT || first + n * Index.BYTES_PER_ELEMENT > raw.length) return;
+      ids = new Index(raw.buffer, raw.byteOffset + first, n);
+      base = ids.reduce((a, b) => Math.min(a, b), Infinity);
+      rows = ids.reduce((a, b) => Math.max(a, b), 0) - base + 1;
+    }
+    const attributes = Object.keys(live).length;
+    const match = library.draws.find(({ command: [, program, primitive, count, instances, index, layout] }) => {
+      if (program !== (s.program ?? 0) || mode !== primitive || count !== n || instances !== 1 ||
+          (index !== null) !== !!type || layout.length !== attributes) return false;
+      if (ids) {
+        const ref = new DataView(blobs[index].buffer, blobs[index].byteOffset, blobs[index].length);
+        for (let j = 0; j < n; j++) if (ref.getUint32(j * 4, true) !== ids[j] - base) return false;
+      }
+      return layout.every(([i, size, kind, norm, divisor, blob]) => {
+        if (!live[i] || divisor) return false;
+        const [vbo, width, format, pitch, offset, normalized = i === 3 || i === 1] = live[i];
+        if (size !== width || kind !== format || !!norm !== !!normalized) return false;
+        const bytes = size * ({ 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5126: 4, 5131: 2 }[kind]);
+        const stride = pitch || bytes, ref = blobs[blob], raw = data(...s.buffers[vbo]);
+        if (ref.length !== rows * bytes) return false;
+        for (let j = 0; j < rows; j++) for (let k = 0; k < bytes; k++) {
+          if (ref[j * bytes + k] !== raw[offset + (base + j) * stride + k]) return false;
+        }
+        return true;
+      });
+    });
+    meshes.set(key, match?.vao);
+    return match?.vao;
+  }
+  function submit(vao, mode, n, type) {
+    gl.bindVertexArray(vao);
+    if (type) gl.drawElements(mode, n, gl.UNSIGNED_INT, 0);
+    else gl.drawArrays(mode, 0, n);
+    gl.bindVertexArray(streaming);
   }
   function draw(mode, first, n, type) {
     require(n >= 0 && count + width <= commands.length, "draw size");
@@ -271,26 +338,30 @@ export function graphics(initial, data, gl, heap) {
         gl?.activeTexture(gl.TEXTURE0 + unit);
         texture(s.units[unit][+cube], cube ? CUBE : TEX);
       }
-      if (type) buffer(EBO, s.ebo);
+      const vao = library && mesh(mode, first, n, type, attributes);
+      if (!vao && type) buffer(EBO, s.ebo);
       for (const i of attributes) {
         const input = s.inputs[i];
         if (!input.enabled) {
           gl?.vertexAttrib4fv(i, input.value);
           continue;
         }
+        if (vao) continue;
         const [vbo, size, kind, stride, offset, normalized] = input.pointer;
         buffer(VBO, vbo);
         gl?.enableVertexAttribArray(i);
         gl?.vertexAttribPointer(i, size, kind, normalized, stride, offset);
       }
-      if (type) gl?.drawElements(mode, n, type, first);
+      if (vao) submit(vao, mode, n, type);
+      else if (type) gl?.drawElements(mode, n, type, first);
       else gl?.drawArrays(mode, first, n);
       return;
     }
     const textured = enabled.has(TEX) && !!s.tex;
     if (textured) texture(s.tex);
-    if (type) buffer(EBO, s.ebo);
-    for (let i = 0; i < attrs.length; ++i) {
+    const vao = library && mesh(mode, first, n, type, attrs.keys());
+    if (!vao && type) buffer(EBO, s.ebo);
+    for (let i = 0; !vao && i < attrs.length; ++i) {
       if (!enabled.has(attrs[i])) {
         gl?.disableVertexAttribArray(i);
         continue;
@@ -334,7 +405,8 @@ export function graphics(initial, data, gl, heap) {
       gl.uniform3fv(u.specular, m[4610].slice(0, 3));
       gl.uniform1f(u.shininess, m[5633][0]);
     }
-    if (type) gl.drawElements(mode, n, type, first);
+    if (vao) submit(vao, mode, n, type);
+    else if (type) gl.drawElements(mode, n, type, first);
     else gl.drawArrays(mode, first, n);
   }
 
@@ -462,6 +534,7 @@ export function graphics(initial, data, gl, heap) {
     },
     glBufferSubDataARB(target, offset, size, p) {
       const id = target === VBO ? s.vbo : s.ebo;
+      if (library) changed.add(id);
       const [base, limit] = s.buffers[id];
       require(offset + size <= limit, "buffer update");
       const src = data(p, size);
@@ -481,7 +554,7 @@ export function graphics(initial, data, gl, heap) {
   api.glBindBuffer = api.glBindBufferARB;
   api.glBufferSubData = api.glBufferSubDataARB;
   return {
-    api,
+    api, prepare,
     present() {
       require(count > 0 && Object.values(stacks).every(stack => !stack.length), "unbalanced frame");
       submitted = count;

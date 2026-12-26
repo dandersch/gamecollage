@@ -184,7 +184,7 @@ The [recorder](../scripts/slices/frame.h) retains shader sources at link
 time, snapshots uniforms, sampler state and the addressed span of each
 vertex stream, and rebases indices. It saves sampled images with mip levels
 and shares identical byte sequences across frames. For targets written in
-the interval, [WebGL](../scripts/slices/replay.mjs) allocates attachments
+the interval, [WebGL](../scripts/native/replay.mjs) allocates attachments
 and runs the producing passes and blits. Kapara uses six targets: camera
 depth, a tiled shadow map, a shadow mask, multisampled HDR color, its
 resolve and final color. The two depth previews brighten near values for

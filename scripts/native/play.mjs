@@ -1,4 +1,5 @@
 import { graphics, linkProgram } from "./gl.mjs";
+import { replay } from "./replay.mjs";
 import { mixer } from "./openal.mjs";
 import { restore } from "./runtime.mjs";
 
@@ -6,7 +7,7 @@ import { restore } from "./runtime.mjs";
 // the writer itself so even an offline file can make another playable cut.
 export function embed(payload) {
   const json = JSON.stringify(payload).replaceAll("<", "\\u003c");
-  return [...(payload.state.gpu ? [linkProgram, graphics] : []), payload.state.openal ? mixer : "",
+  return [payload.state.gpu?.library ? replay : "", ...(payload.state.gpu ? [linkProgram, graphics] : []), payload.state.openal ? mixer : "",
     restore, play, embed, openScene, `openScene(${json});`].join("\n");
 }
 

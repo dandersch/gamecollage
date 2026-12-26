@@ -1,6 +1,6 @@
 import {Frustum, Matrix4, Quaternion, Sphere, Vector3} from 'three';
 import {linkProgram} from '../native/gl.mjs';
-import {replay} from '../slices/replay.mjs';
+import {replay} from '../native/replay.mjs';
 
 // Unity's built-in forward renderer, with a translating follow camera.
 // Preserve the desktop render targets, shaders, lighting and material inputs.

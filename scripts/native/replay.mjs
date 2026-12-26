@@ -263,7 +263,7 @@ export function replay(gl, frame, blobs, linkProgram, batches = new Map()) {
     // A captured draw is also a template: live culling may produce zero,
     // one or many submissions without rebuilding any driver resources.
     ops.push(batch ? () => batch(submit) : () => submit(captured));
-    draws.push({ end: ops.length, target: current, program: id });
+    draws.push({ end: ops.length, target: current, program: id, command, vao });
   }
   function clear(bits, rgba, [depth], stencil) {
     gl.clearColor(...rgba);
@@ -356,7 +356,7 @@ export function replay(gl, frame, blobs, linkProgram, batches = new Map()) {
       const kind = target.depth ? 'Depth' : target.format === gl.RGBA16F ? 'HDR' : 'Color';
       passes.push({ label: i + 1 === draws.length ? 'Final draw' : `${kind} ${target.id}`, draw: i + 1 });
     });
-    return { render, dispose, passes };
+    return { render, dispose, passes, draws, programs, textures };
   } catch (e) {
     dispose();
     throw e;

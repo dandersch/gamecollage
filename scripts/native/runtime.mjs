@@ -608,6 +608,7 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
     bytes.fill(1, start >>> 12, (start + size) >>> 12);
     pos += size;
   }
+  gpu?.prepare();
   // The browser starts its voices on the first user gesture instead.
   if (!audio) al?.resume();
   function address([p, , indirect, skip]) {

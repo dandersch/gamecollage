@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 
@@ -206,6 +207,15 @@ def record(root, recorder, scene, work, arch):
             # Profile training inputs only. The reference and snapshot below
             # always come from a separate run without instrumentation.
             plan = struct.pack(f'<{len(words)}I', *words)
+            if gl and scene.get('captureDraws') and not i:
+                # The tracer changes the address space. Never take the CPU
+                # checkpoint in its process, or give it any post-cut input.
+                probe = work / 'draw-probe'
+                shutil.copytree(home, probe)
+                subprocess.run(['python3', HERE.parent / 'slices/tracegpu.py', 'capture', '--frames',
+                                str(len(approach) - 1), work / 'draws', '--', *command],
+                               env=dict(env, HOME=str(probe), PATH='/usr/bin:/bin', SNAPSHOT='0'), cwd=probe,
+                               input=plan[:4 * (len(header) + len(approach))], stdout=log, check=True, timeout=90)
             if threads and i < len(scene['train']):
                 subprocess.run([root / 'usr/bin/valgrind', '--tool=callgrind', '--instr-atstart=no',
                                 '--dump-instr=yes', '--compress-pos=no', '--compress-strings=no',

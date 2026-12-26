@@ -24,6 +24,23 @@ async function* render(id, keys) {
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, preserveDrawingBuffer: true });
   if (!gl) throw Error("WebGL 2 unavailable");
   const game = restore(module, image, state, { graphics, gl });
+  // The streaming path alone can produce the right image. Check that the
+  // live game actually submits geometry through reconstructed arrays too.
+  let reused = 0, total = 0;
+  if (state.gpu.library) {
+    const stream = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+    let current = stream;
+    const bind = gl.bindVertexArray.bind(gl);
+    gl.bindVertexArray = vao => { current = vao; bind(vao); };
+    for (const method of ["drawArrays", "drawElements"]) {
+      const draw = gl[method].bind(gl);
+      gl[method] = (...args) => {
+        total++;
+        if (current && current !== stream) reused++;
+        draw(...args);
+      };
+    }
+  }
   const digest = async bytes => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)).toHex();
   // Keep a single live game and context across short CDP evaluations.
   // Software rendering a full lap exceeds the per-command timeout.
@@ -41,7 +58,8 @@ async function* render(id, keys) {
   if (samples.length) yield samples;
   game.snapshot(); // Use the offline player's BGRA readback, not an encoded screenshot.
   gl.getExtension("WEBGL_lose_context")?.loseContext();
-  return game.pixels.toBase64();
+  if (state.gpu.library && !reused) throw Error("No reconstructed mesh reached a draw");
+  return { pixels: game.pixels.toBase64(), reused, total };
 }
 
 let checked = 0;
@@ -61,7 +79,8 @@ try {
       for (;;) {
         const { done, value } = JSON.parse(browser("eval", "window.branch.next()"));
         if (done) {
-          actual = Buffer.from(value, "base64");
+          if (value.total) console.log(`${id} branch ${i}: ${value.reused}/${value.total} draws reused captured meshes`);
+          actual = Buffer.from(value.pixels, "base64");
           break;
         }
         for (const [ticks, spans, graphics, sound] of value) {

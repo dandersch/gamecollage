@@ -2,7 +2,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { linkProgram } from '../native/gl.mjs';
-import { replay } from './replay.mjs';
+import { replay } from '../native/replay.mjs';
 
 const [out, ...folders] = process.argv.slice(2);
 if (!folders.length) throw Error('usage: node view-gpu.mjs OUTPUT.html CAPTURE [CAPTURE ...]');
