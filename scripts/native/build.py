@@ -136,7 +136,7 @@ def scene_build(linux, dest, game, scene, arch):
     subprocess.run([*check, out, work], check=True, timeout=120)
     subprocess.run(['magick', '-depth', '8', '-size', f'{state["width"]}x{state["height"]}',
                     f'bgra:{work}/cut.bgra', '-alpha', 'off', '-quality', '90', out / 'cover.webp'], check=True)
-    for file in ['index.html', 'play.mjs', 'runtime.mjs', 'gl.mjs']:
+    for file in ['index.html', 'play.mjs', 'runtime.mjs', 'gl.mjs', 'openal.mjs']:
         shutil.copyfile(HERE / file, out / file)
     notices = [f'Game collage: extracted and translated to WebAssembly on {date.today()}.\n'
                'See Source & licenses in the collection for corresponding source and build scripts.']
@@ -172,8 +172,8 @@ def main():
     root = HERE.parents[1]
     with tarfile.open(site / 'native-source.tar', 'w') as archive:
         for name in ['amd64.py', 'build.py', 'capture.c', 'check.mjs', 'fetch.sh', 'gl.mjs', 'gpu.c',
-                     'index.html', 'label.c', 'play.mjs', 'lift.py', 'openal.c', 'present.S', 'record.py', 'runtime.mjs',
-                     'rv64.py', 'test_build.py', 'verify-gl.mjs']:
+                     'index.html', 'label.c', 'play.mjs', 'lift.py', 'openal.c', 'openal.mjs', 'present.S',
+                     'record.py', 'runtime.mjs', 'rv64.py', 'test_build.py', 'verify-gl.mjs']:
             archive.add(HERE / name, f'scripts/native/{name}')
         archive.add(args.recipe, 'scripts/native/scenes.json')
         for name in ['scripts/slices/blocks.mjs', 'scripts/slices/compose.mjs', 'scripts/slices/check.sh',

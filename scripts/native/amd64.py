@@ -38,6 +38,7 @@ FLOAT = {M.ADDSS: 'f32.add', M.MULSS: 'f32.mul', M.SUBSS: 'f32.sub', M.DIVSS: 'f
 TYPES = {'i': 'i32', 'p': 'f64', 'f': 'f32', 'd': 'f64'}
 ARGUMENTS = {
     'playSound': 'pf',
+    'alSourcef': 'iif', 'alSourcePlay': 'i', 'alSourceStop': 'i', 'alSourceRewind': 'i',
     'sin': 'd', 'cos': 'd', 'acos': 'd', 'asin': 'd', 'atan2': 'dd', 'pow': 'dd', 'fmod': 'dd',
     'sinf': 'f', 'cosf': 'f', 'logf': 'f', 'sqrtf': 'f', 'fmodf': 'ff',
     'sincos': 'dpp', 'sincosf': 'fpp',

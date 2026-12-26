@@ -105,12 +105,13 @@ if (mode === "explore") {
   for (const [i, { keys, frames }] of checks.entries()) {
     if (mode === "profile" && i >= Number(count)) break;
     let game = fresh();
-    for (const [j, [ticks, data, pixels]] of frames.entries()) {
+    for (const [j, [ticks, data, pixels, audio]] of frames.entries()) {
       try {
         if (j) game.step(keys[j - 1]);
         // On a GPU the new instance doesn't submit a draw until the next
         // frame. Check the previous command stream before resetting it.
         if (state.gpu && hash(game.submission) !== pixels) throw Error(j ? "Draw stream differs" : "Frame differs");
+        if (j && state.openal && hash(game.al.commands) !== audio) throw Error("OpenAL commands differ");
         // Re-cut twice, including while holding inputs.
         if (mode === "verify" && (j === Math.floor(keys.length / 3) || j === Math.floor(2 * keys.length / 3))) {
           const cut = game.snapshot();
@@ -128,5 +129,6 @@ if (mode === "explore") {
     if (mode === "profile") collect(game);
   }
   if (mode === "profile") writeFileSync(path, coverage);
-  console.log(`Matched ${steps} post-cut ${state.gpu ? "draw streams" : "frames"}, game objects and clock (${mode})`);
+  const output = (state.gpu ? "draw streams" : "frames") + (state.openal ? ", OpenAL commands" : "");
+  console.log(`Matched ${steps} post-cut ${output}, game objects and clock (${mode})`);
 }

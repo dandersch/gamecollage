@@ -1,6 +1,8 @@
+import { mixer } from "./openal.mjs";
+
 // Same imports for the build-time comparison and the browser. No filesystem,
 // emulator, game-specific calls or input recording are available at playback.
-export function restore(module, image, state, { graphics, gl, rasterize, sound }) {
+export function restore(module, image, state, { graphics, gl, rasterize, sound, audio }) {
   const { width, height } = state;
   const keys = Object.values(state.keys);
   let { ticks, held, pixels, cut } = state, want = 0;
@@ -285,6 +287,7 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound }
   lib._Znwm = lib.malloc;
   lib._ZdlPvm = lib.free;
   const gpu = state.gpu && graphics(state.gpu, data, gl, lib);
+  const al = state.openal && mixer(state.openal, data, audio, () => ticks);
   const api = {
     playSound(p, gain) {
       const name = string(p);
@@ -304,6 +307,7 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound }
       view.setFloat32(touch(c, 4), cos, true);
     },
     ...gpu?.api,
+    ...al?.api,
   };
   const calls = {};
   for (const { module: ns, name } of WebAssembly.Module.imports(module)) {
@@ -343,6 +347,8 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound }
     bytes.fill(1, start >>> 12, (start + size) >>> 12);
     pos += size;
   }
+  // The browser starts its voices on the first user gesture instead.
+  if (!audio) al?.resume();
   function address([p, , indirect, skip]) {
     return (indirect ? pointer(p) : p) + skip;
   }
@@ -360,6 +366,7 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound }
       });
     },
     coverage: bytes.subarray(0, heapBase),
+    al,
     get tick() { return cut; },
     get ticks() { return ticks; },
     get ended() { return state.ended ? !!sample(state.ended) : !!state.playing && !sample(state.playing); },
@@ -372,6 +379,7 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound }
     step(mask) {
       want = mask;
       if (!gpu) pixels = 0;
+      al?.begin();
       try { frame(); }
       catch (e) { throw Error(`${e.message} (PC ${hex(pc.value)})`, { cause: e }); }
       gpu?.present();
@@ -394,7 +402,7 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound }
       }
       const registers = Object.fromEntries(Object.entries(regs).map(([name, reg]) => [name, String(reg.value)]));
       return { image, state: { ...state, registers, pc: pc.value, cut, ticks, held, pixels, heap, motion,
-        recycled: structuredClone(recycled), output: { ...output }, gpu: gpu?.snapshot() } };
+        recycled: structuredClone(recycled), output: { ...output }, gpu: gpu?.snapshot(), openal: al?.snapshot() } };
     },
   };
 }

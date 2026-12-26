@@ -1,11 +1,13 @@
 import { graphics } from "./gl.mjs";
+import { mixer } from "./openal.mjs";
 import { restore } from "./runtime.mjs";
 
 // The compiler and the in-game save button use the same player. Include
 // the writer itself so even an offline file can make another playable cut.
 export function embed(payload) {
   const json = JSON.stringify(payload).replaceAll("<", "\\u003c");
-  return [payload.state.gpu ? graphics : "", restore, play, embed, openScene, `openScene(${json});`].join("\n");
+  return [payload.state.gpu ? graphics : "", payload.state.openal ? mixer : "",
+    restore, play, embed, openScene, `openScene(${json});`].join("\n");
 }
 
 async function play(payload) {
@@ -41,9 +43,9 @@ async function play(payload) {
     if (!gl) throw Error("This cut needs WebGL 2");
   }
   const effects = state.effects && await load("effects.bin");
-  const audio = effects && new AudioContext();
+  const audio = (effects || state.openal) && new AudioContext();
   const sounds = new Map(), voices = new Map();
-  if (audio) await Promise.all(Object.entries(state.effects).map(async ([name, [begin, end]]) => {
+  if (effects) await Promise.all(Object.entries(state.effects).map(async ([name, [begin, end]]) => {
     sounds.set(name, await audio.decodeAudioData(effects.slice(begin, end).buffer));
   }));
   let pending;
@@ -87,7 +89,8 @@ async function play(payload) {
   function wait(message, stopped = false) {
     cancelAnimationFrame(animation);
     mask = 0;
-    if (audio && !stopped) {
+    game.al?.pause();
+    if (effects && !stopped) {
       pending = game.tick === state.cut ? state.voices ?? [] : tails();
       for (const { source } of voices.values()) source.stop();
       voices.clear();
@@ -101,7 +104,8 @@ async function play(payload) {
 
   function restart() {
     route.length = 0;
-    game = restore(module, image, state, { graphics: state.gpu && graphics, gl, sound });
+    game?.al?.pause();
+    game = restore(module, image, state, { graphics: state.gpu && graphics, gl, sound, audio });
     draw();
     wait("Press a game key to play");
     canvas.focus();
@@ -140,8 +144,9 @@ async function play(payload) {
     if (window.sceneState.stopped) return restart();
     prompt.hidden = true;
     canvas.focus();
-    if (audio) {
-      audio.resume();
+    audio?.resume();
+    game.al?.resume();
+    if (effects) {
       for (const voice of pending) sound(...voice);
       pending = null;
     }
@@ -164,7 +169,7 @@ async function play(payload) {
       // Capture synchronously at a present boundary, before compression
       // yields to another input event or animation frame.
       const cut = game.snapshot();
-      if (audio) cut.state.voices = tails();
+      if (effects) cut.state.voices = tails();
       const data = { state: cut.state, "game.wasm": await pack(code),
         "state.bin": await pack(cut.image), "licenses.txt": await pack(licenses) };
       if (effects) data["effects.bin"] = await pack(effects);
