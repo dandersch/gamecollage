@@ -19,11 +19,13 @@ function geometry(buffers) {
     const bytes = Uint8Array.from(atob(s), c => c.charCodeAt(0));
     return i === 3 ? new Uint32Array(bytes.buffer) : new Float32Array(bytes.buffer);
   });
-  for (let i = 0; i < indices.length; i += 3) [indices[i], indices[i+1]] = [indices[i+1], indices[i]];
+  const faces = indices.length ? indices : Uint32Array.from({length:position.length/3}, (_, i) => i);
+  for (let i = 0; i < faces.length; i += 3) [faces[i], faces[i+1]] = [faces[i+1], faces[i]];
   mesh.setAttribute('position', new T.BufferAttribute(position, 3));
-  mesh.setAttribute('normal', new T.BufferAttribute(normal, 3));
-  mesh.setAttribute('uv', new T.BufferAttribute(uv, 2));
-  mesh.setIndex(new T.BufferAttribute(indices, 1));
+  mesh.setIndex(new T.BufferAttribute(faces, 1));
+  if (normal.length) mesh.setAttribute('normal', new T.BufferAttribute(normal, 3));
+  else mesh.computeVertexNormals();
+  if (uv.length) mesh.setAttribute('uv', new T.BufferAttribute(uv, 2));
   return mesh;
 }
 
@@ -43,6 +45,19 @@ export async function worldView(renderer, stage) {
     // camera maps the sky through Godot's filmic exposure instead.
     world.backgroundIntensity = stage.weapons ? .37 : .044;
     world.backgroundRotation.y = -Math.PI / 2;
+  } else if (stage.zenith) {
+    const top = new T.Color('#' + stage.zenith), horizon = new T.Color('#' + stage.background);
+    const pixels = new Uint8Array(256*4);
+    for (let i = 0; i < 256; ++i) {
+      const elevation = Math.max(0, i/255*2-1);
+      const color = horizon.clone().lerp(top, Math.sqrt(elevation));
+      color.multiply(new T.Color(.96, 1.21, 1.36)).convertLinearToSRGB();
+      pixels.set([color.r*255, color.g*255, color.b*255, 255], i*4);
+    }
+    world.background = new T.DataTexture(pixels, 1, 256);
+    world.background.colorSpace = T.SRGBColorSpace;
+    world.background.mapping = T.EquirectangularReflectionMapping;
+    world.background.needsUpdate = true;
   } else world.background = new T.Color('#' + stage.background);
   const textures = await Promise.all((stage.textures ?? [stage.atlas]).map(texture));
   for (const atlas of textures) {
@@ -60,8 +75,8 @@ export async function worldView(renderer, stage) {
   const meshes = stage.mesh.map(geometry);
   // Approximate the compatibility renderer's exposure and indirect light.
   // The weapon viewport gets its own fill, independent of the world sun.
-  const ambient = new T.AmbientLight('#' + stage.ambient, stage.weapons ? 5 : 3);
-  const fill = new T.DirectionalLight(stage.weapons ? 0xf6edff : 0xe1edff, stage.weapons ? 4.5 : 3);
+  const ambient = new T.AmbientLight('#' + stage.ambient, stage.weapons ? 5 : stage.zenith ? .75 : 3);
+  const fill = new T.DirectionalLight(stage.weapons ? 0xf6edff : 0xe1edff, stage.weapons ? 4.5 : stage.zenith ? 1 : 3);
   fill.position.set(0,1,0);
   world.add(fill);
   const light = new T.DirectionalLight(stage.weapons ? 0xfffaff : 0xeaf6ff, stage.weapons ? 6.5 : 9.5);
@@ -76,6 +91,25 @@ export async function worldView(renderer, stage) {
   const moving = [];
   for (const part of stage.world) {
     const node = new T.Mesh(meshes[part.id], material(part));
+    if (part.triplanar) {
+      // Bake the dominant local projection once. Exact on box faces;
+      // rounded edges would need a three-way blend in the fragment shader.
+      const [sx,sy,sz,ox,oy,oz] = part.triplanar;
+      const {position:p, normal:n} = node.geometry.attributes;
+      const uv = new T.BufferAttribute(new Float32Array(p.count*2), 2);
+      for (let i = 0; i < p.count; ++i) {
+        const x = p.getX(i)*sx + ox, y = p.getY(i)*sy + oy, z = p.getZ(i)*sz + oz;
+        const a = Math.abs(n.getX(i)), b = Math.abs(n.getY(i)), c = Math.abs(n.getZ(i));
+        if (a > b && a > c) uv.setXY(i, -z, -y);
+        else uv.setXY(i, x, b > c ? z : -y);
+      }
+      node.geometry = node.geometry.clone().setAttribute('uv', uv);
+      const map = node.material.map;
+      map.wrapS = map.wrapT = T.RepeatWrapping;
+      map.minFilter = T.LinearMipmapLinearFilter;
+      map.magFilter = T.LinearFilter;
+      map.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    }
     if (part.matrix) place(node, part.matrix);
     node.castShadow = node.receiveShadow = true;
     if (part.slot !== undefined) moving.push({node, slot:part.slot});

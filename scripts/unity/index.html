@@ -35,8 +35,8 @@
   .squash .keys div:first-child {flex-direction:row}
   .squash .keys span {order:-1;margin-right:4px}
   .squash .keys button:not(.down) {background:#181339eb}
-  .squash #jump button {width:70px}
-  .squash #jump span {margin-left:9px}
+  .squash :is(#jump,#shift) button {width:70px}
+  .squash :is(#jump,#shift) span {margin-left:9px}
   .squash #play {background:#77f6da;box-shadow:0 5px 0 #2aaca8,0 8px 22px #1f0f3c73}
   .squash #play:hover {background:#b9ffed}
   .blaster h1,.world h1 {text-shadow:0 3px 0 #162841,0 1px 8px #14203588}
@@ -54,8 +54,12 @@
   .blaster section {bottom:14%}
   .blaster #play {background:#ffda74;box-shadow:0 5px 0 #c87640,0 8px 22px #1f0f3c73}
   .blaster #play:hover {background:#ffeab1}
-  .blaster canvas {cursor:grab}
-  .blaster canvas:active {cursor:grabbing}
+  .mouse canvas {cursor:grab}
+  .mouse canvas:active {cursor:grabbing}
+  @media(min-width:901px) and (min-height:541px) {
+    .world.mouse section {bottom:14%}
+  }
+  .world.mouse h1 {font-size:clamp(14px,2.2vw,32px)}
   button {justify-content:center;border:1px solid #ffffff38;background:#211837c9;color:inherit;border-radius:12px;min-height:42px;padding:0 15px;font:inherit;cursor:pointer;touch-action:none}
   button:hover:not(:disabled), button:focus-visible {background:#443164;border-color:#ffcf94}
   button:disabled {opacity:.5;cursor:default}
@@ -163,7 +167,10 @@
     .blaster .keys button {width:clamp(34px,12vw,55px)}
     .blaster #jump button,.blaster #combat button {width:clamp(43px,14vw,70px)}
     .blaster #combat button:after {font:800 14px system-ui}
-    .blaster #lock {display:none}
+    .mouse #lock {display:none}
+    .world.mouse .keys button {width:clamp(33px,11vw,55px)}
+    .world.mouse :is(#jump,#shift) button {width:clamp(52px,17vw,80px)}
+    .world.mouse #shift button:after {font:800 14px system-ui}
     .runner .keys div {width:100%;justify-content:space-between}
     .runner section {bottom:max(79px,calc(64px + env(safe-area-inset-bottom)))}
     .runner #play {min-width:140px}
@@ -213,7 +220,7 @@
     .squash .keys div:first-child {order:-2}
     .squash #vertical {order:-1}
     .squash #jump {order:1}
-    .blaster #combat {order:2}
+    .blaster #combat,.world #shift {order:2}
     .blaster .wave {left:50%;top:10px}
     .blaster #vitals {top:58px}
     .squash #cuts button {padding:0 7px}
@@ -298,6 +305,7 @@
       <div><button data-bit="2" data-arrow="←" aria-label="Turn left">A</button><button data-bit="1" data-arrow="→" aria-label="Turn right">D</button><span>Turn</span></div>
       <div id="vertical"><button data-bit="8" data-arrow="↓" aria-label="Roll backward">S</button><button data-bit="4" data-arrow="↑" aria-label="Roll forward">W</button><span>Roll</span></div>
       <div id="jump" hidden><button data-bit="16" data-arrow="Jump" aria-label="Jump">Space</button><span>Jump</span></div>
+      <div id="shift" hidden><button data-bit="32">Shift</button><span></span></div>
       <div id="combat" hidden><button data-bit="64" data-arrow="Swap" aria-label="Switch weapon">Q</button><span>Swap</span><button data-bit="32" data-arrow="Fire" aria-label="Fire">F</button><span>Fire</span></div>
     </div>
   </footer>

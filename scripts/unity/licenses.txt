@@ -21,6 +21,13 @@ Copyright (c) 2023 Kenney
 Models and sounds (including the skid sound by Landeplage): CC0
 https://creativecommons.org/publicdomain/zero/1.0/
 
+First Person Starter · https://github.com/Whimfoome/godot-FirstPersonStarter
+Copyright (c) 2019-present Dimitar "Whimfoome" Dimitrov
+Grid textures: Kenney, CC0 · https://www.kenney.nl/assets/prototype-textures
+
+3D Movement · https://github.com/Oscar-Ryley/Godot-Movement
+Copyright (c) 2025 Oscar Ryley
+
 Jolt Physics · https://github.com/jrouwe/JoltPhysics
 Copyright 2021 Jorrit Rouwe
 

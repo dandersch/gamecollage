@@ -54,7 +54,7 @@ export async function mount(data, save, restore) {
       slot.cut.gpu ? await gpuView(slot.cut) : await capturedView(renderer, slot.cut);
     slot.draw = slot.original;
   }
-  let slot, cut, game, start, racing, lane, squash, fps, godot, world, running = false, then, elapsed, audio, steps;
+  let slot, cut, game, start, racing, lane, squash, fps, godot, world, mouse, running = false, then, elapsed, audio, steps;
   for (const slot of slots) if (slot.cut.stage?.mesh) {
     slot.remix = await worldView(renderer, slot.cut.stage);
     if (window.OfflineAudioContext) {
@@ -101,8 +101,9 @@ export async function mount(data, save, restore) {
       info.score = state.score;
       const seconds = ((cut.ticks-state.tick)*state.dt).toFixed(1);
       $('#number').textContent = (cut.stage.counter ? `${state.score} · ` : '') + `${seconds}s`;
-      const action = cut.stage.actions[4][0].replaceAll('_', ' ');
-      hint = state.over || `Move with WASD or arrows. Press Space to ${action}.`;
+      const action = cut.stage.actions[4][0]?.replaceAll('_', ' ').toLowerCase();
+      hint = state.over || 'Move with WASD or arrows.' + (mouse ? ' Drag to look around.' : '') +
+        (action ? ` Press Space to ${action}.` : '');
       const channels = state.channels;
       for (let i = 0; i < channels.length; i += 3) {
         const index = channels[i];
@@ -277,12 +278,14 @@ export async function mount(data, save, restore) {
     fps = cut.game === 'blaster';
     godot = !!cut.stage?.actions;
     world = cut.stage?.slots !== undefined;
+    mouse = fps || !!cut.stage?.firstPerson;
     showView(!!slot.original && slot.draw === slot.original);
     $('main').classList.toggle('runner', racing || lane);
     $('main').classList.toggle('bowling', lane);
     $('main').classList.toggle('squash', godot);
     $('main').classList.toggle('blaster', fps);
     $('main').classList.toggle('world', world);
+    $('main').classList.toggle('mouse', mouse);
     const name = title(cut), split = racing ? 3 : name.lastIndexOf(' ') + 1;
     const accent = document.createElement('em');
     accent.textContent = name.slice(split);
@@ -299,7 +302,8 @@ export async function mount(data, save, restore) {
     $('#pause').title = godot ? 'Pause (P)' : 'Pause (Space)';
     masks.KeyA = masks.ArrowLeft = squash ? 1 : 2;
     masks.KeyD = masks.ArrowRight = squash ? 2 : 1;
-    masks.Space = godot ? 16 : 0;
+    masks.Space = godot && (!world || cut.stage.actions[4].length) ? 16 : 0;
+    masks.ShiftLeft = masks.ShiftRight = world && cut.stage.actions[5]?.length ? 32 : 0;
     masks.KeyF = fps ? 32 : 0;
     masks.KeyQ = fps ? 64 : 0;
     keys[0].dataset.bit = masks.KeyA;
@@ -307,13 +311,19 @@ export async function mount(data, save, restore) {
     $('.keys span').textContent = godot ? 'Move' : lane ? 'Curve' : racing ? 'Steer' : 'Turn';
     $('#vertical').hidden = racing || lane;
     $('#vertical span').hidden = godot;
-    $('#jump').hidden = !godot;
-    const action = world ? cut.stage.actions[4][0] : 'jump';
-    const label = action[0].toUpperCase() + action.slice(1).replaceAll('_', ' ');
-    $('#jump span').textContent = $('#jump button').dataset.arrow = label;
-    $('#jump button').setAttribute('aria-label', label);
+    for (const [id, action] of [['jump', world ? cut.stage.actions[4][0] : godot && 'jump'],
+                                 ['shift', world && cut.stage.actions[5]?.[0]]]) {
+      const group = $('#' + id);
+      group.hidden = !action;
+      if (!action) continue;
+      const label = action[0].toUpperCase() + action.slice(1).replaceAll('_', ' ');
+      const button = group.querySelector('button');
+      group.querySelector('span').textContent = button.dataset.arrow = label;
+      button.setAttribute('aria-label', label);
+    }
     $('#combat').hidden = $('#crosshair').hidden = $('#vitals').hidden = !fps;
-    $('#lock').hidden = !fps || !canvas.requestPointerLock;
+    $('#lock').hidden = !mouse || !canvas.requestPointerLock;
+    $('#lock').title = (fps ? 'Aim with the mouse, click to fire.' : 'Look around with the mouse.') + ' Esc releases the pointer.';
     for (const [i, label] of ['left', 'right', 'back', 'forward'].entries()) {
       keys[i].setAttribute('aria-label', `${godot ? 'Move' : i < 2 ? 'Turn' : 'Roll'} ${label}`);
     }
@@ -356,7 +366,7 @@ export async function mount(data, save, restore) {
     elapsed += Math.min(.2, (now - then)/1000); then = now;
     const bits = mask();
     while (elapsed >= game.state.dt && !game.state.over) {
-      const buttons = fps ? (bits | delta(dx) << 8 | delta(dy) << 20) >>> 0 : bits;
+      const buttons = mouse ? (bits | delta(dx) << 8 | delta(dy) << 20) >>> 0 : bits;
       dx = dy = 0;
       const result = game.step(game.watching ? cut.demo[game.state.tick - cut.snapshot.tick] : buttons);
       elapsed -= game.state.dt;
@@ -413,17 +423,17 @@ export async function mount(data, save, restore) {
     catch { $('#lock').hidden = true; }
   };
   document.addEventListener('pointerlockchange', () => {
-    if (!document.pointerLockElement && fps && running) pause();
+    if (!document.pointerLockElement && mouse && running) pause();
   });
   renderer.domElement.onpointerdown = e => {
-    if (!fps || e.button || game.repairing) return;
-    if (document.pointerLockElement) return input(e.pointerId, 32);
+    if (!mouse || e.button || game.repairing) return;
+    if (document.pointerLockElement) return fps && input(e.pointerId, 32);
     if (drag) return;
     canvas.setPointerCapture(e.pointerId);
     drag = {id:e.pointerId, x:e.clientX, y:e.clientY, moved:false};
   };
   renderer.domElement.onpointermove = e => {
-    if (!fps || game.repairing) return;
+    if (!mouse || game.repairing) return;
     if (document.pointerLockElement) {
       dx += e.movementX; dy += e.movementY;
     } else if (drag?.id === e.pointerId) {
@@ -431,7 +441,7 @@ export async function mount(data, save, restore) {
       if (!drag.moved && Math.hypot(x,y) < 3) return;
       if (!drag.moved) { resume(); game.watching = false; }
       drag.moved = true;
-      const speed = cut.stage.sensitivity * Math.PI / Math.min(canvas.clientWidth, 1000);
+      const speed = (fps ? cut.stage.sensitivity * Math.PI : 1000) / Math.min(canvas.clientWidth, 1000);
       dx += x*speed; dy += y*speed;
       drag.x = e.clientX; drag.y = e.clientY;
     }

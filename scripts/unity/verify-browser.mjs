@@ -252,7 +252,9 @@ function godot(offset = 0) {
     })()`);
     const index = fps ? 9 : 3;
     const expected = new Float32Array(new Uint32Array(demo.states[at-1]).buffer);
-    assert.deepEqual(Object.values(state().position), Array.from(expected.slice(index,index+3)));
+    // CDP round-trips through decimal doubles. Compare the original
+    // observation's single-precision words, just as in the route checks.
+    assert.deepEqual(new Float32Array(Object.values(state().position)), expected.slice(index,index+3));
     return;
   }
   if (fps) {
@@ -443,6 +445,9 @@ try {
   first = state().scene;
   const check = {'dont-fall':arena, kapara:runner, native, bowling:native, squash:godot, blaster:godot,
     racing:godot, platformer:godot};
+  for (const game of JSON.parse(browser('eval', `([JSON.parse(document.querySelector('#data').textContent)].flat().map(c => c.game))`))) {
+    if (game.startsWith('world-')) check[game] = godot;
+  }
   check[first]();
   const paused = state();
   assert.equal(paused.running, false);

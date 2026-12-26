@@ -112,7 +112,7 @@ export async function play(data, load, save) {
         const history = snapshot.inputs.concat(frames.slice(1).map(f => f.mask));
         const response = await fetch('/repair', {
           method:'POST', mode:'same-origin', headers:{'X-Checkpoint':trainer.content},
-          body:game === 'blaster' ? new Uint32Array(history.concat(mask)) :
+          body:game === 'blaster' || game.startsWith('world-') ? new Uint32Array(history.concat(mask)) :
             history.concat(mask).map(k => String.fromCharCode(48+k)).join(''),
           signal:AbortSignal.timeout(120000),
         });
