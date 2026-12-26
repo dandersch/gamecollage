@@ -13,11 +13,7 @@ SRC = Path(__file__).resolve().parent
 CACHE = SRC.parent / '.cache/scenes'
 
 
-def build(path, window, trusted):
-    if (path / 'cut.json').is_file():
-        if window:
-            raise ValueError('Tracing a new interval requires the installation, not an existing slice')
-        return path  # Explicit reuse of a previous build, still verified below.
+def compiler(path, trusted):
     if path.is_file() and path.suffix == '.pck':
         game = 'godot'
         command = [sys.executable, '-Bu', SRC / 'godot/build.py']
@@ -37,12 +33,21 @@ def build(path, window, trusted):
             command = ['xvfb-run', '-a', *command]
     else:
         raise ValueError(f'Expected a supported Unity installation, Godot PCK or built cut: {path}')
+    return game, [*command, '--source', path]
+
+
+def build(path, window, trusted):
+    if (path / 'cut.json').is_file():
+        if window:
+            raise ValueError('Tracing a new interval requires the installation, not an existing slice')
+        return path  # Explicit reuse of a previous build, still verified below.
+    game, command = compiler(path, trusted)
     if window:
         command.extend(['--window', *window])
     # Never build into an existing capture. A failed build must leave the
     # previous verified image and its matching references intact.
     out = Path(tempfile.mkdtemp(dir=CACHE, prefix=game+'-'))
-    subprocess.run([*command, '--source', path, '--out', out], check=True)
+    subprocess.run([*command, '--out', out], check=True)
     print(f'Reuse this build: {out}', flush=True)
     return out
 

@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import random
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -355,6 +356,29 @@ def cut(out, game):
         data['ticks'] = len(data['demo'])
         data.pop('extra', None)
     return data
+
+
+def desktop(stack, source, prefix, game):
+    out = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=OUT)))
+    channel, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    stack.enter_context(channel)
+    channel.settimeout(5)
+    with child:
+        player, *_, words = stack.enter_context(checkpoint(out, game, source, prefix, record=child))
+    data = cut(out, game)
+    data.pop('demo')
+    data.pop('extra', None)
+    player.send_signal(signal.SIGCONT)
+
+    def advance(key, index):
+        channel.sendall(next(axes(buttons([key]))))
+        page = channel.recv(4096)
+        if len(page) != 4096 or struct.unpack_from('<4f', page, (words-2)*4) != (index+1,)*4:
+            raise ValueError(f'Incomplete Unity frame {index+1}')
+        fallen = game != 'bowling' and struct.unpack_from('<f', page, 12)[0] < -.1
+        return page[:(words+2)*4], fallen
+
+    return data, advance
 
 
 def bundle(out, game='dont-fall', pair=False):

@@ -41,21 +41,27 @@ function observe(state, frame, stage, sound) {
   }
 }
 
+// The desktop recorder and the Wasm player both start from the same
+// observation, including the camera and live colliders at the cut.
+export function initialize(cut) {
+  const {fov, rim, frame, actions} = cut.stage;
+  const update = actions ? actors : observe;
+  if (cut.game === 'bowling') cut.snapshot.down = 0;
+  if (!actions) cut.snapshot.entities = {camera:{fov, rim, parent:'focus', scripts:{}}, focus:{scripts:{}}};
+  update(cut.snapshot, frame, cut.stage);
+  return update;
+}
+
 export async function play(data, load, save) {
   const modules = new Map();
   const trainer = document.querySelector('meta[name=trainer]');
   for (const cut of [data].flat()) {
-    const {fov, rim, frame} = cut.stage;
-    const packed = Array.isArray(cut.stage.actions);
-    const update = packed ? actors : observe;
-    if (cut.game === 'bowling') cut.snapshot.down = 0;
-    if (!packed) cut.snapshot.entities = {camera:{fov, rim, parent:'focus', scripts:{}}, focus:{scripts:{}}};
-    update(cut.snapshot, frame, cut.stage);
+    const update = initialize(cut);
     const saves = new Map();
     for (const save of [cut.snapshot, cut.saved]) if (save?.delta) saves.set(save.delta, await thaw(save));
     modules.set(cut.game, {module:await WebAssembly.compile(await load(cut.game)), initial:cut.snapshot,
       saves, update,
-      create:packed ? godot : (module, prepare, tick) => start(module, frame.length, prepare, tick)});
+      create:cut.stage.actions ? godot : (module, prepare, tick) => start(module, cut.stage.frame.length, prepare, tick)});
   }
   await mount(data, save, ({game, stage, snapshot, ticks}, sound) => {
     const source = modules.get(game);

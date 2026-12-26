@@ -1,0 +1,255 @@
+"""Record one or two installed games on the desktop CPU and build playable clips."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import secrets
+import struct
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Lock
+import time
+import traceback
+
+from scene import CACHE, SRC, compiler
+from unity.player import package
+from godot import record as godot
+from native import window
+
+
+def compile_takes(takes, pair, progress):
+    # The browser selects indices into this server's own recording. It
+    # cannot supply a filename, package, command line or even a new input.
+    with TemporaryDirectory(dir=CACHE) as tmp:
+        roots = []
+        for index, (command, take) in enumerate(takes):
+            root = Path(tmp) / str(index)
+            roots.append(root)
+            recording = root.with_suffix('.json')
+            recording.write_text(json.dumps(take))
+            progress.update(current=index+1, phase='Tracing desktop code')
+            cmd = [*command, '--out', root, '--window', recording, str(take['from']), str(take['to'])]
+            with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True) as build:
+                for line in build.stdout:
+                    print(line, end='', flush=True)
+                    if 'matched the original recording' in line or line.startswith('Checking '):
+                        progress['phase'] = 'Checking alternate inputs'
+                    elif 'routes need x86 expansion' in line or line.startswith('Retraining '):
+                        progress['phase'] = 'Expanding coverage' if ', 0/' not in line else 'Verifying playback'
+                    elif 'matched the resumed desktop' in line or 'Desktop continuation matched' in line:
+                        progress['phase'] = 'Verifying playback'
+                if build.wait():
+                    raise RuntimeError('Compilation failed')
+        if pair:
+            roots.append(pair)
+        if len(roots) == 1:
+            return (roots[0] / 'site/index.html').read_bytes()
+        progress['phase'] = 'Packing offline HTML'
+        cuts = [json.loads((root / 'cut.json').read_text()) for root in roots]
+        modules = {cut['game']: root / 'step.wasm' for cut, root in zip(cuts, roots)}
+        if len(modules) != len(cuts):
+            raise ValueError('Choose two distinct games')
+        package(Path(tmp), json.dumps(cuts), 'native-play.mjs', modules)
+        return (Path(tmp) / 'site/index.html').read_bytes()
+
+
+def track(stack, source, args, index):
+    if source:
+        game, command = compiler(source, args.trust_pck)
+    else:
+        game, command = 'godot', [sys.executable, '-Bu', SRC / 'godot/build.py']
+    if game == 'godot':
+        if args.quick:
+            command.append('--quick')
+        def open_game(prefix):
+            return godot.desktop(stack, source, prefix, args.trust_pck)
+    else:
+        if CACHE.is_relative_to(source):
+            raise ValueError('Keep the studio cache outside the installation')
+        if game == 'bowling':
+            raise ValueError('Pin contacts vary across launches. Use the verified Bowling cut as --pair instead.')
+        sys.path.insert(0, str(SRC / 'unity'))
+        from unity.native import desktop
+        def open_game(prefix):
+            return desktop(stack, source, prefix, game)
+
+    data, advance = open_game([])
+    data.update(track=index, compiler=args.compile)
+    tape, frames = [], []
+    owner = None
+    ended = False
+
+    def take(session, start, end):
+        if session != owner or not 0 <= start < end <= len(tape):
+            raise ValueError('Stale or invalid selection')
+        return command, {'game':data['game'], 'from':start, 'to':end, 'keys':tape[:end],
+                         'observations':sha256(b''.join(frames[start:end])).hexdigest()}
+
+    def step(offset, keys, session):
+        nonlocal advance, ended, owner
+        # Seeking only previews local poses. A new branch replays the known
+        # prefix on a fresh desktop player before accepting the first key.
+        if offset and (owner != session or offset > len(tape) or ended and offset == len(tape)):
+            return None
+        if offset < len(tape) or not advance:
+            stack.close()
+            current, advance = open_game(tape[:offset])
+            pose = current['stage']['frame']
+            if current['game'] != data['game'] or (offset and struct.pack(f'<{len(pose)}f', *pose) != frames[offset-1]):
+                advance = None
+                raise ValueError('Desktop player diverged during rewind')
+            del tape[offset:], frames[offset:]
+            ended = False
+        owner = session
+        result = bytearray()
+        for key in keys:
+            try:
+                frame, ended = advance(key, len(tape))
+            except Exception:
+                advance = None
+                stack.close()
+                raise
+            tape.append(key)
+            frames.append(frame)
+            result.extend(frame)
+            if ended:
+                break
+        return result
+
+    return data, step, take
+
+
+def record(stack, args, pool):
+    CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tracks = [track(stack.enter_context(ExitStack()), source, args, i) for i, source in enumerate(args.source or [None])]
+    cuts = [data for data, _, _ in tracks]
+    if len({cut['game'] for cut in cuts}) != len(cuts):
+        raise ValueError('Choose two distinct games')
+    token = secrets.token_urlsafe(24)
+    lock = Lock()
+    job = None
+    progress = {}
+    with TemporaryDirectory(dir=CACHE) as tmp:
+        data = dict(cuts=cuts, token=token, compiler=args.compile, paired=bool(args.pair))
+        package(Path(tmp), json.dumps(data), '../record.mjs', {})
+        html = (Path(tmp) / 'site/index.html').read_bytes()
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def log_request(self, *args):
+            pass  # One request per browser paint.
+
+        def send(self, mime, body):
+            self.send_response(200)
+            self.send_header('Content-Type', mime)
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path.split('?')[0] in ('/', '/index.html'):
+                return self.send('text/html; charset=utf-8', html)
+            if not args.compile or self.headers.get('X-Recorder') != token:
+                return self.send_error(404)
+            with lock:
+                if self.path == '/progress':
+                    report = dict(progress)
+                    if job:
+                        report['seconds'] = int(time.monotonic() - report.pop('started'))
+                        if job.done():
+                            report['phase'] = 'failed' if job.exception() else 'ready'
+                    return self.send('application/json', json.dumps(report).encode())
+                if job and self.path == '/result/' + progress['id'] and job.done() and not job.exception():
+                    body = job.result()
+                else:
+                    return self.send_error(404)
+            self.send('application/octet-stream', body)
+
+        def build(self, session, ranges):
+            nonlocal job
+            with lock:
+                if job and not job.done():
+                    return self.send_error(409)
+                if len(ranges) != 2*len(tracks):
+                    return self.send_error(400)
+                try:
+                    takes = [take(session, *ranges[i*2:i*2+2]) for i, (_, _, take) in enumerate(tracks)]
+                except ValueError:
+                    return self.send_error(409)
+                progress.update(id=secrets.token_hex(8), ranges=ranges, started=time.monotonic(),
+                                current=1, phase='Tracing desktop code')
+                job = pool.submit(compile_takes, takes, args.pair, progress)
+            self.send('text/plain', b'Building')
+
+        def do_POST(self):
+            if self.headers.get('X-Recorder') != token:
+                return self.send_error(403)
+            length = self.headers.get('Content-Length', '')
+            if self.headers.get('Transfer-Encoding') or length not in {str(n) for n in range(12, 61, 4)}:
+                return self.send_error(400)
+            self.connection.settimeout(10)
+            body = self.rfile.read(int(length))
+            if len(body) != int(length):
+                return self.send_error(400)
+            session, index, offset, *keys = struct.unpack(f'<{len(body)//4}I', body)
+            if self.path == '/compile' and args.compile:
+                return self.build(session, [index, offset, *keys])
+            if self.path != '/step':
+                return self.send_error(404)
+            if not keys or index >= len(tracks):
+                return self.send_error(400)
+            cut, step, _ = tracks[index]
+            if offset + len(keys) > cut['ticks']:
+                return self.send_error(400)
+            try:
+                window.validate(cut['game'], keys)
+            except ValueError:
+                return self.send_error(400)
+            with lock:
+                try:
+                    result = step(offset, keys, session)
+                except Exception:
+                    traceback.print_exc()
+                    return self.send_error(422)
+            if result is None:
+                return self.send_error(409)
+            self.send('application/octet-stream', result)
+
+    with ThreadingHTTPServer(('127.0.0.1', args.port), Handler) as server:
+        print(f'Recording {", ".join(c["game"] for c in cuts)} on port {server.server_port}', flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            with lock:
+                pass
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--source', type=Path, action='append', help='Godot PCK or Unity installation; repeat for two tracks')
+    parser.add_argument('--trust-pck', action='append', default=[], metavar='SHA256',
+                        help='allow this exact pack to execute as your user; requires xvfb-run -a')
+    parser.add_argument('--port', type=int, default=8080)
+    parser.add_argument('--compile', action='store_true', help='allow a local author to compile a recorded range')
+    parser.add_argument('--pair', type=Path, help='include this previously built cut in each download')
+    parser.add_argument('--quick', action='store_true', help='use a smaller coverage corpus for development')
+    args = parser.parse_args()
+    if args.source:
+        args.source = [path.resolve() for path in args.source]
+        if len(args.source) + bool(args.pair) > 2:
+            parser.error('Choose at most two games, including --pair')
+    if (args.quick or args.pair) and not args.compile:
+        parser.error('--quick and --pair require --compile')
+    with ThreadPoolExecutor(max_workers=1) as pool, ExitStack() as stack:
+        record(stack, args, pool)
+
+
+if __name__ == '__main__':
+    main()

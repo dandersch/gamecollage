@@ -203,7 +203,9 @@ export async function mount(data, save, restore) {
         $('#mark-out b').textContent = trim.to;
         $('#mark-in').disabled = state.tick >= trim.to;
         $('#mark-out').disabled = state.tick <= trim.from;
-        $('#export-clip').textContent = `${game.compile ? 'Build' : 'Save'} ${((trim.to-trim.from)*state.dt).toFixed(2)} s`;
+        $('#export-clip').textContent = game.compile && slots.length > 1 ?
+          (slots.every(s => s.game?.trim) ? 'Build both' : 'Trim next game') :
+          `${game.compile ? 'Build' : 'Save'} ${((trim.to-trim.from)*state.dt).toFixed(2)} s`;
       } else seek.removeAttribute('style');
     }
     if (game.repairing) {
@@ -221,8 +223,12 @@ export async function mount(data, save, restore) {
         start === cut.saved ? 'Continue from your saved moment.' : hint;
       if (game.record && !state.over) {
         $('#play').textContent = game.busy ? 'Saving frame…' : atCut ? 'Record' : rewound ? 'Record from here' : 'Resume';
-        if (atCut) $('p').textContent = game.compile ? 'Record a run. Press P to pause, then trim and build a playable clip.' :
-          'Play on the desktop CPU. Pause with P, then trim and save inputs.';
+        if (atCut) {
+          const paired = slots.length > 1;
+          const finish = !game.compile ? 'save inputs' : !paired ? 'build a playable clip' :
+            slots.some(s => s !== slot && s.game?.trim) ? 'build both games' : 'repeat in the other game';
+          $('p').textContent = `Record a run. Press ${godot ? 'P' : 'Space'} to pause, then trim and ${finish}.`;
+        }
       }
     }
     window.sceneState = info;
@@ -486,7 +492,12 @@ export async function mount(data, save, restore) {
   };
   $('#mark-in').onclick = () => { game.trim.from = game.state.tick; refresh(); };
   $('#mark-out').onclick = () => { game.trim.to = game.state.tick; refresh(); };
-  $('#export-clip').onclick = () => game.compile ? game.compile(game.trim) : $('#save').click();
+  $('#export-clip').onclick = () => {
+    if (!game.compile) return $('#save').click();
+    const next = slots.find(s => !s.game?.trim);
+    if (next) return switchTo(next);
+    game.compile(slots.flatMap(({game:{trim}}) => [trim.from, trim.to]));
+  };
   $('#pause').onclick = pause;
   $('#retry').onclick = () => select(start);
   async function capture({cut, game, start}) {
