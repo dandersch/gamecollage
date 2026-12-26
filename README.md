@@ -52,7 +52,9 @@ to distinguish what an engine preloads from what a scene uses. A second
 run can withhold unreferenced texture uploads for a pixel comparison.
 Or [rebuild selected frames in WebGL 2](docs/slicing.md#rebuild-selected-frames-in-webgl-2)
 and step through individual draws, depth maps and color passes offline.
-The frame inspector replays graphics independently of the playable cuts.
+The same renderer can [reuse a frame's resources during live gameplay](docs/slicing.md#play-with-reconstructed-graphics).
+Switch from Kapara's Unity obstacle course to OpenMRac's speedway, or
+from the race to Neverball. All three games accept new input offline.
 
 ## Build a collage from installed games
 

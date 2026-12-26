@@ -226,6 +226,61 @@ compatible GLSL 150/330, floating-point attributes, ordinary uniforms,
 doesn't reconstruct temporal history, uniform blocks, stencil tests or
 arbitrary GLSL extensions. Always check a new capture against native pixels.
 
+## Play with reconstructed graphics
+
+One capture at the cut supplies resources for new input. **Rolling start**
+switches from OpenMRac to Neverball. **Change lanes** switches from Kapara
+to OpenMRac. Press Space to start Kapara, hold W in either native game or
+press F1 to switch at any time. Press M to save the current scene alone.
+
+The [native player](native.md#where-the-3d-engine-ends) follows the
+executable's live GL calls. It can draw geometry missing from the initial
+view if the memory slice includes it. The [Unity player](unity.md#kaparas-graphics-come-from-the-running-player)
+instead binds templates to scene objects and recomputes visibility. The
+shared renderer can't infer simulation, unseen assets or animation rules
+from a frame alone.
+
+| Scene | Input-only browser comparison | Reconstructed mesh draws | Worst sampled mean RGB error / 255 |
+| --- | --- | ---: | ---: |
+| Speedway | 3,359 frames, 9 routes | 140,258 / 223,408 | 0.345 |
+| Bank turn | 370 frames, 4 routes | 55,421 / 55,791 | 0.225 |
+| First gates | 5 routes, same win/loss ticks | 12 templates for 200 renderers | 0.106 |
+
+The native comparison checks observed state, time and command signatures
+every frame, then pixels at the end of each route. The Unity comparison
+samples eight camera views. Native draws that don't match a template use
+the live buffer path. The counts measure reuse, not frame rate or file size.
+
+Start with the [amd64 sysroot and Python environment](native.md#build-and-play),
+the [standalone Kapara GPU build](unity.md#kaparas-graphics-come-from-the-running-player)
+and `jq`. Use fresh directories. Select just the first native pair and keep
+the imported recipe path absolute when moving the recipe under `.cache`:
+
+```sh
+build=.cache/live
+jq --arg path "$PWD/scripts/native/opengl.json" \
+  '.pairs |= .[:1] | .pairs[0].scenes[1].from = $path' scripts/native/shaders.json > .cache/rolling.json
+.cache/lifter/bin/python -B scripts/native/build.py --gpu --linux .cache/linux-amd64 \
+  --recipe .cache/rolling.json "$build"
+cp -r .cache/unity/kapara/site "$build/scenes/kapara"
+magick .cache/unity/kapara/finish-0.png -quality 90 "$build/scenes/kapara/cover.webp"
+jq '[.[0], {id:"change-lanes", title:"Change lanes", scenes:[
+  {id:"kapara", title:"First gates", entry:"kapara", game:"Kapara", unity:true,
+   goal:"Press Space to reach score 50", axis:2, target:50,
+   hint:"A/D steer · Space play or pause · R retry", route:[{keys:" ",axis:2,target:50}]},
+  .[0].scenes[0]]}]' "$build/pairs.json" > "$build/mixed.json"
+node scripts/slices/compose.mjs "$build/scenes" "$build/mixed" "$build/mixed.json"
+cp "$build/site/native-source.tar" "$build/mixed/"
+tar -rf "$build/mixed/native-source.tar" --exclude=__pycache__ scripts/unity docs/unity.md docs/slicing.md
+bash scripts/slices/check.sh "file://$PWD/$build/mixed/collection.html"
+```
+
+Serve only `mixed/`, or open its `collection.html` offline. The Unity
+input must be a trusted, single-game export, without `--pair`. The
+composer embeds that HTML once and shares each native scene by ID. The
+collage freezes the inactive frame's clock, releases held inputs and
+suspends its audio. Individual saves omit the collage controls and bridge.
+
 ## Build from two installations
 
 On Linux, install Python 3.11+ with venv, Node 22.12+, npm, rustup, Go 1.22+,

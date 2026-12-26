@@ -37,6 +37,11 @@ Use `--recipe scripts/native/threads.json` to try cooperative workers,
 archive the selected recipe is already `scenes.json`, so omit that option
 there too.
 
+Add `--gpu` with `libgl-dev` and `libegl-dev` installed to bind an
+independent OpenGL frame capture to live WebAssembly draws. See the
+[mixed collection](slicing.md#play-with-reconstructed-graphics) for the
+tested Speedway and Bank turn recipe and the Unity pairing.
+
 Alternatively, run the software examples on **RISC-V** builds with QEMU 10:
 
 ```sh
@@ -224,6 +229,22 @@ the desktop driver at the cut. It gives each resource page-aligned storage
 so the same profiler can discard data the scene never draws. `gl.mjs` maps
 the fixed-function subset to shaders, buffers and texture uploads in WebGL 2.
 It also handles geometry and textures that change after the cut.
+
+With `--gpu`, a separate process stops at the cut without receiving any
+future input. The build compares its pixels to the CPU checkpoint, verifies
+the shader and base texture bytes against the sliced memory, then adds
+the captured mip levels and vertex streams. These take 1,552,384 extra
+bytes on Speedway and 516,096 on Bank turn before compression. They share
+the space below the label cache with the runtime heap.
+
+The player reconstructs those resources once per restore. It matches each
+static draw by program, primitive, rebased indices, attribute layout and
+actual vertex bytes. It caches the result until a buffer changes. Newly
+visible meshes, rewritten buffers and client arrays use the live buffer
+path. Both paths take uniforms, constants and draw order from the game.
+This binding expects stable program and texture names between launches
+and a default window framebuffer. `verify-gl.mjs` also checks that each
+branch actually draws with reconstructed vertex arrays.
 
 When a new input path needs a label, the full translation can ask SDL_ttf
 to render it at build time. The slice carries the resulting surfaces. For

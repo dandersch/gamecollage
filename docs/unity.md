@@ -80,6 +80,34 @@ stay under `.cache/unity/`.
 
 ## Kapara's graphics come from the running player
 
+To use the running game's **actual shaders and render passes**, replace the
+two Kapara commands above with these. Add the 32-bit [OpenGL tracer
+dependencies](slicing.md#trace-opengl-resources-at-draw-time) first.
+
+```sh
+python3 scripts/unity/capture.py --game kapara --gpu
+python3 scripts/unity/build.py --game kapara --gpu
+```
+
+The tracer captures only the first camera render. The compiler matches
+object matrices to scene entities, groups 416 draws into 12 templates and
+keeps the original vertex streams, shader stages, textures and six render
+targets. The [live renderer](../scripts/unity/gpu.mjs) rebuilds the visible
+objects for the camera and each shadow cascade from the current PhysX
+poses. It updates the view and shadow transforms before drawing. Later
+camera images stay in the verifier, including the view near the finish.
+
+This 3.63 MB standalone cut needs WebGL 2 with `EXT_color_buffer_float`
+and multisampled HDR. On eight desktop reference views the worst mean
+absolute RGB difference was 0.106/255. This adapter assumes Unity's
+built-in forward renderer, one translating camera with fixed orientation,
+one shared depth mesh and unambiguous object positions at capture. It
+doesn't reconstruct Unity's UI. Add `--pair` to the build for the other
+Unity game, or [pair Kapara with a native cut](slicing.md#play-with-reconstructed-graphics).
+
+### Sampled materials instead of shaders
+
+The earlier `--graphics` mode uses a smaller approximation.
 [The graphics probe](../scripts/unity/Visuals.cs) reads the camera, fog,
 directional light, one shared 24-vertex mesh and three material assignments.
 It renders each material on a test plane with six face normals, with and
@@ -143,7 +171,7 @@ second snapshot and repeat the last 195 ticks of the pickup route.
 Both games use the same Mono adapter with game-specific recipes and views.
 The interpreter handles the observed CIL subset and the host
 implements selected Unity APIs and collider types. It cannot load arbitrary
-Unity games, IL2CPP binaries, original shaders or animation systems.
+Unity games, IL2CPP binaries or animation systems.
 
 Kapara is © 2018 Giora Guttsait and Don't Fall is © 2024 Mohammad Ghaderi
 (both MIT). See the [bundled notices](../scripts/unity/licenses.txt) for
