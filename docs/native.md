@@ -8,6 +8,7 @@ emulator, downloads the level pack or replays inputs to reach that frame.
 
 | Recipe in `scripts/native/` | Debian games | Target |
 | --- | --- | --- |
+| `threads.json` | Simutrans 124.3-2 with pak64 121.0-1 and Neverball | x86-64, cooperative pthread barriers, RGB565 and WebGL 2 |
 | `shaders.json` | OpenMRac 1.2-3 with Neverball and Neverputt | x86-64, GLSL 330 core to WebGL 2, OpenAL to Web Audio |
 | `opengl.json` | Neverball and Neverputt 1.6.0+git20180603-3+b1 | x86-64, OpenGL to WebGL 2, sound effects |
 | `scenes.json` (default) | Chocolate Doom 3.1.0-1 with Freedoom 0.13.0-2, SDL Sopwith 2.8.0-1 | x86-64 or RV64, software SDL2 frames, silent |
@@ -30,7 +31,8 @@ bash scripts/native/fetch.sh .cache/linux-amd64 amd64
 python3 -m http.server 8080 --bind 127.0.0.1 --directory .cache/cuts/site
 ```
 
-Use `--recipe scripts/native/opengl.json` for just the ball games or omit
+Use `--recipe scripts/native/threads.json` to try cooperative workers,
+`--recipe scripts/native/opengl.json` for just the ball games or omit
 `--recipe` for the software examples. In a downloaded **Source & licenses**
 archive the selected recipe is already `scenes.json`, so omit that option
 there too.
@@ -57,12 +59,13 @@ expected there. OpenMRac uses OpenAL Soft's loopback device instead.
 
 Open `http://127.0.0.1:8080/` in a current desktop Chromium browser. For
 offline play, choose **Save collection offline** or open the generated
-`site/collection.html` directly. That file includes both collages, their
-controls and license notices. Each scene waits for your first game key.
+`site/collection.html` directly. That file includes all the selected scenes,
+controls and license notices. Each scene waits for your first game input.
 Checkpoints read the running game's state independently of the keyboard.
 
 | Collage | First scene | Second scene |
 | --- | --- | --- |
+| Land and roll | Click five open patches of grass in the lower right of Simutrans | Hold **W** to collect a coin in Neverball |
 | Rolling start | Hold **W** to reach the bend in OpenMRac | Hold **W** to collect a coin in Neverball |
 | Cut the corner | Press **Space** to putt down the ramp | Hold **W + A** to turn left in OpenMRac |
 | On the money | Hold **W** to collect a coin | Press **Space** to putt toward the flag |
@@ -120,7 +123,9 @@ or shrink the slice again.
    bytes from the packed pages.
 4. `check.mjs` tests the smaller build with idle input and each held key
    for up to 90 simulated seconds, plus 32 deterministic 15-second chords
-   per scene. When a path fails, it replays the whole path against the full
+   per scene. Pointer scenes keep the long idle test but use four-second
+   sequences of taps and clicks instead of held keys and chords.
+   When a path fails, it replays the whole path against the full
    translation and adds the missing coverage. A second miss after rebuilding,
    or a failure in the full translation, fails the build. These probes check
    for missing dependencies. They are **not** native equivalence tests.
@@ -135,6 +140,40 @@ or shrink the slice again.
    The compiler also checks the order and parameters of OpenAL commands.
    It restores a fresh instance from a new cut twice per branch. Only then
    does `compose.mjs` pack the site.
+
+## Cooperative workers
+
+**Land and roll** opens a pak64 save with Simutrans' raise-land tool
+selected. Tap **WASD** or the arrow keys to pan. Press **X** to dismiss a
+message. The checkpoint reads the sum of the 65 × 65 signed corner heights.
+Raising a slope can move several corners. A rejected edit doesn't count.
+The menu bar and status strip are outside the playable area.
+
+The stock Linux process runs with `-threads 3`. It has two rendering
+workers and two world workers in addition to the main thread. At present,
+`threads.c` waits for all four workers to park at `pthread_barrier_wait`.
+It records each barrier's address and participant count, plus each worker's
+return address, stack pointer, callee-saved registers and thread-local base.
+The main snapshot contains their stacks, the heap and the framebuffer.
+
+Callgrind traces only the training routes after the cut. The first lift
+includes whole functions containing observed instructions and one hop of
+direct callees. The native comparisons use separate runs without Callgrind.
+Each frame checks the number of barrier releases, the terrain grid, camera
+fields, paused-worker count, clock and exact converted SDL pixels.
+
+The browser runs **one** Wasm instance on one host thread. At each barrier,
+the guest returns to JavaScript. The scheduler saves its registers and runs
+the next ready context. It releases a group only when all participants have
+arrived. In this scene the main thread and both drawing workers rendezvous
+twice per frame. The world pool stays parked. Before saving, the scheduler
+lets released workers reach their next wait. Offline saves carry those
+continuations, so no worker needs to restart from its entry point.
+
+This handles fixed pools with barrier synchronization and uncontended
+critical sections. It does not provide parallel speedup, preemption, thread
+creation after the cut, blocking condition waits or general mutex contention.
+A missing participant stops the scene with a barrier deadlock.
 
 ## Where the 3D engine ends
 
@@ -193,7 +232,11 @@ Edit a copy of a recipe and pass `--recipe FILE` to
 frames, not milliseconds. `""` is idle, `" "` is Space. `approach` ends at
 the first playable frame. The browser gets the state at that frame, not the
 approach. `keys` maps controls to SDL scancodes. Arrow keys also work for
-controls mapped to those scancodes.
+controls mapped to those scancodes. A nested plan repeats a sequence:
+`[3, [[1,"W"],[2,""]]]` taps W three times. With at most 30 keys,
+`[1,{"text":"u"}]` types one ASCII character and `[1,{"click":[408,360]}]`
+clicks a pixel. Set `pointer` to `[left,top,right,bottom]` in framebuffer
+coordinates, excluding the right and bottom edges, to accept browser clicks.
 
 `{"id":"bank-turn","from":"opengl.json"}` imports that scene and its
 game definition from a recipe relative to this one. The build writes the
@@ -222,6 +265,7 @@ the offline collection nor individual saved moments record routes.
 Telemetry is recipe-specific. `observe` names data symbols or
 `[symbol, byteOffset, byteCount, kind]` ranges. Use `"object"` for fields
 inside the named object or `"pointer"` to dereference the symbol first.
+`"memberPointer"` also dereferences the pointer at the field offset.
 The x86-64 examples with named observations use matching Debian debug
 packages to locate these fields and the optional sound hook.
 
@@ -234,8 +278,9 @@ The slot and field layout are specific to this executable.
 
 `metric` selects `[observation, byteOffset, scale, type]`.
 The scale defaults to 1 and the type to signed 32-bit integer. Use `"f32"`
-for a float. `target` sets the checkpoint and `action` drives the browser
-test. A run ends when `playing` reaches zero or `ended` becomes nonzero.
+for a float or `"sum-i8"` to sum signed bytes from the offset to the end.
+`target` sets the checkpoint and `action` or a multi-step `route` drives the
+browser test. A run ends when `playing` reaches zero or `ended` becomes nonzero.
 These symbols and offsets belong to the pinned binaries. The block decoder
 doesn't need the game's debug symbols.
 
@@ -266,9 +311,10 @@ for the selected games. Generated sites and saved HTML contain game code and
 data. OpenMRac uses BSD-2-Clause for the game and CC0 for the data. Preserve
 the notices and provide corresponding source for GPL-covered games.
 
-The tested path covers a single gameplay thread, a subset of each Linux
-instruction set and library ABI, keyboard input and either a full 32-bit
-SDL2 texture or the OpenGL subset above. It doesn't handle Windows,
+The tested path covers single-threaded play or the fixed workers above, a
+subset of each Linux instruction set and library ABI, keyboard and click
+input and either a full RGB565 or 32-bit SDL2 texture or the OpenGL subset
+above. It doesn't handle Windows,
 game logic in shared libraries, arbitrary shaders, multiple render targets,
 streaming or spatial audio, general file reads or networking. Each new
 engine can require new instructions or host calls.

@@ -44,6 +44,14 @@ window.probe = async (steps = [{ keys: "W", ticks: 45 }], game = window) => {
       done = () => (read().position[axis] - target) * direction >= 0;
     } else throw Error(`Unknown step: ${JSON.stringify(step)}`);
 
+    if (step.click) {
+      const rect = canvas.getBoundingClientRect();
+      const scale = Math.min(rect.width / canvas.width, rect.height / canvas.height);
+      const [x, y] = step.click;
+      canvas.dispatchEvent(new game.MouseEvent("click", { bubbles: true,
+        clientX: rect.left + rect.width / 2 + (x - canvas.width / 2) * scale,
+        clientY: rect.top + rect.height / 2 + (y - canvas.height / 2) * scale }));
+    }
     for (const key of keys) send("keydown", key);
     try {
       while (!await done()) {

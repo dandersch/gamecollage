@@ -6,8 +6,10 @@ const file = window.collectionFile;
 function library(pairs) {
   if (pairs.every(pair => pair.scenes.every(scene => scene.portable))) {
     $("portable").hidden = false;
-    $("controls").textContent = pairs.some(p => p.scenes.some(s => s.sound))
-      ? "Desktop · Keyboard · Sound effects" : "Desktop · Keyboard · Silent";
+    const scenes = pairs.flatMap(pair => pair.scenes);
+    const mouse = scenes.some(scene => scene.route?.some(step => step.click));
+    const audio = scenes.some(scene => scene.sound) ? "Sound effects" : "Silent";
+    $("controls").textContent = `Desktop · Keyboard${mouse ? " & mouse" : ""} · ${audio}`;
     if (file) {
       $("source").href = URL.createObjectURL(new Blob([file.licenses], { type: "text/plain" }));
       $("source").download = "licenses.txt";

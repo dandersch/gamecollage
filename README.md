@@ -9,10 +9,13 @@ return without reloading.
 [Build playable moments from Debian binaries](docs/native.md). The compiler
 captures a running process, translates its machine code and keeps the parts
 of memory and graphics resources reached in play. The browser runs the
-game's simulation locally. Choose **Save collection offline** to keep both
+game's simulation locally. Choose **Save collection offline** to keep the
 collages in one HTML file, or press **M** during play to save just that
 moment. Open the file offline and take a different path.
 
+- **Land and roll** pairs Simutrans with Neverball. Click the grassy shore
+  to raise terrain. The browser runs the original game's rendering workers
+  [one at a time in a shared Wasm memory](docs/native.md#cooperative-workers).
 - **Rolling start** and **Cut the corner** mix OpenMRac with Neverball
   and Neverputt. Start mid-race, steer through a bend and switch engines
   without reloading. WebGL 2 runs the racing game's own shaders and Web

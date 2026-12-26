@@ -66,7 +66,7 @@ async function play(payload) {
   function tails() {
     return pending ?? [...voices].map(([name, v]) => [name, v.volume, audio.currentTime - v.start]);
   }
-  const route = [];
+  const route = [], clicks = [];
   let game, mask = 0, animation, next, timer, saving = false;
 
   function draw() {
@@ -89,6 +89,7 @@ async function play(payload) {
   function wait(message, stopped = false) {
     cancelAnimationFrame(animation);
     mask = 0;
+    clicks.length = 0;
     game.al?.pause();
     if (effects && !stopped) {
       pending = game.tick === state.cut ? state.voices ?? [] : tails();
@@ -107,7 +108,7 @@ async function play(payload) {
     game?.al?.pause();
     game = restore(module, image, state, { graphics: state.gpu && graphics, gl, sound, audio });
     draw();
-    wait("Press a game key to play");
+    wait(state.pointer ? "Click the map to play" : "Press a game key to play");
     canvas.focus();
   }
 
@@ -115,16 +116,17 @@ async function play(payload) {
     // Match the guest's clock (not the monitor refresh rate). Never try
     // to catch up a long interval spent with the browser tab hidden.
     if (time >= next) {
+      const input = clicks.shift() ?? mask;
       // Count only simulated frames, including the failing one. Keep the
       // reproduction in memory on the hosted site, never in offline files.
       if (!payload) {
         const last = route.at(-1);
-        if (last?.[1] === mask) last[0]++;
-        else route.push([1, mask]);
+        if (last?.[1] === input) last[0]++;
+        else route.push([1, input]);
       }
       try {
         const before = game.ticks;
-        game.step(mask);
+        game.step(input);
         next = Math.max(next, time - 20) + Math.max(1, game.ticks - before);
         draw();
         if (game.ended) return wait("End of run · R to retry", true);
@@ -132,7 +134,8 @@ async function play(payload) {
         wait("Outside this cut · R to retry", true);
         window.sceneState.miss = error.message;
         if (!payload) window.sceneState.repro = route.map(([n, bits]) =>
-          [n, keys.filter((key, i) => bits & (1 << i)).join("")]);
+          [n, state.pointer && bits >>> 31 ? { click: [(bits >>> 15) & 32767, bits & 32767] }
+            : keys.filter((key, i) => bits & (1 << i)).join("")]);
         console.warn(error, window.sceneState.repro);
         return;
       }
@@ -202,6 +205,19 @@ async function play(payload) {
     $("#retry").onclick = restart;
   }
   prompt.onclick = resume;
+  if (state.pointer) canvas.addEventListener("click", event => {
+    if (window.sceneState.stopped) return;
+    // Invert object-fit: contain. Neither the letterbox nor menu chrome
+    // outside the recipe's playable rectangle should produce SDL events.
+    const rect = canvas.getBoundingClientRect();
+    const scale = Math.min(rect.width / width, rect.height / height);
+    const x = Math.floor((event.clientX - rect.left - rect.width / 2) / scale + width / 2);
+    const y = Math.floor((event.clientY - rect.top - rect.height / 2) / scale + height / 2);
+    const [left, top, right, bottom] = state.pointer;
+    if (x < left || x >= right || y < top || y >= bottom) return;
+    clicks.push((0x80000000 | x << 15 | y) >>> 0);
+    if (!prompt.hidden) resume();
+  });
   function input(event) {
     const down = event.type === "keydown";
     if (down && (event.altKey || event.metaKey || event.ctrlKey || event.repeat)) return;
