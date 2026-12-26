@@ -23,6 +23,7 @@ VECTORS = {M.PXOR: 'v128.xor', M.XORPS: 'v128.xor', M.PAND: 'v128.and', M.ANDPS:
            M.ADDPD: 'f64x2.add', M.MULPD: 'f64x2.mul', M.SUBPD: 'f64x2.sub', M.DIVPD: 'f64x2.div',
            M.POR: 'v128.or', M.ORPS: 'v128.or', M.PADDD: 'i32x4.add', M.PADDQ: 'i64x2.add',
            M.PSUBW: 'i16x8.sub', M.PSUBQ: 'i64x2.sub', M.PMULLW: 'i16x8.mul', M.PCMPGTB: 'i8x16.gt_s',
+           M.PSUBB: 'i8x16.sub', M.PCMPEQB: 'i8x16.eq',
            M.PADDB: 'i8x16.add', M.PSUBD: 'i32x4.sub', M.PCMPGTD: 'i32x4.gt_s',
            M.PCMPGTW: 'i16x8.gt_s', M.PCMPEQD: 'i32x4.eq', M.PACKUSWB: 'i8x16.narrow_i16x8_u'}
 UNPACK = {M.PUNPCKLBW: 1, M.PUNPCKLWD: 2, M.PUNPCKLDQ: 4, M.PUNPCKLQDQ: 8,
@@ -344,9 +345,24 @@ def arithmetic(p, i):
         if flags & Flag.SF:
             code.append(f'(global.set $s (i64.lt_s {signed(size, result)} (i64.const 0)))')
         if flags & (Flag.CF | Flag.OF):
-            if op in (M.SHR, M.SAR, M.IMUL):
-                raise NotImplementedError
             carry = overflow = '(i32.const 0)'
+            if op == M.IMUL:
+                # A signed product fits if dividing the truncated result by
+                # a nonzero factor recovers the other. Avoid MIN / -1 in Wasm.
+                if size == 8:
+                    overflow = f'''(if (result i32) (i64.eqz {right}) (then (i32.const 0))
+                      (else (if (result i32) (i64.eq {right} (i64.const -1))
+                        (then (i64.eq {left} (i64.const -9223372036854775808)))
+                        (else (i64.ne (i64.div_s {result} {right}) {left})))))'''
+                else:
+                    full = f'(i64.mul {signed(size, left)} {signed(size, right)})'
+                    overflow = f'(i64.ne {full} {signed(size, result)})'
+                carry = overflow
+            if op in (M.SHR, M.SAR):
+                bit = f'(i64.sub {right} (i64.const 1))'
+                carry = f'(i32.and (i32.wrap_i64 (i64.shr_u {left} {bit})) (i32.const 1))'
+                if op == M.SHR:
+                    overflow = f'(i64.lt_s {signed(size, left)} (i64.const 0))'
             if op == M.SHL:
                 bit = f'(i64.sub (i64.const {size*8}) {right})'
                 carry = f'(i32.and (i32.wrap_i64 (i64.shr_u {left} {bit})) (i32.const 1))'
@@ -436,8 +452,8 @@ def vector(p, i):
         t = 'f32' if op == M.CVTTSS2SI else 'f64'
         b = scalar(i, b, t)
         return write(p, i, f'(i64.trunc_{t}_s {b})')
-    if op in (M.MOVMSKPS, M.MOVMSKPD):
-        lanes = 'i32x4' if op == M.MOVMSKPS else 'i64x2'
+    if op in (M.MOVMSKPS, M.MOVMSKPD, M.PMOVMSKB):
+        lanes = {M.MOVMSKPS: 'i32x4', M.MOVMSKPD: 'i64x2', M.PMOVMSKB: 'i8x16'}[op]
         return write(p, i, f'(i64.extend_i32_u ({lanes}.bitmask {b}))')
     a = reg(i.op0_register)
     if op in VECTORS:
@@ -497,10 +513,13 @@ def vector(p, i):
         result = shuffle(b, ZERO, (lane * 2 + k for lane in lanes for k in range(2)))
     elif op == M.PSRLDQ:
         result = shuffle(a, ZERO, (min(16, n + i.immediate8) for n in range(16)))
+    elif op == M.PSLLDQ:
+        result = shuffle(ZERO, a, (max(0, 16 + n - i.immediate8) for n in range(16)))
     elif op in SHIFTS and i.op1_kind == Kind.IMMEDIATE8:
         result = f'({SHIFTS[op]} {a} (i32.const {i.immediate8}))'
     elif op in FLOAT or op in (M.CVTSI2SS, M.CVTSI2SD, M.CVTSS2SD, M.CVTSD2SS, M.COMISS, M.COMISD,
-                              M.UCOMISS, M.UCOMISD, M.CMPSS, M.CMPSD, M.SQRTSS, M.SQRTSD, M.MINSS, M.MAXSS):
+                              M.UCOMISS, M.UCOMISD, M.CMPSS, M.CMPSD, M.SQRTSS, M.SQRTSD,
+                              M.MINSS, M.MAXSS, M.MINSD, M.MAXSD):
         t = 'f32' if op in (M.CVTSI2SS, M.CVTSD2SS, M.COMISS, M.UCOMISS, M.CMPSS,
                             M.SQRTSS, M.MINSS, M.MAXSS) else FLOAT[op][:3] if op in FLOAT else 'f64'
         lanes = 'f32x4' if t == 'f32' else 'f64x2'
@@ -516,9 +535,9 @@ def vector(p, i):
             return f'''(global.set $z (i32.eqz (i32.or ({t}.lt {x} {y}) ({t}.gt {x} {y}))))
                 (global.set $p (i32.or ({t}.ne {x} {x}) ({t}.ne {y} {y})))
                 (global.set $c (i32.eqz ({t}.ge {x} {y}))) (global.set $s (i32.const 0)) (global.set $o (i32.const 0))'''
-        elif op in (M.CMPSS, M.CMPSD) and i.immediate8 in (1, 2, 5, 6):
+        elif op in (M.CMPSS, M.CMPSD) and i.immediate8 in (0, 1, 2, 4, 5, 6):
             y = scalar(i, b, t)
-            test = f'({t}.lt {x} {y})' if i.immediate8 & 1 else f'({t}.le {x} {y})'
+            test = f'({t}.{("eq", "lt", "le")[i.immediate8 & 3]} {x} {y})'
             if i.immediate8 >= 4:
                 test = f'(i32.eqz {test})'
             mask = f'(i32.sub (i32.const 0) {test})'
@@ -527,10 +546,10 @@ def vector(p, i):
             return write(p, i, f'(i64x2.replace_lane 0 {a} (i64.extend_i32_s {mask}))')
         elif op in (M.SQRTSS, M.SQRTSD):
             value = f'({t}.sqrt {scalar(i, b, t)})'
-        elif op in (M.MINSS, M.MAXSS):
+        elif op in (M.MINSS, M.MAXSS, M.MINSD, M.MAXSD):
             y = scalar(i, b, t)
-            test = 'lt' if op == M.MINSS else 'gt'
-            value = f'(select {x} {y} (f32.{test} {x} {y}))'
+            test = 'lt' if op in (M.MINSS, M.MINSD) else 'gt'
+            value = f'(select {x} {y} ({t}.{test} {x} {y}))'
         elif op not in FLOAT:
             raise NotImplementedError
         else:
