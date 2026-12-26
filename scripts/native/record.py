@@ -219,16 +219,19 @@ def record(root, recorder, scene, work, arch):
                 base, pixels, w, h, ticks, held, classes, upper, random, bpp = struct.unpack('<10Q', f.read(80))
                 regs = struct.unpack('<64Q', f.read(512))
                 if threads:
-                    barriers, workers = {}, []
+                    barriers, workers, conditions = {}, [], []
                     while True:
                         addr, count = struct.unpack('<QQ', f.read(16))
                         if not addr:
                             break
                         barriers[addr] = count
                     for _ in range(count):
-                        barrier, pc, *values = struct.unpack('<10Q', f.read(80))
+                        address, mutex, pc, *values = struct.unpack('<11Q', f.read(88))
                         names = ['r4', 'r3', 'r5', 'r12', 'r13', 'r14', 'r15', 'fs']
-                        workers.append(dict(barrier=barrier, pc=pc & 0xffffffff, registers=dict(zip(names, map(str, values)))))
+                        workers.append(dict(barrier=0 if mutex else address, pc=pc & 0xffffffff,
+                                            registers=dict(zip(names, map(str, values)))))
+                        if mutex:
+                            conditions.append([address, mutex, len(workers)])  # main occupies slot zero
                 syms = {k: [controls[k], *struct.unpack('<qQ', f.read(16))] for k in keys}
                 output, paths = {}, []
                 for file, path, offset in iter(lambda: struct.unpack('<3Q', f.read(24)), (0, 0, 0)):
@@ -240,7 +243,7 @@ def record(root, recorder, scene, work, arch):
                          watch={k: [(regs[2] if stack else base) + p, *span]
                                 for k, (p, *span, stack) in watch.items()})
             if threads:
-                state.update(barriers=barriers, workers=workers)
+                state.update(barriers=barriers, workers=workers, conditions=conditions)
             if 'pointer' in scene:
                 state['pointer'] = scene['pointer']
             if effects:

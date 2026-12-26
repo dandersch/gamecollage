@@ -25,6 +25,14 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
     blocked.delete(thread);
     return 0;
   }
+  function park(cond, mutex, thread) {
+    const group = conditions.get(cond) ?? { mutex, queue: [] };
+    if (group.mutex !== mutex) throw Error("Inconsistent condition mutex");
+    conditions.set(cond, group);
+    group.queue.push(thread);
+    blocked.add(thread);
+  }
+  for (const [cond, mutex, slot] of state.conditions ?? []) park(cond, mutex, contexts[slot]);
   function wake(cond, count) {
     const group = conditions.get(cond);
     if (!group) return;
@@ -459,11 +467,7 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
     },
     pthread_cond_wait(cond, mutex) {
       if (!contexts || locks.get(mutex)?.[0] !== current) throw Error("Invalid condition wait");
-      const group = conditions.get(cond) ?? { mutex, queue: [] };
-      if (group.mutex !== mutex) throw Error("Inconsistent condition mutex");
-      conditions.set(cond, group);
-      group.queue.push(current);
-      blocked.add(current);
+      park(cond, mutex, current);
       waits++;
       return lib.pthread_mutex_unlock(mutex);
     },
@@ -576,7 +580,7 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
         if (runnable(contexts[next])) break;
       } while (next !== active);
       if (!runnable(contexts[next])) {
-        if (!presented || blocked.size) throw Error("Guest thread deadlock");
+        if (!presented) throw Error("Guest thread deadlock");
         if (locks.size) throw Error("Mutex held across present");
         resume(main);
         return;
@@ -681,6 +685,8 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
       save(main);
       return { image, state: { ...state, registers: snapshotRegisters(main.registers), pc: pc.value, cut, ticks, held, pixels, heap, motion,
         workers: contexts?.slice(1).map(c => ({ ...c, registers: snapshotRegisters(c.registers) })),
+        conditions: contexts && Array.from(conditions, ([cond, group]) =>
+          group.queue.map(c => [cond, group.mutex, contexts.indexOf(c)])).flat(),
         recycled: structuredClone(recycled), output: { ...output }, gpu: gpu?.snapshot(), openal: al?.snapshot() } };
     },
   };

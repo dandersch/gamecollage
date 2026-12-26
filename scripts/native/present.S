@@ -42,6 +42,11 @@ PRESENT:
 .type pthread_barrier_wait, @function
 .hidden arrive
 pthread_barrier_wait:
+    xor %esi, %esi  // null mutex denotes a barrier
+.size pthread_barrier_wait, .-pthread_barrier_wait
+.globl pthread_cond_wait
+.type pthread_cond_wait, @function
+pthread_cond_wait:
     sub $136, %rsp
     mov 136(%rsp), %rax
     mov %rax, 8(%rsp)
@@ -54,10 +59,10 @@ pthread_barrier_wait:
     .endr
     mov %fs:0, %rax
     mov %rax, 128(%rsp)
-    mov %rsp, %rsi
+    mov %rsp, %rdx
     call arrive
     add $136, %rsp
     ret
-.size pthread_barrier_wait, .-pthread_barrier_wait
+.size pthread_cond_wait, .-pthread_cond_wait
 #endif
 .section .note.GNU-stack,"",@progbits

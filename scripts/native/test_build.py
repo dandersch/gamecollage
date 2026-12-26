@@ -13,6 +13,69 @@ from record import read_image
 
 class CodeSliceTest(unittest.TestCase):
     @unittest.skipUnless(find_spec('iced_x86'), 'requires the x86-64 build tools')
+    def test_signal_then_broadcast_across_saves(self):
+        import amd64
+        # Two workers sleep on condition 1 under mutex 2. Each appends
+        # its digit to the shared result and goes back to sleep. Main
+        # immediately relocks after signaling, competing with the wakeup.
+        with TemporaryDirectory() as folder:
+            binary = Path(folder) / 'workers.so'
+            subprocess.run(['x86_64-linux-gnu-gcc', '-shared', '-nostdlib', '-x', 'assembler', '-', '-o', binary],
+                           check=True, text=True, input='''
+                .cfi_startproc
+                entry: mov $2, %edi
+                       call pthread_mutex_lock@PLT
+                       mov $1, %edi
+                       call pthread_cond_signal@PLT
+                       mov $2, %edi
+                       call pthread_mutex_unlock@PLT
+                       mov $2, %edi
+                       call pthread_mutex_lock@PLT
+                       mov $2, %edi
+                       call pthread_mutex_unlock@PLT
+                       call SDL_RenderPresent@PLT
+                       mov $1, %edi
+                       call pthread_cond_broadcast@PLT
+                       call SDL_RenderPresent@PLT
+                       jmp entry
+                .cfi_endproc
+                .cfi_startproc
+                worker: imul $10, 0x100000, %eax
+                        add %ebx, %eax
+                        mov %eax, 0x100000
+                        mov $1, %edi
+                        mov $2, %esi
+                        call pthread_cond_wait@PLT
+                        jmp worker
+                .cfi_endproc
+            ''')
+            symbols = subprocess.check_output(['nm', '--defined-only', binary], text=True)
+            pc = {name: int(addr, 16) for addr, kind, name in map(str.split, symbols.splitlines()) if kind == 't'}
+            regs = [0, pc['entry'], 0x101000] + [0] * 61
+            program = Program(amd64, binary, 0, regs, [(0x100000, 0x101000, 0x100000)])
+            wasm = binary.with_suffix('.wasm')
+            program.lift(wasm)
+            result = subprocess.check_output(['node', '--input-type=module', '-', wasm, str(pc['worker'])],
+                                             cwd=Path(__file__).parent, text=True, timeout=10, input='''
+                import { readFileSync } from 'node:fs';
+                import { restore } from './runtime.mjs';
+                const module = new WebAssembly.Module(readFileSync(process.argv[2]));
+                const workers = [1, 2].map(i => ({ pc: +process.argv[3], registers: { r3: i, r4: 0x101000 - 256*i } }));
+                const state = { arch: 'amd64', keys: {}, workers, conditions: [[1,2,1],[1,2,2]],
+                  watch: { result: [0x100000,4,false,0] }, metric: ['result',0] };
+                const image = Buffer.alloc(4104);
+                image.writeUInt32LE(0x100000); image.writeUInt32LE(4096, 4);
+                let game = restore(module, image, state, {});
+                for (let i = 0; i < 3; i++) {
+                  game.step(0);
+                  console.log(game.metric);
+                  const cut = game.snapshot();
+                  game = restore(module, cut.image, JSON.parse(JSON.stringify(cut.state)), {});
+                }
+            ''')
+            self.assertEqual(result.split(), ['1', '121', '1212'])
+
+    @unittest.skipUnless(find_spec('iced_x86'), 'requires the x86-64 build tools')
     def test_remove_only_impossible_returns(self):
         import amd64
         # Only entry was observed. One branch in maybe can return, but

@@ -1,11 +1,13 @@
-// Observe the real pthread barriers. Only the bookkeeping is serialized;
+// Observe real pthread waits. Only the bookkeeping is serialized;
 // the native reference still renders on separate Linux threads.
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <link.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -15,7 +17,8 @@ static struct {
     unsigned count, waiting;
 } barriers[64];
 static struct {
-    pthread_barrier_t *address;
+    void *address;
+    pthread_mutex_t *mutex;
     uint64_t pc, sp, bx, bp, r12, r13, r14, r15, fs;
 } workers[64];
 static unsigned pending, generations;
@@ -49,22 +52,48 @@ int pthread_barrier_destroy(pthread_barrier_t *p) {
     return rc;
 }
 
-int arrive(pthread_barrier_t *p, const uint64_t *r) {
-    typeof(pthread_barrier_wait) *wait = dlsym(RTLD_NEXT, "pthread_barrier_wait");
+static void remove_worker(unsigned i) {
+    // Preserve the arrival order of other pools, including condition queues.
+    pending--;
+    memmove(workers + i, workers + i + 1, (pending - i) * sizeof *workers);
+}
+
+int arrive(void *p, pthread_mutex_t *mutex, const uint64_t *r) {
+    typeof(pthread_cond_wait) *sleep_on = NULL;
+    if (mutex) {
+        sleep_on = dlsym(RTLD_NEXT, "pthread_cond_wait");
+        // Ignore the recorder's own condition and waits inside libraries
+        // such as SDL. We can only lift callers in the main executable.
+        Dl_info info;
+        struct link_map *map;
+        if (p == &parked || !dladdr1((void *)r[1], &info, (void **)&map, RTLD_DL_LINKMAP) || map->l_prev)
+            return sleep_on(p, mutex);
+    }
     pthread_mutex_lock(&lock);
     unsigned i = 0;
-    while (i < 64 && barriers[i].address != p) i++;
+    if (!mutex) while (i < 64 && barriers[i].address != p) i++;
     if (i == 64 || pending == 64) abort();
-    if (++barriers[i].waiting == barriers[i].count) {
+    if (!mutex && ++barriers[i].waiting == barriers[i].count) {
         barriers[i].waiting = 0;
         generations++;
-        for (unsigned j = pending; j--;) if (workers[j].address == p) workers[j] = workers[--pending];
+        for (unsigned j = pending; j--;) if (workers[j].address == p) remove_worker(j);
     } else {
-        workers[pending++] = (typeof(*workers)){p, r[1], r[2], r[3], r[5], r[12], r[13], r[14], r[15], r[16]};
+        workers[pending++] = (typeof(*workers)){p, mutex, r[1], r[2], r[3], r[5], r[12], r[13], r[14], r[15], r[16]};
         pthread_cond_signal(&parked);
     }
     pthread_mutex_unlock(&lock);
-    return wait(p);
+    if (!mutex) {
+        typeof(pthread_barrier_wait) *wait = dlsym(RTLD_NEXT, "pthread_barrier_wait");
+        return wait(p);
+    }
+    int rc = sleep_on(p, mutex);
+    pthread_mutex_lock(&lock);
+    for (unsigned j = 0; j < pending; j++) if (workers[j].fs == r[16]) {
+        remove_worker(j);
+        break;
+    }
+    pthread_mutex_unlock(&lock);
+    return rc;
 }
 
 unsigned thread_checkpoint(FILE *out) {
