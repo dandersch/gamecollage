@@ -280,14 +280,14 @@ def cut(out, game):
         spec = json.loads((SRC / 'bowling.json').read_text())
         if len(stage['bodies']) != 11:
             raise ValueError('Expected the ball and ten pins')
-        data = dict(game=game, ticks=spec['ticks'], stage=stage,
+        data = dict(game=game, ticks=spec['ticks'], stage=stage, demo=[0]*spec['ticks'],
                     snapshot=dict(tick=0, inputs=[], dt=.02))
     else:
         lighting, *surfaces = map(json.loads, (out / 'lighting.jsonl').read_text().splitlines())
         lighting['surfaces'] = surfaces
-        inputs = [ord(key)-48 for key in ROUTES['wave'][:240]]
-        data = dict(game='native', ticks=TICKS, lighting=lighting, stage=stage,
-                    extra=dict(tick=len(inputs), inputs=inputs),
+        demo = [ord(key)-48 for key in ROUTES['giant']]
+        data = dict(game='native', ticks=TICKS, lighting=lighting, stage=stage, demo=demo,
+                    extra=dict(tick=240, inputs=demo[:240]),
                     snapshot=dict(tick=0, inputs=[], dt=.02))
     return data
 

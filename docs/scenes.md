@@ -61,6 +61,19 @@ and the solver state without replaying the inputs that led there.
 - In **Don't Fall**, turn with **A/D** and roll with **W/S**. In **Bowling
   3D**, use **A/D** to steer. **Space** pauses or resumes either Unity game.
 
+Select an opening and choose **Watch run** to feed the live engine a
+sample sequence of inputs. Steer or click **Take control** to branch.
+Pause your own run or the sample, or let it end, then drag the timeline.
+Use **,** and **.** to step a frame at a time. **Play from here** replaces
+the future with your new inputs. **Save moment** leaves the timeline intact
+and exports the selected frame, even if the original run ended in a loss.
+
+The timeline records each observation locally and takes a sparse memory
+checkpoint every 45 frames. Dragging previews the observation. Playing or
+saving restores the nearest checkpoint and runs the intervening steps
+silently. The exported checkpoint stands on its own. No timeline or user
+input log goes into the download.
+
 ## What runs in the Godot cut
 
 The [observer](../scripts/godot/observe.gd) loads the pack's configured

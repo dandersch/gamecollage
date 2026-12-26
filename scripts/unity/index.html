@@ -56,6 +56,21 @@
   #play:disabled {opacity:1;background:#251c42;color:#fff;box-shadow:0 0 0 1px #ffffff54;transform:none;font-variant-numeric:tabular-nums}
   #play:disabled:before {width:15px;height:15px;border:3px solid #ffffff40;border-top-color:#ffce77;border-radius:50%;margin:0;animation:spin 1s linear infinite}
   @keyframes spin {to {transform:rotate(1turn)}}
+  .actions {display:flex;justify-content:center;gap:9px}
+  .actions #play {margin:0}
+  .actions:has(#watch:not([hidden])) #play {min-width:120px}
+  #watch {pointer-events:auto;font-weight:750;background:#171331ed}
+  #watch:hover,#takeover:hover {background:#443164}
+  #takeover {position:absolute;top:85px;left:50%;transform:translateX(-50%);font-size:13px;min-height:36px;background:#171331eb}
+  #takeover:before {content:'';width:7px;height:7px;border-radius:50%;background:#71f6df}
+  #timeline {margin:0 auto 12px;padding:7px;width:min(448px,94%);border-radius:15px;gap:6px;
+    background:#14102ff5;border:1px solid #ffffff38;pointer-events:auto;box-shadow:0 4px 14px #0003}
+  #timeline button {padding:0;flex:none;width:37px;min-height:37px;border-radius:10px}
+  #timeline button:disabled {opacity:.35}
+  #timeline input {flex:1;min-width:0;height:33px;accent-color:#ffce77;cursor:ew-resize;touch-action:none}
+  .squash #timeline input {accent-color:#77f6da}
+  #timeline label {min-width:76px;font-size:12px;font-variant-numeric:tabular-nums;color:#fff}
+  #timeline small {display:block;font-size:11px;color:#ccc4e7}
   p {font-size:15px;text-shadow:0 2px 8px #211336,0 1px 3px #211336;margin:0 auto 16px}
   #cuts {gap:3px;background:#110d26b5;border-radius:13px;padding:4px;border:1px solid #ffffff29}
   #cuts button {font-size:13px;min-height:36px;padding:0 12px;background:transparent;color:#cac1df;border:0;border-radius:9px}
@@ -79,9 +94,16 @@
   .original #cuts {background:#292a3cde}
   .original #cuts button[aria-pressed=true] {background:#66687b}
   [hidden] {display:none!important}
+  @media(min-width:901px) and (max-width:1160px) {
+    .squash .keys span {display:none}
+    .actions button {font-size:14px}
+    .actions #play {font-size:16px}
+    #cuts button {padding:0 9px}
+  }
   @media(max-width:900px),(pointer:coarse) {
     header {top:max(14px,env(safe-area-inset-top))} nav {gap:5px}
     .wave {top:72px} .wave b {font-size:25px}
+    #takeover {top:125px}
     #save {width:43px;padding:0} #save span {display:none}
     footer {flex-direction:column-reverse;gap:18px;bottom:max(15px,env(safe-area-inset-bottom))}
     .keys {width:100%;justify-content:space-between;gap:6px}
@@ -112,14 +134,23 @@
   }
   @media(max-height:540px) and (min-width:550px) {
     .wave {top:12px} header {top:10px} footer {bottom:10px;justify-content:center}
+    #timeline {flex-wrap:wrap;justify-content:center}
+    #timeline input {flex-basis:100%;order:-1}
+    #timeline label {min-width:62px}
+    .actions {flex-direction:column;align-items:center}
     canvas {top:0;height:100%;width:80%}
     .original canvas {width:100%}
     .runner .wave {top:64px}
     .bowling .wave {top:10px}
     .squash .wave {top:62px;left:15%}
-    .squash .keys {max-width:none}
+    .squash footer {flex-direction:row;justify-content:space-between;gap:6px}
+    .squash .keys {display:contents}
+    .squash .keys div:first-child {order:-2}
+    .squash #vertical {order:-1}
+    .squash #jump {order:1}
+    .squash #cuts button {padding:0 7px}
+    .squash #cuts {margin:auto}
     .squash section {top:45%;bottom:auto;right:2%}
-    .squash #cuts {position:absolute;bottom:0}
     section,.runner section {right:3%;width:25%;top:50%;bottom:auto;transform:translateY(-50%)}
     .bowling:has(#cuts:not([hidden])) section {bottom:auto}
     #play {min-height:40px;min-width:130px;font-size:15px} p {margin-bottom:12px}
@@ -167,7 +198,17 @@
   </header>
   <div class="wave"><span>WAVE</span><b id="number">01</b></div>
   <output></output>
-  <section><p role="status"></p><button id="play" disabled>Loading…</button></section>
+  <button id="takeover" hidden>Take control</button>
+  <section>
+    <p role="status"></p>
+    <nav id="timeline" aria-label="Recorded run" hidden>
+      <button id="prev" aria-label="Previous frame" title="Previous frame (,)"><svg viewBox="0 0 24 24"><path d="M6 5v14m12-13L9 12l9 6Z"/></svg></button>
+      <input id="seek" type="range" aria-label="Select frame" step="1">
+      <label for="seek"><b></b><small></small></label>
+      <button id="next" aria-label="Next frame" title="Next frame (.)"><svg viewBox="0 0 24 24"><path d="M18 5v14M6 6l9 6-9 6Z"/></svg></button>
+    </nav>
+    <div class="actions"><button id="play" disabled>Loading…</button><button id="watch" hidden>Watch run</button></div>
+  </section>
   <footer>
     <nav id="cuts" aria-label="Starting moment"></nav>
     <div class="keys">

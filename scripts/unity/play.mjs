@@ -116,15 +116,31 @@ export async function mount(data, save, restore) {
     $('#pause').disabled = !running;
     $('#save').disabled = !!state.over || !!game.repairing;
     $('#play').disabled = !!game.repairing;
+    $('#takeover').hidden = !running || !game.watching || !!game.repairing;
+    $('#watch').hidden = !cut.demo || start === cut.saved || !!state.over || !!game.repairing ||
+      (!atCut && !game.watching) || !!window.Clip;
+    $('#timeline').hidden = running || !!game.repairing || !game.seek || game.end === start.tick || !!window.Clip;
+    if (!$('#timeline').hidden) {
+      const seek = $('#seek');
+      seek.min = start.tick;
+      seek.max = game.end;
+      seek.value = state.tick;
+      $('#prev').disabled = atCut;
+      $('#next').disabled = state.tick === game.end;
+      $('#timeline b').textContent = `Frame ${state.tick}`;
+      $('#timeline small').textContent = `${(state.tick*state.dt).toFixed(2)} s`;
+    }
     if (game.repairing) {
       info.repairing = true;
       $('p').hidden = false;
       $('p').textContent = `New path at frame ${state.tick + 1}. Your place is saved.`;
       $('#play').textContent = `Rebuilding · ${game.seconds}s`;
     } else if (!running) {
-      $('#play').textContent = state.over ? 'Try again' : atCut ? 'Play' : 'Resume';
+      const rewound = game.seek && state.tick < game.end;
+      $('#play').textContent = state.over ? 'Try again' : rewound || game.watching ? 'Play from here' : atCut ? 'Play' : 'Resume';
+      $('#watch').textContent = atCut ? 'Watch run' : 'Keep watching';
       // The collage already shows the objective and controls below the game.
-      $('p').hidden = !!window.Clip && atCut && !state.over;
+      $('p').hidden = (!!window.Clip && atCut && !state.over) || (!$('#timeline').hidden && !state.over);
       $('p').textContent = state.over ? hint : !atCut ? 'Paused' :
         start === cut.saved ? 'Continue from your saved moment.' : hint;
     }
@@ -216,9 +232,12 @@ export async function mount(data, save, restore) {
     }
     if (game) pause(); else select(start);
   }
-  function resume() {
+  function resume(watch = false) {
     if (running || game.repairing) return;
     if (game.state.over) select(start);
+    // Restoring the selected frame must not consume play time.
+    game.materialize?.();
+    game.watching = watch;
     if (window.AudioContext) {
       audio ??= new AudioContext();
       audio.resume();
@@ -232,7 +251,7 @@ export async function mount(data, save, restore) {
     elapsed += Math.min(.2, (now - then)/1000); then = now;
     const bits = mask();
     while (elapsed >= game.state.dt && !game.state.over) {
-      const result = game.step(bits);
+      const result = game.step(game.watching ? cut.demo[game.state.tick] : bits);
       elapsed -= game.state.dt;
       if (result instanceof Promise) {
         const pending = game;
@@ -259,6 +278,7 @@ export async function mount(data, save, restore) {
     if (running) advance();
     if (bit) {
       if (game.repairing) return;
+      game.watching = false;
       resume();
       held.set(id, bit);
       if (lane || (squash && bit === 16)) game.state.pending = bit;
@@ -277,7 +297,17 @@ export async function mount(data, save, restore) {
     showView(slot.draw !== slot.original);
     refresh();
   };
-  $('#play').onclick = resume;
+  $('#play').onclick = () => resume();
+  $('#watch').onclick = () => resume(true);
+  $('#takeover').onclick = () => { game.watching = false; refresh(); };
+  function seek(tick) {
+    game.seek(tick);
+    refresh();
+  }
+  $('#seek').oninput = event => seek(event.target.valueAsNumber);
+  $('#seek').onpointerup = event => event.target.blur();
+  $('#prev').onclick = () => seek(game.state.tick - 1);
+  $('#next').onclick = () => seek(game.state.tick + 1);
   $('#pause').onclick = pause;
   $('#retry').onclick = () => select(start);
   $('#save').onclick = async () => {
@@ -304,7 +334,10 @@ export async function mount(data, save, restore) {
   window.addEventListener('keydown', event => {
     if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return;
     const code = keyCode(event), bit = masks[code];
-    if (bit && (!(racing || lane) || bit <= 2)) input(code, bit);
+    if (event.target === $('#seek') && code.startsWith('Arrow')) return;
+    if (code === 'Comma' && !$('#timeline').hidden) $('#prev').click();
+    else if (code === 'Period' && !$('#timeline').hidden) $('#next').click();
+    else if (bit && (!(racing || lane) || bit <= 2)) input(code, bit);
     else if (code === 'F1' && slots.length > 1) $('#swap').click();
     else if (code === 'Space' || (squash && code === 'KeyP')) running ? pause() : resume();
     else if (code === 'KeyR') select(start);

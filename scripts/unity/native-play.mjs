@@ -1,7 +1,7 @@
 import {mount} from './play.mjs';
 import {cameraWords, fallen, start, stride} from './native-step.mjs';
 import {lost, start as godot, observe as actors} from '../godot/step.mjs';
-import {freeze, thaw} from '../native/sparse.mjs';
+import {checkpoint, freeze, machine, restore, thaw} from '../native/sparse.mjs';
 
 // Slots belong to collider lifetimes. A despawn clears the slot, even
 // when its replacement has the same dimensions and uses the same material.
@@ -60,12 +60,40 @@ export async function play(data, load, save) {
     const state = structuredClone(source.initial);
     state.tick = snapshot.tick;
     const prepare = snapshot.delta ? source.prepare : undefined;
-    let advance = source.create(source.module, prepare, prepare ? state.tick : 0), disposed = false;
-    if (prepare && state.tick) source.update(state, advance.frame(), stage);
-    for (const mask of snapshot.inputs ?? []) source.update(state, advance(mask), stage);
-    const history = trainer?.dataset.game === game ? [...snapshot.inputs] : null;
+    function open() {
+      const next = source.create(source.module, prepare, prepare ? snapshot.tick : 0);
+      for (const mask of snapshot.inputs ?? []) next(mask);
+      return next;
+    }
+    let advance = open(), disposed = false, preview = false, base;
+    const initial = state.tick ? advance.frame().slice() : stage.frame;
+    if (state.tick) source.update(state, initial, stage);
+    // Only the interactive player records a timeline. A drag previews the
+    // exact pose immediately, without running the guest or playing sounds.
+    const frames = sound ? [{frame:initial, wakes:advance.wakes.value}] : null;
+    if (frames && snapshot.inputs?.length) frames[0].checkpoint = checkpoint(base = machine(source.module), advance.guest);
+    function seek(tick) {
+      const entry = frames[tick - snapshot.tick];
+      if (!entry) throw RangeError('Outside the recorded run');
+      state.tick = tick;
+      state.over = entry.over;
+      state.pending = 0;
+      source.update(state, entry.frame, stage);
+      preview = true;
+    }
+    function materialize() {
+      if (!preview) return;
+      const end = state.tick - snapshot.tick;
+      let at = end;
+      while (at && !frames[at].checkpoint) at--;
+      const saved = frames[at].checkpoint;
+      advance = saved ? source.create(source.module, restore(saved), snapshot.tick + at) : open();
+      while (at < end) advance(frames[++at].mask);
+      preview = false;
+    }
     async function repair(mask) {
       try {
+        const history = snapshot.inputs.concat(frames.slice(1).map(f => f.mask));
         const response = await fetch('/repair', {
           method:'POST', mode:'same-origin', headers:{'X-Checkpoint':trainer.content},
           body:history.concat(mask).map(k => String.fromCharCode(48+k)).join(''),
@@ -81,6 +109,9 @@ export async function play(data, load, save) {
         for (const key of history) retry(key);
         const frame = retry(mask);
         document.querySelector('#wasm-' + game).textContent = packed;
+        // Expanded modules can have different page and address tables.
+        for (const old of frames) delete old.checkpoint;
+        base = undefined;
         source.module = module;
         advance = retry;
         accept(mask, frame);
@@ -98,9 +129,11 @@ export async function play(data, load, save) {
       }
       let frame;
       try {
+        materialize();
+        if (frames) frames.length = state.tick - snapshot.tick + 1;
         frame = advance(mask);
       } catch (error) {
-        if (error instanceof RangeError && sound && history) return repair(mask);
+        if (error instanceof RangeError && sound && trainer?.dataset.game === game) return repair(mask);
         console.error(error);
         state.over = 'This move reached an uncaptured path.';
         return;
@@ -108,7 +141,6 @@ export async function play(data, load, save) {
       return accept(mask, frame);
     }
     function accept(mask, frame) {
-      history?.push(mask);
       state.tick++;
       source.update(state, frame, stage, disposed ? undefined : sound);
       if (game === 'squash') {
@@ -119,9 +151,17 @@ export async function play(data, load, save) {
         if (state.tick === ticks) state.over = down === 10 ? 'Strike!' : down ? `${down} of 10 pins down` : 'Gutter ball!';
       } else if (fallen(frame)) state.over = 'Over the edge! Turn and roll together.';
       else if (state.tick === ticks) state.over = 'You stayed on!';
+      if (frames) {
+        const entry = {mask, frame:frame.slice(), wakes:advance.wakes.value, over:state.over};
+        if (frames.length % 45 === 0) entry.checkpoint = checkpoint(base ??= machine(source.module), advance.guest);
+        frames.push(entry);
+      }
       return frame;
     }
-    return {state, step, freeze:() => freeze(source.module, advance.guest, state.tick),
-      get wakes() { return advance.wakes; }, dispose() { disposed = true; }};
+    return {state, step, seek:frames && seek, materialize,
+      get end() { return frames ? snapshot.tick + frames.length - 1 : state.tick; },
+      freeze() { materialize(); return freeze(source.module, advance.guest, state.tick); },
+      get wakes() { return preview ? {value:frames[state.tick - snapshot.tick].wakes} : advance.wakes; },
+      dispose() { disposed = true; }};
   });
 }

@@ -184,6 +184,14 @@ function squash(offset = 0) {
     const left = branch(1);
     assert.deepEqual(branch(1), left);
     assert.ok(left.x < 0 && branch(2).x > 0);
+    const frames = JSON.parse(browser('eval', `(() => {
+      const game = openCut();
+      return ${JSON.stringify(refs.score.keys.slice(offset, offset+60))}.map(key => {
+        const f = game.step(key);
+        return [...new Uint32Array(f.buffer, f.byteOffset, f.length)];
+      });
+    })()`));
+    assert.deepEqual(frames, refs.score.states.slice(offset, offset+60));
     return;
   }
   let steps = 0, handoffs = 0;
@@ -224,9 +232,18 @@ function squash(offset = 0) {
   browser('keyup', 'a');
   assert.ok(state().position.x < 0);
   browser('press', 'r');
-  browser('click', '#play');
-  browser('wait', '--fn', 'sceneState.tick >= 8');
+  browser('click', '#watch');
+  browser('wait', '--fn', 'sceneState.tick >= 150');
   browser('press', 'p');
+  assert.ok(state().score > 0);
+  browser('eval', `(() => {
+    const slider = document.querySelector('#seek');
+    slider.value = 105;
+    slider.dispatchEvent(new Event('input'));
+  })()`);
+  browser('click', '#prev');
+  assert.equal(state().tick, 104);
+  assert.equal(state().score, 0);
 }
 
 function native(offset = 0) {

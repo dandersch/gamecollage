@@ -11,18 +11,43 @@ export function machine(module, prepare) {
 // A step returns at a System V call boundary. No SIMD register or flag is
 // live across it. Both guest stacks are in linear memory, but the parked
 // worker's stack pointer, thread-local base and saved registers are not.
-export async function freeze(module, guest, tick) {
+export function checkpoint(base, guest) {
   if (!guest.saved_mxcsr) throw Error('Rebuild the slice with worker register exports');
-  const base = machine(module);
   const registers = {};
   for (const [name, g] of Object.entries(guest)) {
     if (g instanceof WebAssembly.Global && g.value !== base[name].value) registers[name] = String(g.value);
   }
-  // Never mutate the running instance. XOR against a fresh one so that
-  // unchanged areas compress to zeros, even for a save made from a save.
-  const delta = new Uint32Array(base.memory.buffer), current = new Uint32Array(guest.memory.buffer);
-  for (let i = 0; i < delta.length; i++) delta[i] ^= current[i];
-  const stream = new Blob([delta]).stream().pipeThrough(new CompressionStream('gzip'));
+  // Skip equal words before compression. A timeline keeps many of these
+  // checkpoints in memory, all relative to the same pristine module.
+  const initial = new Uint32Array(base.memory.buffer), current = new Uint32Array(guest.memory.buffer);
+  const data = [initial.length];
+  let last = 0;
+  for (let i = 0; i < initial.length; i++) {
+    if (initial[i] === current[i]) continue;
+    data.push(i-last, current[i]);
+    last = i;
+  }
+  return {registers, words:new Uint32Array(data)};
+}
+
+export function restore({registers, words}) {
+  return guest => {
+    const memory = new Uint32Array(guest.memory.buffer);
+    if (memory.length !== words[0]) throw Error('Save does not match the compiled address space');
+    for (let i = 1, at = 0; i < words.length; i += 2) {
+      at += words[i];
+      memory[at] = words[i+1];
+    }
+    for (const [name, value] of Object.entries(registers)) {
+      const g = guest[name];
+      g.value = typeof g.value === 'bigint' ? BigInt(value) : Number(value);
+    }
+  };
+}
+
+export async function freeze(module, guest, tick) {
+  const {registers, words} = checkpoint(machine(module), guest);
+  const stream = new Blob([words]).stream().pipeThrough(new CompressionStream('gzip'));
   const packed = new Uint8Array(await new Response(stream).arrayBuffer());
   return {tick, registers, delta:packed.toBase64()};
 }
@@ -30,13 +55,5 @@ export async function freeze(module, guest, tick) {
 export async function thaw({registers, delta}) {
   const stream = new Blob([Uint8Array.fromBase64(delta)]).stream().pipeThrough(new DecompressionStream('gzip'));
   const words = new Uint32Array(await new Response(stream).arrayBuffer());
-  return guest => {
-    const memory = new Uint32Array(guest.memory.buffer);
-    if (memory.length !== words.length) throw Error('Save does not match the compiled address space');
-    for (let i = 0; i < words.length; i++) memory[i] ^= words[i];
-    for (const [name, value] of Object.entries(registers)) {
-      const g = guest[name];
-      g.value = typeof g.value === 'bigint' ? BigInt(value) : Number(value);
-    }
-  };
+  return restore({registers, words});
 }

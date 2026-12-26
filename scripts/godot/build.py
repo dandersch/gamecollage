@@ -19,6 +19,7 @@ from player import bundle_native
 TICKS = 1800
 DIRECTIONS = (0, 1, 2, 4, 5, 6, 8, 9, 10)
 CHECK = SRC / 'check.mjs'
+SCORE = [16 if i % 35 == 0 else 0 for i in range(TICKS)]
 
 
 def probes(seed, count):
@@ -56,8 +57,7 @@ def reference(route, frames):
 def compile_cut(out, quick, source):
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     wasm = out / 'step.wasm'
-    score = [16 if i % 35 == 0 else 0 for i in range(TICKS)]
-    seeds = {'score': score, 'coast': [0]*180, 'cross': [18]*10 + [2]*10 + [0]*40 + [9]*90 + [0]*50}
+    seeds = {'score': SCORE, 'coast': [0]*180, 'cross': [18]*10 + [2]*10 + [0]*40 + [9]*90 + [0]*50}
     for i, key in enumerate(DIRECTIONS[1:]):
         seeds[f'wall{i}'] = [key | (16 if (j+7*i) % 34 == 0 else 0) for j in range(190)]
     seeds.update({f'turn{i}': route[:320] for i, route in enumerate(probes(43, 12))})
@@ -105,10 +105,10 @@ def compile_cut(out, quick, source):
             controls = pool.map(train, repeat(fd), repeat(entry), repeat(worker), samples)
             for i, (_, _, _, frames) in enumerate(controls):
                 references[f'control-{i}'] = reference(samples[i], frames)
-        cpu = reference(score, desktop(player, bytes(score)))
+        cpu = reference(SCORE, desktop(player, bytes(SCORE)))
         if cpu != references['score']:
             raise ValueError('The resumed CPU player disagrees with the emulated route')
-        print(f'{len(score)} frames matched the resumed desktop player', flush=True)
+        print(f'{len(SCORE)} frames matched the resumed desktop player', flush=True)
     trace.lift(wasm)
     fixtures = out / 'references.json'
     fixtures.write_text(json.dumps(references, separators=(',', ':')))
@@ -121,9 +121,8 @@ def compile_cut(out, quick, source):
 def bundle(out, pair=None):
     # A second playable point just before the first stomp, reached by
     # replaying the same three jumps as the desktop control.
-    inputs = [16 if i % 35 == 0 else 0 for i in range(104)]
-    cut = dict(game='squash', ticks=TICKS, stage=json.loads((out / 'stage.json').read_text()),
-               snapshot=dict(tick=0, inputs=[], dt=1/60), extra=dict(tick=len(inputs), inputs=inputs))
+    cut = dict(game='squash', ticks=TICKS, stage=json.loads((out / 'stage.json').read_text()), demo=SCORE,
+               snapshot=dict(tick=0, inputs=[], dt=1/60), extra=dict(tick=104, inputs=SCORE[:104]))
     bundle_native(out, cut, pair)
 
 
