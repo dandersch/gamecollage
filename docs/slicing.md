@@ -73,13 +73,13 @@ the package to 8.39 MB reproduced both maps' reference framebuffers.
 ## Trace OpenGL resources at draw time
 
 [tracegpu.py](../scripts/slices/tracegpu.py) records which GPU objects a
-scene references, including objects created during loading. It writes a
-text event stream without copying pixels, shader source or mesh data. It
-doesn't map GPU objects back to file offsets or produce a browser build.
+scene references, including objects created during loading. `record` writes
+a text event stream without copying pixels, shader source or mesh data.
+Only `capture` copies resources. Neither maps GPU objects to file offsets.
 
 On Linux install `gcc`, `libgl-dev` and `libegl-dev`. For a 32-bit x86
 game on amd64 add `gcc-multilib`, `libgl-dev:i386` and `libegl-dev:i386`
-and pass `--i386` before the trace path to `record` and `probe`. Run a
+and pass `--i386` before the output path to `record`, `probe` or `capture`. Run a
 trusted foreground game with a fresh output path. The wrapper compiles and
 preloads a [small observer](../scripts/slices/tracegpu.c) into the process.
 For example, with Debian's Neverball installed, play a few seconds and quit:
@@ -152,6 +152,79 @@ Scope: one desktop OpenGL 3.3+ context via GLX or EGL. Coverage includes
 Check `gaps` and compare against an independent API trace for a new game.
 Unhooked calls can be invisible, including indirect draws, compute, named
 texture writes and copies. This doesn't cover Vulkan, Direct3D or Metal.
+
+## Rebuild selected frames in WebGL 2
+
+`capture` snapshots draw inputs from the running OpenGL game. The offline
+inspector runs those draws again in a browser. You can stop at any draw
+or jump to the last draw of a pass. This tests the graphics pipeline in
+isolation. New gameplay still needs a simulation that updates the draws.
+
+Use the Linux dependencies above, Node 22+ and a recent WebGL 2 browser
+with `DecompressionStream` and `Uint8Array.fromBase64`. For example, run
+Neverball until it has swapped at least 262 times, then quit normally:
+
+```sh
+mkdir -p .cache/gpu
+python3 scripts/slices/tracegpu.py capture --frames 166,183,201,261 .cache/gpu/Neverball -- \
+  /usr/games/neverball -l map-easy/easy.sol
+node scripts/slices/view-gpu.mjs .cache/gpu/frames.html .cache/gpu/Neverball
+node scripts/slices/verify-gpu.mjs .cache/gpu/frames.html .cache/gpu/Neverball
+```
+
+Choose intervals that redraw the whole image. Swap numbers depend on the
+route. Use `--boundary read` instead for full-frame offscreen readbacks.
+The output directory must be new. Append more capture directories in the
+same order to both Node commands for a multi-game inspector. Open the HTML
+directly. Keep it private: it embeds the compressed `draws.json.gz` from
+each directory, including game assets and shader code. The separate
+bottom-up `.rgba` files stay with the verifier, outside the HTML.
+
+The [recorder](../scripts/slices/frame.h) retains shader sources at link
+time, snapshots uniforms, sampler state and the addressed span of each
+vertex stream, and rebases indices. It saves sampled images with mip levels
+and shares identical byte sequences across frames. For targets written in
+the interval, [WebGL](../scripts/slices/replay.mjs) allocates attachments
+and runs the producing passes and blits. Kapara uses six targets: camera
+depth, a tiled shadow map, a shadow mask, multisampled HDR color, its
+resolve and final color. The two depth previews brighten near values for
+inspection. They never replace the depth textures used by later draws.
+
+### Results on two routes per game
+
+The same renderer handled all three games without game-specific code.
+`verify-gpu.mjs` opens the HTML offline with `agent-browser`, reads each
+frame in Chromium, visits each pass endpoint, then checks that returning
+to the final draw gives identical pixels. It fails if a frame's mean
+absolute RGB difference from desktop Mesa exceeds 1 level out of 255.
+
+| Game | Frames | Draws | First route, compressed | Worst frame, mean RGB error / 255 |
+| --- | ---: | ---: | ---: | ---: |
+| Neverball, fixed function | 8 | 1,213 | 592,689 bytes | 0.2173 |
+| OpenMRac, GLSL 330 | 8 | 509 | 4,816,428 bytes | 0.3427 |
+| Kapara, Unity 2018, GLSL 150 | 8 | 3,403 | 540,604 bytes | 0.0827 |
+
+The SDL routes used the first training and test branches of Bank turn and
+Speedway. Their swap indices were 166, 183, 201, 261 (228 on the second
+route) and 300, 329, 401, 481 (450 on the second). Kapara used the six
+finish and two dodge readbacks from the [Unity probe](unity.md).
+
+Kapara's 100,000-unit floor crosses the eye plane. Ordinary browser clipping
+shifted the shadows and hid the bottom of the player late in the run. For
+large transforms with simple vector outputs the viewer uses WebGL transform
+feedback to get the vertex shader results, clips triangles against the near
+and far planes in double precision, and passes the interpolated outputs to
+the original fragment shader. The last frame's error fell from 1.9749 to
+0.0522 without editing game geometry.
+
+This is a sampled-frame tool, not a streaming recorder. GPU readback stalls
+the game and the packer holds unique resources in memory. Replay covers a
+subset of the calls above: the native player's fixed-function shader or
+compatible GLSL 150/330, floating-point attributes, ordinary uniforms,
+2D, cube and 3D samplers and single-color targets. HDR rendering needs
+`EXT_color_buffer_float` and support for the recorded sample count. It
+doesn't reconstruct temporal history, uniform blocks, stencil tests or
+arbitrary GLSL extensions. Always check a new capture against native pixels.
 
 ## Build from two installations
 
