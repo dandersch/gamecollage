@@ -4,6 +4,15 @@ Play scenes from different games back to back in one browser tab. Reach a
 gameplay checkpoint to switch automatically or press **F1** to switch and
 return without reloading.
 
+## Extract a moment from a Unity release
+
+[Build two playable starts from Don't Fall](docs/unity.md). This standalone
+experiment captures a running Linux Mono game, slices the gameplay bytecode
+from its release DLL and runs it in a browser with PhysX WebAssembly. Start
+in **Power play** with a projectile already in flight, then save your own
+branch as one offline HTML file. The graphics and sound are new. No Unity
+editor, project source or browser port is required.
+
 ## Cut a running Linux game into WebAssembly
 
 [Build playable moments from Debian binaries](docs/native.md). The compiler
