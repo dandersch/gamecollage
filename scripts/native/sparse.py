@@ -49,6 +49,16 @@ class Trace:
         self.regs = [0] * 16 + [fs]
         self.pages, self.data, self.sizes = {}, {}, {}
 
+    def merge(self, pages, data, sizes):
+        """Union reads from alternate executions of the same stopped process."""
+        self.pages.update(pages)
+        for pc, size in sizes.items():
+            self.sizes[pc] = max(size, self.sizes.get(pc, 0))
+        for addr, page in data.items():
+            # Each partial page contains only original bytes or zeros.
+            previous = self.data.get(addr, b'')
+            self.data[addr] = (int.from_bytes(page, 'little') | int.from_bytes(previous, 'little')).to_bytes(PAGE, 'little')
+
     def train(self, inputs):
         # Each route starts in a clean address space. Keep the union of
         # touched instructions and initial data, never the resulting state.

@@ -27,6 +27,7 @@ function observe(state, frame) {
 
 export async function play(data, load, save) {
   const modules = new Map();
+  const trainer = document.querySelector('meta[name=trainer]');
   for (const cut of [data].flat()) {
     const {fov, rim, frame} = cut.stage;
     cut.snapshot.entities = {camera:{fov, rim, parent:'focus', scripts:{}}, focus:{scripts:{}}};
@@ -34,11 +35,36 @@ export async function play(data, load, save) {
     modules.set(cut.game, {module:await WebAssembly.compile(await load(cut.game)), initial:cut.snapshot});
   }
   await mount(data, save, ({game, stage, snapshot, ticks}, sound) => {
-    const {module, initial} = modules.get(game);
-    const state = structuredClone({...initial, ...snapshot});
-    const advance = start(module, stage.frame.length);
+    const source = modules.get(game);
+    const state = structuredClone({...source.initial, ...snapshot});
+    let advance = start(source.module, stage.frame.length), disposed = false;
     // Rebuild both stacks and the warm solver before branching on new input.
     for (const mask of state.inputs) observe(state, advance(mask));
+    async function repair(mask) {
+      try {
+        const response = await fetch('/repair', {
+          method:'POST', mode:'same-origin', headers:{'X-Checkpoint':trainer.content},
+          body:state.inputs.concat(mask).map(k => String.fromCharCode(48+k)).join(''),
+          signal:AbortSignal.timeout(120000),
+        });
+        if (!response.ok) throw Error(`Trainer returned ${response.status}`);
+        const packed = await response.text();
+        const module = await WebAssembly.compile(await load(game, packed));
+        if (disposed) return;
+        // Never resume a half-executed tick. Replay from the same checkpoint
+        // and only install the candidate after the missed step succeeds.
+        const retry = start(module, stage.frame.length);
+        for (const key of state.inputs) retry(key);
+        const frame = retry(mask);
+        document.querySelector('#wasm-' + game).textContent = packed;
+        source.module = module;
+        advance = retry;
+        accept(mask, frame);
+      } catch (error) {
+        console.error(error);
+        state.over = 'Could not recover this move. Try again from the cut.';
+      }
+    }
     function step(mask) {
       if (state.pending) {
         // A press and release between physics steps still gets one tick.
@@ -49,10 +75,14 @@ export async function play(data, load, save) {
       try {
         frame = advance(mask);
       } catch (error) {
+        if (error instanceof RangeError && sound && trainer?.dataset.game === game) return repair(mask);
         console.error(error);
         state.over = 'This move reached an uncaptured path.';
         return;
       }
+      return accept(mask, frame);
+    }
+    function accept(mask, frame) {
       state.inputs.push(mask);
       state.tick++;
       observe(state, frame);
@@ -71,6 +101,6 @@ export async function play(data, load, save) {
       else if (state.tick === ticks) state.over = 'You stayed on!';
       return frame;
     }
-    return {state, step, wakes:advance.wakes, dispose() {}};
+    return {state, step, get wakes() { return advance.wakes; }, dispose() { disposed = true; }};
   });
 }

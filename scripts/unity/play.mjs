@@ -73,10 +73,16 @@ export async function mount(data, save, restore) {
       hint = state.over ? `You fell on wave ${info.wave}` : start === cut.extra ?
         'Grab the gold diamond to launch your rival.' : 'Knock the red balls off the platform. Stay on it.';
     }
-    $('section').hidden = running;
+    $('section').hidden = running && !game.repairing;
     $('#pause').disabled = !running;
-    $('#save').disabled = !!state.over;
-    if (!running) {
+    $('#save').disabled = !!state.over || !!game.repairing;
+    $('#play').disabled = !!game.repairing;
+    if (game.repairing) {
+      info.repairing = true;
+      $('p').hidden = false;
+      $('p').textContent = `New path at frame ${state.tick + 1}. Your place is saved.`;
+      $('#play').textContent = `Rebuilding · ${game.seconds}s`;
+    } else if (!running) {
       $('#play').textContent = state.over ? 'Try again' : atCut ? 'Play' : 'Resume';
       // The collage already shows the objective and controls below the game.
       $('p').hidden = !!window.Clip && atCut && !state.over;
@@ -155,7 +161,7 @@ export async function mount(data, save, restore) {
     if (game) pause(); else select(start);
   }
   function resume() {
-    if (running) return;
+    if (running || game.repairing) return;
     if (game.state.over) select(start);
     if (window.AudioContext) {
       audio ??= new AudioContext();
@@ -165,17 +171,38 @@ export async function mount(data, save, restore) {
     refresh();
   }
   function advance() {
+    if (game.repairing) return;
     const now = performance.now();
     elapsed += Math.min(.2, (now - then)/1000); then = now;
     const bits = mask();
     while (elapsed >= game.state.dt && !game.state.over) {
-      game.step(bits); elapsed -= game.state.dt;
+      const result = game.step(bits);
+      elapsed -= game.state.dt;
+      if (result instanceof Promise) {
+        const pending = game;
+        pending.repairing = true;
+        pending.seconds = 0;
+        const timer = setInterval(() => {
+          ++pending.seconds;
+          if (game === pending) refresh();
+        }, 1000);
+        refresh();
+        result.then(() => {
+          clearInterval(timer);
+          pending.repairing = false;
+          if (game !== pending) return;
+          then = performance.now(); elapsed = 0;
+          if (game.state.over) pause(); else refresh();
+        });
+        break;
+      }
     }
   }
   // Steering taps can be shorter than one rendered frame at 100 Hz.
   function input(id, bit) {
     if (running) advance();
     if (bit) {
+      if (game.repairing) return;
       resume();
       held.set(id, bit);
       if (lane) game.state.pending = bit;
@@ -183,7 +210,7 @@ export async function mount(data, save, restore) {
     mask();
   }
   function frame() {
-    if (running) {
+    if (running && !game.repairing) {
       advance();
       if (game.state.over) pause(); else refresh();
     }
@@ -194,7 +221,6 @@ export async function mount(data, save, restore) {
     showView(slot.draw !== slot.original);
     refresh();
   };
-  $('#play').disabled = false;
   $('#play').onclick = resume;
   $('#pause').onclick = pause;
   $('#retry').onclick = () => select(start);

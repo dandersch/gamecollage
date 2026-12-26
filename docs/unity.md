@@ -214,6 +214,40 @@ paths. Chromium matched **38,250 frames** across 225 throws: the 21 seeds,
 the probe set. The CPU continuation matched all 170 frames. With networking
 off, a save at tick 31 matched all three continuations through tick 170.
 
+## Repair missing paths while playing
+
+Use `--serve PORT` to keep a private copy of the stopped player available
+to the compiler. `--on-demand` skips the broad coverage sweep so you can
+start playing after the seed routes. Omit it for fewer interruptions.
+
+```sh
+xvfb-run -a uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/unity/native.py --game bowling --serve 8080 --on-demand
+```
+
+Open `http://127.0.0.1:8080/` when the trainer starts listening. For an
+end-to-end test, run `node scripts/unity/verify-repair.mjs http://127.0.0.1:8080/`
+in another terminal. It finds a single tap that actually traps, drives the
+browser through that tick, saves and checks the remaining frames offline.
+Omit `--game bowling` to train Don't Fall. With `--pair` only the selected
+game has a live checkpoint. Use one trainer per game, on a trusted machine.
+
+On a missing address the browser freezes the simulation and sends **only
+the button history through the failed tick** to the same origin. The
+[trainer](../scripts/unity/trainer.py) checks the checkpoint token, input
+alphabet and length, reproduces the trap, then traces those inputs followed
+by coasting. It checks the replacement Wasm against the x86 observations
+for the new route and every earlier reference before publishing. The page
+rebuilds both stacks from the start, including the interrupted tick, and
+continues without advancing the clock for the wait. Pausing or switching
+games during repair leaves the repaired cut paused.
+
+Repairs take seconds, not milliseconds. This only handles coverage traps,
+not undetected state drift, unsupported instructions or missing JIT code.
+A failed check leaves the previous build in place. The updated HTML under
+`.cache/unity/{bowling,native}-live/site/` and downloaded saves contain the
+new code but no checkpoint token. They play offline and cannot request
+more repairs. Stop the trainer with Ctrl+C to release the native process.
+
 ## What crosses the engine boundary in the managed cuts
 
 1. Each recipe names the menu method,

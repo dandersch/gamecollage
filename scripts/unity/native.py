@@ -65,7 +65,7 @@ def axes(route):
         yield struct.pack('<ff', (k & 1) - (k >> 1 & 1), (k >> 2 & 1) - (k >> 3 & 1))
 
 
-def train(fd, entry, worker, route, words):
+def train(fd, entry, worker, route, words, stop_on_fall=False):
     trace = Trace(*entry, lambda addr: os.pread(fd, 4096, addr), worker)
     # The island only needs the height during training. Keep the full x86
     # observation for bowling, including frames below the lane in a gutter.
@@ -74,7 +74,7 @@ def train(fd, entry, worker, route, words):
     for frame in trace.train(data + padding for data in axes(route)):
         if words:
             states.append(struct.unpack_from(f'<{words}I', frame, 8))
-        elif struct.unpack_from('<f', frame, 12)[0] < -.1:
+        if (stop_on_fall or not words) and struct.unpack_from('<f', frame, 12)[0] < -.1:
             break
     return trace.pages, trace.data, trace.sizes, states
 
@@ -108,9 +108,7 @@ def throws(ticks):
         yield route[:ticks]
 
 
-def lift(out, root, pid, shots, words):
-    entry = [int(v, 16) for v in (root / 'entry').read_text().split()]
-    worker = job_worker(pid)
+def lift(out, pid, entry, worker, shots, words, on_demand=False):
     trace = Trace(*entry, None, worker)
     wasm = out / 'step.wasm'
     names = {route: name for name, route in shots.items()}
@@ -135,22 +133,18 @@ def lift(out, root, pid, shots, words):
             max_workers=6, mp_context=multiprocessing.get_context('fork')) as pool:
         for _ in range(24):
             traces = pool.map(train, repeat(mem.fileno()), repeat(entry), repeat(worker), routes,
-                              repeat(words if shots else 0))
+                              repeat(words), repeat(not shots))
             for index, (pages, data, sizes, states) in enumerate(traces):
-                if shots:
-                    route = routes[index]
+                if states:
+                    route = routes[index][:len(states)]
                     references[route] = dict(keys=route, states=states)
                     if (index+1) % 12 == 0 or index+1 == len(routes):
-                        print(f'Traced {index+1}/{len(routes)} throws', flush=True)
-                trace.pages.update(pages)
-                for pc, size in sizes.items():
-                    trace.sizes[pc] = max(size, trace.sizes.get(pc, 0))
-                for addr, page in data.items():
-                    # Each partial page contains only original bytes or zeros.
-                    previous = trace.data.get(addr, b'')
-                    trace.data[addr] = (int.from_bytes(page, 'little') | int.from_bytes(previous, 'little')).to_bytes(4096, 'little')
+                        print(f'Traced {index+1}/{len(routes)} routes', flush=True)
+                trace.merge(pages, data, sizes)
             trace.lift(wasm)
             print(f'{len(trace.blocks)} blocks, {len(trace.data)} data pages, {wasm.stat().st_size} bytes', flush=True)
+            if on_demand:
+                break
             # Recheck every failure, even when several hit the same address.
             # Rerun the full corpus once they pass to catch regressions.
             if failures:
@@ -181,7 +175,7 @@ def lift(out, root, pid, shots, words):
             print(f'Retraining {len(routes)} of {len(failures)} failed routes', flush=True)
         else:
             raise ValueError('Coverage did not converge')
-        if shots:
+        if shots and not on_demand:
             # A route can finish with incorrect poses if an unobserved byte
             # reads as zero. Compare a sample that contributed no code or data.
             unused = [route for route in approaches if route not in references]
@@ -199,10 +193,10 @@ def lift(out, root, pid, shots, words):
         count = sum(lo <= pc < hi for pc in trace.blocks)
         if count:
             print(f'{Path(rest[-1]).name if len(rest)>3 else "JIT"}: {count} blocks')
-    return {names.get(route, f'repair-{i}'): ref for i, (route, ref) in enumerate(references.items())}
+    return trace, {names.get(route, f'repair-{i}'): ref for i, (route, ref) in enumerate(references.items())}
 
 
-def capture(out, game='dont-fall'):
+def capture(out, game='dont-fall', port=None, pair=False, on_demand=False):
     spec = json.loads((SRC / f'{game}.json').read_text())
     shots = {}
     if game == 'bowling':
@@ -268,7 +262,15 @@ def capture(out, game='dont-fall'):
                     raise TimeoutError(log)
                 (out / 'stage.json').write_bytes((root / 'stage.json').read_bytes())
                 words = len(json.loads((out / 'stage.json').read_text())['frame']) - 2
-                references = lift(out, root, p.pid, shots, words)
+                entry = [int(v, 16) for v in (root / 'entry').read_text().split()]
+                worker = job_worker(p.pid)
+                trace, references = lift(out, p.pid, entry, worker, shots, words if shots or port else 0, on_demand)
+                if port:
+                    from trainer import serve
+                    bundle(out, game, pair)
+                    with open(f'/proc/{p.pid}/mem', 'rb') as mem:
+                        serve(port, out, game, spec.get('ticks', TICKS), trace, references,
+                              lambda route: train(mem.fileno(), entry, worker, route, words, not shots))
                 if shots:
                     control = references['right-counter']
                     (root / 'axes.bin').write_bytes(b''.join(axes(control['keys'])))
@@ -333,8 +335,14 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--game', choices=['dont-fall', 'bowling'], default='dont-fall')
     parser.add_argument('--pair', action='store_true', help='include the other built native Unity cut')
+    parser.add_argument('--serve', type=int, metavar='PORT', help='keep the checkpoint for live repair on localhost')
+    parser.add_argument('--on-demand', action='store_true', help='with --serve, start after the seed routes')
     args = parser.parse_args()
+    if args.on_demand and not args.serve:
+        parser.error('--on-demand requires --serve')
     game = args.game
     out = OUT / ('native' if game == 'dont-fall' else game)
-    capture(out, game)
+    if args.serve:
+        out = out.with_name(out.name + '-live')
+    capture(out, game, args.serve, args.pair, args.on_demand)
     bundle(out, game, args.pair)
