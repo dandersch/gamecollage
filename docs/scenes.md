@@ -68,8 +68,13 @@ expensive builds and download the last result.
 For one game, omit the second `--source`. To include a previously built
 second game, pass its build directory with `--pair` instead. Bowling is
 available this way but cannot yet be recorded: its pins settle differently
-on fresh launches. `--quick` reduces the Godot training corpus. Without
-`--compile` the recorder only saves input files.
+on fresh launches. Without `--compile` the recorder only saves input files.
+
+Use `--quick` only to preview a recording. It tries fewer alternate Godot
+inputs. A short rebuild can play the exact move that stopped an earlier
+cut and still lose many other moves. It starts from a fresh desktop
+process and does not inherit the previous module's coverage. Keep the
+original download until you have tested the new one.
 
 **Save inputs** downloads a small JSON file containing the buttons and
 mouse deltas from frame zero through the out point, the selection and a
@@ -217,8 +222,10 @@ visibility and rendering still need engine or game knowledge.
 
 ## Stress-test a finished slice
 
-Run the survey on a private build directory containing `cut.json` and
-`step.wasm`, before packing or sharing a cut:
+Use the private build directory that `scene.py` prints after **Reuse this
+build**, containing `cut.json` and `step.wasm`. The studio's temporary
+directory goes away after the download is packed. To retain a build from
+the studio, use its saved input file with `scene.py` and `marked`.
 
 ```sh
 python3 scripts/native/survey.py BUILD --save-miss first.json
