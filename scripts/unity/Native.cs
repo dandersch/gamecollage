@@ -9,20 +9,26 @@ using UnityEngine.SceneManagement;
 
 public static partial class Probe {
     [DllImport("checkpoint")] static extern void arm(IntPtr slot, IntPtr input, IntPtr observe);
-    static Component reader;
+    static Component reader, actionReader;
     static Camera eye;
     static Collider ground;
-    const int Capacity = 8, Stride = 12, CameraOffset = 2 + Capacity * Stride, Words = CameraOffset + 11;
+    const int Stride = 12;
+    static int CameraOffset, Words;
     static Collider[] shapes;
     static int count;
     static float h, v;
     static int origin, fixedSteps, updates, lateSteps;
     static int pass;
+    static int frame;
+    static readonly int action = int.Parse(Environment.GetEnvironmentVariable("CUT_SPACE") ?? "-1");
 
     [Serializable] class Stage {
         public float fov = eye.fieldOfView;
         public float ortho = eye.orthographic ? eye.orthographicSize : 0;
         public Vector3[] rim = Support(ground);
+        public Vector3 size = ground.bounds.size;
+        public Vector3 center = ground.bounds.center;
+        public Vector3[] bodies = Array.ConvertAll(shapes, s => s ? s.bounds.size : Vector3.zero);
         public float[] frame = new float[Words];
     }
 
@@ -31,15 +37,19 @@ public static partial class Probe {
         UnityEngine.Random.InitState(int.Parse(Environment.GetEnvironmentVariable("CUT_SEED")));
         shapes = null;
         reader = null;
+        frame = 0;
         new GameObject().AddComponent<Cut>();
     }
 
     public static float Horizontal(Component component) { reader = component; return h; }
     public static float Vertical(Component component) { reader = component; return v; }
+    public static bool aKey(Component component) { return Horizontal(component) < 0; }
+    public static bool dKey(Component component) { return Horizontal(component) > 0; }
+    public static bool spaceKey(Component component) { actionReader = component; return frame == action; }
 
     static void Track(Collider shape) {
-        if (!shape || (!shape.attachedRigidbody && !shape.isTrigger)) return;
-        if (count == Capacity) throw new InvalidOperationException("Collider buffer exhausted");
+        if (!shape || !shape.enabled || (!shape.attachedRigidbody && !shape.isTrigger)) return;
+        if (count == shapes.Length) throw new InvalidOperationException("Collider buffer exhausted");
         shapes[count++] = shape;
     }
 
@@ -52,14 +62,23 @@ public static partial class Probe {
         var controlled = reader.GetComponent<Collider>();
         RaycastHit hit;
         if (!controlled || !controlled.attachedRigidbody ||
-            !Physics.Raycast(controlled.bounds.center, Vector3.down, out hit) || !(hit.collider is MeshCollider))
-            throw new InvalidOperationException("Expected an axis reader on a body above a mesh");
+            !Physics.Raycast(controlled.bounds.center, Vector3.down, out hit))
+            throw new InvalidOperationException("Expected an input reader on a body above a collider");
         ground = hit.collider;
-        shapes = new Collider[Capacity];
+        // A compound body has one pose, even when it owns several colliders.
+        var all = new List<Collider> { controlled };
+        foreach (var shape in UnityEngine.Object.FindObjectsOfType<Collider>(true)) {
+            if (!shape.enabled) continue;
+            var body = shape.attachedRigidbody;
+            if (body ? !all.Exists(s => s.attachedRigidbody == body) : shape.isTrigger) all.Add(shape);
+        }
+        int capacity = Math.Max(8, all.Count);
+        CameraOffset = 2 + capacity * Stride;
+        Words = CameraOffset + 11;
+        if (Words > 1024) throw new InvalidOperationException("Scene exceeds exchange page");
+        shapes = new Collider[capacity];
         count = 0;
-        Track(controlled);
-        foreach (var shape in UnityEngine.Object.FindObjectsOfType<Collider>(true))
-            if (shape != controlled) Track(shape);
+        foreach (var shape in all) Track(shape);
     }
 
     public static unsafe void SetAxes(float* io) {
@@ -98,7 +117,7 @@ public static partial class Probe {
     // native loopConditionFunction on the FixedUpdate group.
     static bool Keep(ref PlayerLoopSystem system, ref IntPtr first) {
         if (system.subSystemList == null) {
-            var name = system.type.Name;
+            var name = system.type?.Name ?? "";
             if (name == "WaitForLastPresentationAndUpdateTime") {
                 first = system.updateFunction;
                 return true;
@@ -116,16 +135,16 @@ public static partial class Probe {
     }
 
     class Cut : MonoBehaviour {
-        const int StartFrame = 186;
-        int frame;
+        readonly int StartFrame = int.Parse(Environment.GetEnvironmentVariable("CUT_FRAME") ?? "186");
         IntPtr timeSlot;
         string route = Environment.GetEnvironmentVariable("CUT_INPUT");
         string lightingDir = Environment.GetEnvironmentVariable("CUT_LIGHTING");
         string[] warmups = Environment.GetEnvironmentVariable("CUT_WARMUP")?.Split(',') ?? new string[0];
         BinaryWriter writer;
 
-        void FixedUpdate() {
-            ++fixedSteps;
+        void FixedUpdate() { ++fixedSteps; }
+
+        void NextInput() {
             var keys = writer != null ? route : pass < warmups.Length ? warmups[pass] : null;
             int index = frame + 1 - StartFrame;
             if (keys == null || index < 0 || index >= keys.Length) return;
@@ -139,7 +158,6 @@ public static partial class Probe {
         unsafe void LateUpdate() {
             ++frame; ++lateSteps;
             if (frame < StartFrame - 6) return;
-            var io = stackalloc float[Words];
             if (frame == StartFrame - 6) {
                 Discover();
                 if (route == null && pass == warmups.Length) {
@@ -149,14 +167,18 @@ public static partial class Probe {
                     PlayerLoop.SetPlayerLoop(loop);
                 }
             }
+            var io = stackalloc float[Words];
             // Compile the delayed spawn, pickup trigger and sample paths
             // before freezing Mono. Reference players run the default loop.
             if (pass < warmups.Length) {
+                NextInput();
                 if (frame >= StartFrame) Observe(io);
                 if (frame == StartFrame + warmups[pass].Length - 1) {
                     h = v = 0;
                     pass++;
-                    SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
+                    var restart = Environment.GetEnvironmentVariable("CUT_RESTART");
+                    if (restart != null) actionReader.SendMessage(restart);
+                    else SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
                 }
                 return;
             }
@@ -166,6 +188,7 @@ public static partial class Probe {
                 if (route != null) {
                     if (lightingDir != null) Measure(lightingDir);
                     writer = new BinaryWriter(File.Create("reference.bin"));
+                    NextInput();
                     return;
                 }
                 io[0] = io[1] = 0;
@@ -180,6 +203,7 @@ public static partial class Probe {
                 if (lightingDir != null) Measure(lightingDir);
                 Observe(io);
                 for (int i = 2; i < Words; i++) writer.Write(io[i]);
+                NextInput();
                 if (io[3] < -.1f || frame == StartFrame + route.Length - 1) {
                     writer.Close();
                     writer = null;

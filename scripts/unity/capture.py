@@ -45,7 +45,7 @@ def unpack(recipe, archive, root):
         run('unar', '-quiet', '-no-directory', '-output-directory', root, archive)
     player = root / recipe['player']
     player.chmod(0o700)
-    return player, root / (player.stem + '_Data/Managed')
+    return player, player.parent / (player.stem + '_Data/Managed')
 
 
 def capture(recipe, archive, out, graphics, gpu=False):

@@ -15,6 +15,32 @@ class Instrument {
                 foreach (var op in method.Body.Instructions.ToArray()) {
                     var call = op.Operand as MethodReference;
                     if (call == null) continue;
+                    // The cut has no mixer thread. Consume the arguments without
+                    // submitting clips to the player-owned audio queue.
+                    if (call.FullName == "System.Void UnityEngine.AudioSource::PlayOneShot(UnityEngine.AudioClip,System.Single)") {
+                        op.OpCode = OpCodes.Pop;
+                        op.Operand = null;
+                        il.InsertAfter(op, il.Create(OpCodes.Pop));
+                        il.InsertAfter(op, il.Create(OpCodes.Pop));
+                        continue;
+                    }
+                    // The new Input System compiles Keyboard.current.<key>.isPressed
+                    // to three calls. Keep the first instruction as a branch target.
+                    if (call.DeclaringType.FullName == "UnityEngine.InputSystem.Keyboard" && call.Name == "get_current" &&
+                        op.Next?.Operand is MethodReference key && op.Next.Next?.Operand is MethodReference read &&
+                        key.DeclaringType.FullName == call.DeclaringType.FullName && key.Name.StartsWith("get_") &&
+                        read.DeclaringType.FullName == "UnityEngine.InputSystem.Controls.ButtonControl" &&
+                        read.Name == "get_isPressed" && !method.IsStatic && type.BaseType?.FullName == "UnityEngine.MonoBehaviour") {
+                        var name = key.Name.Substring(4);
+                        if (!hooks.ContainsKey(name)) continue;
+                        op.OpCode = OpCodes.Ldarg_0;
+                        op.Operand = null;
+                        op.Next.OpCode = OpCodes.Nop;
+                        op.Next.Operand = null;
+                        op.Next.Next.OpCode = OpCodes.Call;
+                        op.Next.Next.Operand = hooks[name];
+                        Console.WriteLine("{0}: {1}", method.FullName, name);
+                    }
                     if (call.DeclaringType.FullName == "UnityEngine.Object" && call.Name == "Instantiate" &&
                         call is GenericInstanceMethod && ((GenericInstanceMethod)call).GenericArguments[0].FullName == "UnityEngine.GameObject") {
                         var copy = il.Create(OpCodes.Dup);

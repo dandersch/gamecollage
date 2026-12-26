@@ -4,6 +4,9 @@ Copyright (c) 2024 Mohammad Ghaderi
 Kapara v0.0.5 (managed gameplay) · https://github.com/gioragutt/unity-kapara-game
 Copyright (c) 2018 Giora Guttsait
 
+Bowling 3D v1.0.0 (gameplay) · https://github.com/for5en/unity-bowling-3d
+Copyright (c) 2026 for5en
+
 Three.js · https://github.com/mrdoob/three.js
 Copyright © 2010-2025 three.js authors
 

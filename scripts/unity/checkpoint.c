@@ -15,8 +15,8 @@ static void *root;
 static struct timespec now;
 static int guest;
 
-// The desktop player uses the OS clock. Only the copy running inside
-// Unicorn/Wasm sees a deterministic clock instead of the kernel vDSO.
+// Only the lifted loop and its same-process CPU reference use the private
+// clock. Fresh desktop players use the OS clock throughout.
 int clock_gettime(clockid_t id, struct timespec *out) {
     if (!guest) return syscall(SYS_clock_gettime, id, out);
     *out = now;
@@ -63,6 +63,19 @@ static void checkpoint(void) {
     fprintf(f, "%p %p %x\n", frame, __builtin_thread_pointer(), _mm_getcsr());
     fclose(f);
     raise(SIGSTOP);
+    // Resume this exact scene on the CPU. A fresh launch may already have
+    // different contact caches before the first controllable frame.
+    FILE *route = fopen("axes.bin", "rb");
+    if (route) {
+        float io[1024] = {0};
+        FILE *out = fopen("desktop.bin", "wb");
+        if (!out) _exit(1);
+        while (fread(io, sizeof(float), 2, route) == 2) {
+            frame(io);
+            if (fwrite(io, sizeof io, 1, out) != 1) _exit(1);
+        }
+        if (ferror(route) || fclose(out)) _exit(1);
+    }
     _exit(0);
 }
 
