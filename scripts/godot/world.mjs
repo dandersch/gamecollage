@@ -27,54 +27,86 @@ function geometry(buffers) {
   return mesh;
 }
 
-export async function blaster(renderer, stage) {
-  const world = new T.Scene(), foreground = new T.Scene();
+export async function worldView(renderer, stage) {
+  const world = new T.Scene();
   const camera = new T.PerspectiveCamera(stage.fov, 1, .05, 100);
-  const item = new T.PerspectiveCamera(stage.itemFov, 1, .01, 12);
   const loader = new T.TextureLoader();
   async function texture(png) {
     const map = await loader.loadAsync('data:image/png;base64,' + png);
     map.colorSpace = T.SRGBColorSpace;
     return map;
   }
-  world.background = await texture(stage.sky);
-  world.background.mapping = T.EquirectangularReflectionMapping;
-  world.backgroundIntensity = .37;
-  world.backgroundRotation.y = -Math.PI / 2;
-  const atlas = await texture(stage.atlas);
-  atlas.flipY = false;
-  atlas.magFilter = atlas.minFilter = T.NearestFilter;
-  const material = new T.MeshLambertMaterial({map:atlas});
+  if (stage.sky) {
+    world.background = await texture(stage.sky);
+    world.background.mapping = T.EquirectangularReflectionMapping;
+    // The separate weapon viewport uses a daylight panorama. The scene
+    // camera maps the sky through Godot's filmic exposure instead.
+    world.backgroundIntensity = stage.weapons ? .37 : .044;
+    world.backgroundRotation.y = -Math.PI / 2;
+  } else world.background = new T.Color('#' + stage.background);
+  const textures = await Promise.all((stage.textures ?? [stage.atlas]).map(texture));
+  for (const atlas of textures) {
+    atlas.flipY = false;
+    atlas.magFilter = atlas.minFilter = T.NearestFilter;
+  }
+  const materials = new Map();
+  function material({map, color = 'ffffff'}) {
+    const key = `${map}:${color}`;
+    if (!materials.has(key)) materials.set(key, new T.MeshLambertMaterial({
+      color:'#' + color, map:textures[stage.atlas ? 0 : map] ?? null,
+    }));
+    return materials.get(key);
+  }
   const meshes = stage.mesh.map(geometry);
   // Approximate the compatibility renderer's exposure and indirect light.
   // The weapon viewport gets its own fill, independent of the world sun.
-  const ambient = new T.AmbientLight('#' + stage.ambient, 5);
-  const fill = new T.DirectionalLight(0xf6edff, 4.5);
+  const ambient = new T.AmbientLight('#' + stage.ambient, stage.weapons ? 5 : 3);
+  const fill = new T.DirectionalLight(stage.weapons ? 0xf6edff : 0xe1edff, stage.weapons ? 4.5 : 3);
   fill.position.set(0,1,0);
   world.add(fill);
-  const light = new T.DirectionalLight(0xfffaff, 6.5);
-  light.position.fromArray(stage.light).multiplyScalar(32);
-  foreground.add(new T.HemisphereLight(0xe4ecff, 0x85879a, 3.4));
+  const light = new T.DirectionalLight(stage.weapons ? 0xfffaff : 0xeaf6ff, stage.weapons ? 6.5 : 9.5);
+  const direction = new T.Vector3().fromArray(stage.light).multiplyScalar(32);
+  light.position.copy(direction);
   light.castShadow = true;
   Object.assign(light.shadow.camera, {left:-18, right:18, top:18, bottom:-18, near:1, far:64});
   light.shadow.camera.updateProjectionMatrix();
   light.shadow.mapSize.set(1024, 1024);
   light.shadow.normalBias = .025;
-  world.add(ambient, light);
+  world.add(ambient, light, light.target);
   const moving = [];
-  for (const {id, matrix, slot} of stage.world) {
-    const node = new T.Mesh(meshes[id], material);
-    place(node, matrix);
+  for (const part of stage.world) {
+    const node = new T.Mesh(meshes[part.id], material(part));
+    if (part.matrix) place(node, part.matrix);
     node.castShadow = node.receiveShadow = true;
-    if (slot !== undefined) moving[slot] = node;
+    if (part.slot !== undefined) moving.push({node, slot:part.slot});
     world.add(node);
   }
+  function draw(pose, aspect, base) {
+    for (const {node, slot} of moving) place(node, pose, base + slot*12);
+    camera.aspect = aspect;
+    camera.zoom = Math.min(1, aspect);
+    camera.updateProjectionMatrix();
+    const shadows = renderer.shadowMap.enabled;
+    renderer.shadowMap.enabled = true;
+    renderer.render(world, camera);
+    renderer.shadowMap.enabled = shadows;
+  }
+  if (!stage.weapons) return ({pose}, aspect) => {
+    camera.fov = pose[6];
+    place(camera, pose, 9);
+    light.target.position.fromArray(pose, 3);
+    light.position.copy(light.target.position).add(direction);
+    draw(pose, aspect, 21);
+  };
   // The first-person model lives in a separate viewport with its own FOV.
+  const foreground = new T.Scene();
+  const item = new T.PerspectiveCamera(stage.itemFov, 1, .01, 12);
+  foreground.add(new T.HemisphereLight(0xe4ecff, 0x85879a, 3.4));
   const weapons = stage.weapons.map(({parts}) => {
     const group = new T.Group();
-    for (const {id, matrix} of parts) {
-      const part = new T.Mesh(meshes[id], material);
-      place(part, matrix);
+    for (const model of parts) {
+      const part = new T.Mesh(meshes[model.id], material(model));
+      place(part, model.matrix);
       group.add(part);
     }
     foreground.add(group);
@@ -92,11 +124,8 @@ export async function blaster(renderer, stage) {
   return ({pose}, aspect) => {
     camera.position.fromArray(pose, 9);
     camera.rotation.set(pose[12], pose[13], pose[14], 'YXZ');
-    camera.aspect = aspect;
     // Keep the first target in view on portrait screens. Anchor the item
     // viewport at the bottom right without stretching the weapon.
-    camera.zoom = Math.min(1, aspect);
-    camera.updateProjectionMatrix();
     const h = Math.min(1, aspect), w = Math.max(1.6*h, aspect);
     item.setViewOffset(w, h, w-aspect, h-1, aspect, 1);
     if (weapon !== pose[4]) {
@@ -106,7 +135,6 @@ export async function blaster(renderer, stage) {
     }
     const hand = 15 + stage.enemies*3;
     place(weapons[weapon], pose, hand);
-    moving.forEach((node, i) => place(node, pose, hand + (i+1)*12));
     for (const node of effects) node.visible = false;
     for (let i = hand + (moving.length+1)*12, j = 0; i < pose.length; i += 15, j++) {
       const type = pose[i], sprite = sprites[type][pose[i+1]];
@@ -117,10 +145,7 @@ export async function blaster(renderer, stage) {
       if (node.parent !== scene) scene.add(node);
       place(node, pose, i+3);
     }
-    const shadows = renderer.shadowMap.enabled;
-    renderer.shadowMap.enabled = true;
-    renderer.render(world, camera);
-    renderer.shadowMap.enabled = shadows;
+    draw(pose, aspect, hand+12);
     renderer.autoClear = false;
     renderer.clearDepth();
     renderer.render(foreground, item);

@@ -39,14 +39,14 @@
   .squash #jump span {margin-left:9px}
   .squash #play {background:#77f6da;box-shadow:0 5px 0 #2aaca8,0 8px 22px #1f0f3c73}
   .squash #play:hover {background:#b9ffed}
-  .blaster h1 {text-shadow:0 3px 0 #162841,0 1px 8px #14203588}
+  .blaster h1,.world h1 {text-shadow:0 3px 0 #162841,0 1px 8px #14203588}
   .blaster h1 em,.blaster .wave span {color:#ffdc73}
-  .blaster .wave,#vitals {background:#14233ee8;padding:6px 14px;border-radius:13px;color:#fff;font-variant-numeric:tabular-nums}
-  .blaster .wave b {font-size:23px}
+  .blaster .wave,.world .wave,#vitals {background:#14233ee8;padding:6px 14px;border-radius:13px;color:#fff;font-variant-numeric:tabular-nums}
+  .blaster .wave b,.world .wave b {font-size:23px}
   #vitals {position:absolute;left:3%;top:max(80px,calc(env(safe-area-inset-top) + 58px));display:flex;gap:14px}
   #health {color:#89ffe0}
   #crosshair {position:absolute;left:50%;top:50%;width:44px;transform:translate(-50%,-50%);pointer-events:none;filter:drop-shadow(0 1px 2px #15233d)}
-  .blaster .keys span {color:white;text-shadow:0 1px 4px #071332,0 1px 6px #071332}
+  .blaster .keys span,.world .keys span {color:white;text-shadow:0 1px 4px #071332,0 1px 6px #071332}
   .blaster #combat {flex-direction:row}
   .blaster #combat span {order:0;margin:0 5px 0 0}
   .blaster #combat button {width:44px}
@@ -186,7 +186,11 @@
     #vitals {left:auto;right:3%;top:66px;font-size:12px;gap:8px;padding:8px}
     .blaster .wave {top:66px;padding:5px 8px}
     .blaster .wave b {font-size:18px}
-    .blaster #swap {font-size:12px;gap:4px}
+    .blaster #swap,.world #swap {font-size:12px;gap:4px}
+    .world h1 {font-size:clamp(15px,4vw,26px)}
+    .world #swap {padding:0 8px}
+    .world .wave {left:auto;right:3%;top:max(66px,calc(env(safe-area-inset-top) + 52px));transform:none;padding:5px 10px}
+    .world .wave b {font-size:18px}
     p {max-width:90%}
   }
   @media(max-height:540px) and (min-width:550px) {

@@ -46,7 +46,7 @@ export async function play(data, load, save) {
   const trainer = document.querySelector('meta[name=trainer]');
   for (const cut of [data].flat()) {
     const {fov, rim, frame} = cut.stage;
-    const packed = cut.game === 'squash' || cut.game === 'blaster';
+    const packed = Array.isArray(cut.stage.actions);
     const update = packed ? actors : observe;
     if (cut.game === 'bowling') cut.snapshot.down = 0;
     if (!packed) cut.snapshot.entities = {camera:{fov, rim, parent:'focus', scripts:{}}, focus:{scripts:{}}};
@@ -140,7 +140,7 @@ export async function play(data, load, save) {
     function step(mask) {
       if (state.pending) {
         // A press and release between physics steps still gets one tick.
-        if (game === 'squash' || game === 'blaster') mask = (mask | state.pending) >>> 0;
+        if (stage.actions) mask = (mask | state.pending) >>> 0;
         else mask ||= state.pending;
         state.pending = 0;
       }
@@ -160,7 +160,10 @@ export async function play(data, load, save) {
     function accept(mask, frame) {
       state.tick++;
       source.update(state, frame, stage, disposed ? undefined : sound);
-      if (game === 'squash') {
+      if (stage.slots !== undefined) {
+        if (lost(frame)) state.over = 'You fell off the course.';
+        else if (state.tick === ticks) state.over = stage.counter ? `Final score: ${state.score}` : 'End of clip';
+      } else if (game === 'squash') {
         if (lost(frame)) state.over = `Caught! ${state.score} stomp${state.score === 1 ? '' : 's'}.`;
         else if (state.tick === ticks) state.over = `Time up! ${state.score} stomps.`;
       } else if (game === 'blaster') {
