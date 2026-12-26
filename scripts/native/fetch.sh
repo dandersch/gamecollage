@@ -31,10 +31,10 @@ extras=(libsdl2-dev)
 if [[ $arch == amd64 ]]; then
   version=1.6.0+git20180603-3
   games+=(neverball=$version+b1 neverputt=$version+b1 openmrac=1.2-3 openmrac-data=1.1-5
-          libgl1-mesa-dri libegl1)
+          simutrans=124.3-2 simutrans-pak64=121.0-1 libgl1-mesa-dri libegl1)
   extras+=(libopenal-dev chocolate-doom-dbgsym=3.1.0-1 sopwith-dbgsym=2.8.0-1
-           neverball-dbgsym=$version+b1 neverputt-dbgsym=$version+b1)
-  sources+=(neverball=$version openmrac=1.2-3 openmrac-data=1.1-5)
+           neverball-dbgsym=$version+b1 neverputt-dbgsym=$version+b1 simutrans-dbgsym=124.3-2 valgrind libc6-dbg)
+  sources+=(neverball=$version openmrac=1.2-3 openmrac-data=1.1-5 simutrans=124.3-2 simutrans-pak64=121.0-1)
 fi
 "${apt[@]}" --download-only --no-install-recommends -y install "${games[@]}"
 (cd apt/cache/archives && "${apt[@]}" download "${extras[@]}")

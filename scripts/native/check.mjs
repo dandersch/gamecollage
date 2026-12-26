@@ -54,10 +54,11 @@ function collect(game) {
 function probe(game, plan) {
   let frames = 0;
   for (const [until, mask] of plan) {
-    while (!game.ended && game.ticks < state.ticks + until) {
+    while (!game.ended && (until === null || game.ticks < state.ticks + until)) {
       game.step(mask);
       game.submission; // Include the host's final framebuffer read.
       frames++;
+      if (until === null) break; // Exactly one frame, regardless of clock granularity.
     }
   }
   return frames;
@@ -73,7 +74,17 @@ if (mode === "explore") {
   const gaps = [];
   for (let i = 0; i <= n + 32; i++) {
     const plan = [];
-    if (i <= n) {
+    if (state.pointer && i) {
+      // One click or key tap per burst, separated by release frames.
+      // A sustained SDL key does not generate OS auto-repeat events.
+      const [left, top, right, bottom] = state.pointer;
+      for (let t = 0; t < 4000; t += 250) {
+        const x = left + random(right - left), y = top + random(bottom - top);
+        const key = i <= n ? i - 1 : random(n);
+        const mask = i <= n || random(3) === 0 ? 1 << key : (0x80000000 | x << 15 | y) >>> 0;
+        plan.push([null, mask], [t + 250, 0]);
+      }
+    } else if (i <= n) {
       plan.push([90000, i ? 1 << (i - 1) : 0]);
     } else {
       for (let t = 0; t < 15000;) {

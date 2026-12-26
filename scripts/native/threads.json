@@ -1,0 +1,43 @@
+{
+  "games": {
+    "Simutrans": {
+      "binary": "usr/games/simutrans",
+      "packages": ["simutrans", "simutrans-data", "simutrans-pak64"],
+      "args": ["-set_basedir", "/usr/share/games/simutrans", "-threads", "3", "-screensize", "640x480", "-screen_scale", "100", "-objects", "pak/", "-nosound", "-nomidi", "-lang", "en", "-load", "coast", "-use_hw", "-debug", "0"],
+      "threads": { "cpus": 3, "workers": 4 },
+      "settings": {
+        ".simutrans/save/coast.sve": { "copy": "usr/share/games/simutrans/pak/scenario/pharmacy-max/pharmacy-max.sve" }
+      },
+      "keys": { "W": 82, "S": 81, "A": 80, "D": 79, "X": 41 },
+      "pointer": [0, 32, 640, 464],
+      "hint": "Click grass to raise land · Tap WASD to pan · X dismiss",
+      "observe": [["_ZN7karte_t5worldE", 32, 4225, "memberPointer"], ["simview.cc:_ZL2ka", 8, 24, "object"], "simview.cc:_ZL18num_threads_paused"],
+      "train": [
+        [[3, ""], [1, {"click":[408,360]}], [4, ""], [1, {"click":[470,360]}], [4, ""], [1, {"click":[120,150]}], [4, ""], [1, {"click":[294,239]}], [4, ""], [1, "X"], [2, ""], [2, "A"], [2, "D"], [2, ""], [2, "D"], [2, ""], [2, "W"], [2, "S"], [172, ""]],
+        [[2, [[2, "D"], [2, ""]]], [3, [[2, "W"], [2, ""]]], [7, [[2, "A"], [2, ""]]], [3, [[2, "S"], [2, ""]]], [3, ""]],
+        [[34, [[1, "W"], [2, ""]]], [34, [[1, "S"], [2, ""]]], [36, [[1, "A"], [2, ""]]], [72, [[1, "D"], [2, ""]]], [90, ""]],
+        [[6, [[1, {"click":[410,370]}], [3, ""]]], [1, {"click":[320,240]}], [340, ""]],
+        [[2, {"click":[410,370]}], [3, ""], [2, {"click":[390,370]}], [5, ""], [1, {"click":[475,350]}], [3, ""], [1, {"click":[399,317]}], [2, ""], [1, {"click":[311,235]}], [2, ""], [1, {"click":[48,74]}], [3, ""], [1, "X"], [2, ""], [3, {"click":[123,149]}], [4, ""], [1, {"click":[100,210]}], [30, ""]]
+      ],
+      "test": [
+        [[2, "D"], [3, ""], [1, {"click":[410,345]}], [6, ""], [3, "W"], [10, ""]],
+        [[8, ""], [1, {"click":[104,145]}], [10, ""], [1, {"click":[147,153]}], [1, ""], [1, {"click":[480,383]}], [5, "A"], [5, "S"], [108, ""]]
+      ]
+    }
+  },
+  "pairs": [
+    {
+      "id": "land-and-roll", "title": "Land and roll",
+      "scenes": [
+        {
+          "id": "coast", "game": "Simutrans", "title": "Land reclamation",
+          "args": [], "approach": [[106, ""], [1, "X"], [1, ""], [1, "X"], [1, ""], [1, {"text":"u"}], [4, ""]],
+          "goal": "Raise five corners on the grassy shore", "metric": ["_ZN7karte_t5worldE", 0, 1, "sum-i8"], "target": -4187,
+          "route": [{"click":[416,390],"ticks":4}, {"click":[450,390],"ticks":4}, {"click":[480,390],"ticks":4},
+                    {"click":[510,390],"ticks":4}, {"click":[540,390],"axis":0,"target":-4187}]
+        },
+        { "id": "bank-turn", "from": "opengl.json" }
+      ]
+    }
+  ]
+}

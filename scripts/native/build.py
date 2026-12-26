@@ -172,7 +172,7 @@ def scene_build(linux, dest, game, scene, arch):
     (out / 'data/licenses.txt').write_text('\n\n'.join(notices))
     return dict(id=name, title=scene['title'], game=scene['game'], entry=name, hint=state['hint'], portable=True,
                 sound=openal or bool(state.get('effects')), goal=scene['goal'], axis=0, target=scene['target'],
-                route=[dict(keys=scene['action'], axis=0, target=scene['target'])])
+                route=scene['route'] if 'route' in scene else [dict(keys=scene['action'], axis=0, target=scene['target'])])
 
 
 def main():
