@@ -5,6 +5,35 @@ using Mono.Cecil;
 using Mono.Cecil.Cil;
 
 class Instrument {
+    // Find literal movement axes throughout the assembly, leaving mouse
+    // axes and unrelated controls alone. Pass the reading component instead
+    // of the literal so the probe can discover the controlled body at runtime.
+    static void NativeInputs(ModuleDefinition original, System.Collections.Generic.Dictionary<string, MethodReference> hooks) {
+        foreach (var type in original.GetTypes()) {
+            foreach (var method in type.Methods.Where(m => m.HasBody)) {
+                var il = method.Body.GetILProcessor();
+                foreach (var op in method.Body.Instructions.ToArray()) {
+                    var call = op.Operand as MethodReference;
+                    if (call == null) continue;
+                    if (call.DeclaringType.FullName == "UnityEngine.Object" && call.Name == "Instantiate" &&
+                        call is GenericInstanceMethod && ((GenericInstanceMethod)call).GenericArguments[0].FullName == "UnityEngine.GameObject") {
+                        var copy = il.Create(OpCodes.Dup);
+                        il.InsertAfter(op, copy);
+                        il.InsertAfter(copy, il.Create(OpCodes.Call, hooks["Spawn"]));
+                    }
+                    if (call.FullName != "System.Single UnityEngine.Input::GetAxis(System.String)" ||
+                        op.Previous.OpCode != OpCodes.Ldstr || method.IsStatic || type.BaseType?.FullName != "UnityEngine.MonoBehaviour") continue;
+                    var axis = (string)op.Previous.Operand;
+                    if (axis != "Horizontal" && axis != "Vertical") continue;
+                    op.Previous.OpCode = OpCodes.Ldarg_0;
+                    op.Previous.Operand = null;
+                    op.Operand = hooks[axis];
+                    Console.WriteLine("{0}: {1}", method.FullName, axis);
+                }
+            }
+        }
+    }
+
     static void Main(string[] args) {
         var original = ModuleDefinition.ReadModule(args[0]);
         var probe = ModuleDefinition.ReadModule(args[1]).GetType("Probe");
@@ -22,6 +51,12 @@ class Instrument {
 
         var begin = original.GetType(args[4]).Methods.Single(m => m.Name == "Start");
         begin.Body.GetILProcessor().InsertBefore(begin.Body.Instructions[0], Instruction.Create(OpCodes.Call, hooks["Begin"]));
+        var output = Path.Combine(Path.GetDirectoryName(args[1]), Path.GetFileName(args[0]));
+        if (hooks.ContainsKey("SetAxes")) {
+            NativeInputs(original, hooks);
+            original.Write(output);
+            return;
+        }
         foreach (var end in args.Skip(7)) {
             var split = end.LastIndexOf('.');
             var method = original.GetType(end.Substring(0, split)).Methods.Single(m => m.Name == end.Substring(split+1));
@@ -31,14 +66,6 @@ class Instrument {
             il.InsertBefore(first, il.Create(OpCodes.Call, hooks["End"]));
         }
         foreach (var type in args[5].Split(',').Select(original.GetType)) {
-            // Native lifting needs only the input seam. Keep forces and
-            // callbacks intact, including their original call conventions.
-            if (hooks.ContainsKey("SetAxes")) {
-                foreach (var op in type.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions))
-                    if ((op.Operand as MethodReference)?.FullName == "System.Single UnityEngine.Input::GetAxis(System.String)")
-                        op.Operand = hooks["GetAxis"];
-                continue;
-            }
             foreach (var nested in type.NestedTypes) {
                 foreach (var move in nested.Methods.Where(m => m.Name == "MoveNext")) {
                     var il = move.Body.GetILProcessor();
@@ -83,6 +110,6 @@ class Instrument {
                 }
             }
         }
-        original.Write(Path.Combine(Path.GetDirectoryName(args[1]), Path.GetFileName(args[0])));
+        original.Write(output);
     }
 }

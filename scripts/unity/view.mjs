@@ -56,7 +56,7 @@ function deck(rim) {
 export function view(renderer, initial) {
   const scene = new T.Scene();
   const objects = Object.values(initial.entities);
-  const {rim} = objects.find(e => e.rim.length);
+  const {rim} = objects.find(e => e.rim?.length);
   const floor = rim[0].y;
   const cameraData = objects.find(e => e.fov);
   const camera = new T.PerspectiveCamera(cameraData.fov, 1, .1, 200);
@@ -110,7 +110,7 @@ export function view(renderer, initial) {
     }
     for (const e of Object.values(entities)) {
       if (e.prefab || !e.active || (!e.radius && !e.trigger)) continue;
-      const you = !!e.scripts.PlayerController;
+      const you = e.controlled || !!e.scripts.PlayerController;
       if (!models.has(e.id)) {
         const ball = e.trigger ? mesh(scene, diamond, e.tag === 'Potion' ? potion : gold) :
           mesh(scene, sphere, you ? player : enemy);
@@ -129,7 +129,7 @@ export function view(renderer, initial) {
       spot.position.set(x + radius*.18, floor+.012, -z + radius*.08);
       spot.scale.set(radius*1.08, radius*.95, 1);
       if (you) {
-        const powered = e.scripts.PlayerController.hasPowerUp;
+        const powered = e.scripts.PlayerController?.hasPowerUp;
         halo.visible = spot.visible; halo.position.set(x, floor+.035, -z);
         halo.scale.setScalar(radius * (powered ? 1.95 : 1.42));
         halo.material.color.setHex(powered ? 0xffce46 : 0x83fbff);

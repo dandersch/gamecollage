@@ -1,27 +1,32 @@
+// Two input axes, eight collider slots, the camera pose and phase counters.
+export const stride = 12, camera = 2 + stride * 8;
+
 // The only host call is a diagnostic trap for paths outside this slice.
 export function start(module) {
-  const {memory, io, step} = new WebAssembly.Instance(module, {host: {
+  const {memory, io, step, wakes} = new WebAssembly.Instance(module, {host: {
     miss(address) { throw new RangeError(`Uncaptured address 0x${address.toString(16)}`); },
   }}).exports;
-  const state = new Float32Array(memory.buffer, io.value, 43);
+  const state = new Float32Array(memory.buffer, io.value, camera + 11);
   let tick = 0;
-  return keys => {
+  function advance(keys) {
     state[0] = (keys & 1) - (keys >> 1 & 1);
     state[1] = (keys >> 2 & 1) - (keys >> 3 & 1);
     step();
     ++tick;
     // The cut runs at the game's fixed rate. A skipped phase can leave
     // plausible poses for several frames, so check each callback directly.
-    if (state[24] !== tick || state[25] !== tick || state[26] !== tick || state[27] !== tick)
-      throw Error(`Unity frame ${tick}: unexpected callback counts ${state.slice(24,28)}`);
+    if (state.subarray(-4).some(n => n !== tick))
+      throw Error(`Unity frame ${tick}: unexpected callback counts ${state.slice(-4)}`);
     return state;
-  };
+  }
+  advance.wakes = wakes;
+  return advance;
 }
 
 export const fallen = frame => frame[3] < -.1;
 
 export function compare(module, references) {
-  let playable = 0;
+  let playable = 0, wakes = 0;
   for (const [name, {keys, states}] of Object.entries(references)) {
     const advance = start(module);
     for (let i = 0; i < keys.length; i++) {
@@ -35,6 +40,9 @@ export function compare(module, references) {
       playable++;
       if (fallen(frame)) break;
     }
+    if (!advance.wakes.value) throw Error(`${name}: worker never ran`);
+    wakes += advance.wakes.value;
   }
+  console.log(`${wakes} completed Unity worker handoffs`);
   return playable;
 }

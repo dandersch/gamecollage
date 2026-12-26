@@ -18,9 +18,11 @@ from build import package
 sys.path.insert(0, str(SRC.parent / 'native'))
 from sparse import SYS_FUTEX, WAIT_PRIVATE, Trace
 
-TICKS = 150
+TICKS = 350
 ROUTES = dict(impact='0'*TICKS, escape='5'*TICKS, reverse='8'*TICKS,
-              pickup=':'*68 + '6'*82,
+              pickup=':'*68 + '6'*82 + '0'*(TICKS-150), wave='5'*150 + '0'*(TICKS-150),
+              giant='5'*150 + '0'*90 + '4'*(TICKS-240),
+              powered=':'*75 + '0'*19 + '1'*79 + '6'*57 + '0'*33 + '5'*72 + '8'*15,
               # Alternating directions reaches a rarely taken array growth path.
               reversal='4'*25 + '8'*21 + '5'*4 + '0'*19 + '1'*3 + '0'*3 +
                        '1'*12 + '0'*12 + ':'*12 + '0'*9 + ':'*3 + '0'*27,
@@ -71,7 +73,7 @@ def lift(out, root, pid):
     worker = job_worker(pid)
     trace = Trace(*entry, None, worker)
     wasm = out / 'step.wasm'
-    routes = [key*TICKS for key in '01245689:'] + [ROUTES['reversal'], ROUTES['pickup']]
+    routes = [key*TICKS for key in '01245689:'] + [ROUTES[k] for k in ('reversal', 'pickup', 'wave', 'powered', 'giant')]
     # Graze either side of the rotating trigger. Ordinary random steering
     # rarely gets close enough to exercise these contact tests.
     approaches = [':'*turn + '6'*(TICKS-turn) for turn in range(60, 81)]
@@ -134,18 +136,29 @@ def capture(out):
         run('gcc', '-O2', '-shared', '-fPIC', '-o', root / 'libcheckpoint.so', SRC / 'checkpoint.c')
         run('mcs', '-target:library', '-unsafe', '-nostdlib', '-noconfig',
             *(f'-r:{lib}/{name}.dll' for name in ['mscorlib', 'System', 'UnityEngine.CoreModule',
-                                                  'UnityEngine.PhysicsModule', 'UnityEngine.JSONSerializeModule', 'netstandard']),
-            f'-out:{lib}/Probe.dll', SRC / 'Native.cs', SRC / 'Support.cs')
+                                                  'UnityEngine.PhysicsModule', 'UnityEngine.JSONSerializeModule',
+                                                  'UnityEngine.ImageConversionModule', 'netstandard']),
+            f'-out:{lib}/Probe.dll', SRC / 'Native.cs', SRC / 'Support.cs', SRC / 'Lighting.cs')
         run('mcs', f'-r:{CECIL}', f'-out:{root}/instrument.exe', SRC / 'Instrument.cs')
         run('mono', root / 'instrument.exe', root / dll, lib / 'Probe.dll',
-            *spec['menu'], spec['begin'], 'InputHandler', '')
+            *spec['menu'], spec['begin'])
         log = out / 'unity.log'
         cmd = [player, '-batchmode', '-nographics', '-job-worker-count', '1', '-logFile', log]
         # Select libc's SSE paths instead of machine-dependent AVX memcpy.
-        env = dict(HOME=root, XDG_RUNTIME_DIR=root, PATH='/usr/bin:/bin', LD_LIBRARY_PATH=root,
+        env = dict(HOME=root, XDG_RUNTIME_DIR=root, PATH='/usr/bin:/bin', LD_LIBRARY_PATH=root, CUT_SEED=str(spec['seed']),
                    GLIBC_TUNABLES='glibc.cpu.hwcaps=-AVX512F,-AVX512VL,-AVX2,-AVX,-ERMS,-SSSE3,-AVX_Fast_Unaligned_Load')
+        with tempfile.TemporaryDirectory(dir=root) as home:
+            run('xvfb-run', '-a', 'timeout', '-k', '2', '60', player, '-batchmode', '-force-glcore',
+                '-screen-width', '640', '-screen-height', '400', '-screen-fullscreen', '0', '-job-worker-count', '1',
+                '-logFile', log, cwd=root, stdout=subprocess.DEVNULL,
+                env=dict(env, HOME=home, CUT_LIGHTING=home, CUT_INPUT=ROUTES['wave']))
+            if 'Exception:' in log.read_text():
+                raise ValueError(log)
+            (out / 'lighting.jsonl').write_bytes((Path(home) / 'lighting.jsonl').read_bytes())
+            (root / 'reference.bin').unlink()
         with subprocess.Popen(cmd, cwd=root, stdout=subprocess.DEVNULL,
-                              env=dict(env, LD_PRELOAD=root / 'libcheckpoint.so', CUT_WARMUP=ROUTES['pickup'])) as p:
+                              env=dict(env, LD_PRELOAD=root / 'libcheckpoint.so',
+                                       CUT_WARMUP=ROUTES['powered'] + ',' + ROUTES['giant'])) as p:
             try:
                 deadline = time.monotonic() + 12
                 while time.monotonic() < deadline:
@@ -157,7 +170,7 @@ def capture(out):
                     time.sleep(.02)
                 else:
                     raise TimeoutError(log)
-                (out / 'stage.jsonl').write_bytes((root / 'stage.jsonl').read_bytes())
+                (out / 'stage.json').write_bytes((root / 'stage.json').read_bytes())
                 lift(out, root, p.pid)
                 p.send_signal(signal.SIGCONT)
                 if p.wait(timeout=10):
@@ -166,27 +179,30 @@ def capture(out):
                 if p.poll() is None:
                     p.kill()
         references = {}
+        words = len(json.loads((out / 'stage.json').read_text())['frame']) - 2
         for name, route in ROUTES.items():
             with tempfile.TemporaryDirectory(dir=root) as home:
                 run(*cmd, cwd=root, env=dict(env, HOME=home, CUT_INPUT=route), timeout=15, stdout=subprocess.DEVNULL)
             result = (root / 'reference.bin').read_bytes()
-            if len(result) != len(route) * 41 * 4 or 'Exception:' in log.read_text():
+            states = list(struct.iter_unpack(f'<{words}I', result))
+            if not states or len(states) > len(route) or 'Exception:' in log.read_text():
                 raise ValueError(log)
-            references[name] = dict(keys=route, states=list(struct.iter_unpack('<41I', result)))
+            if len(states) < len(route) and struct.unpack_from('<f', result, len(result)-words*4+4)[0] >= -.1:
+                raise ValueError('Unexpected end of native recording')
+            references[name] = dict(keys=route[:len(states)], states=states)
             (root / 'reference.bin').unlink()
         (out / 'references.json').write_text(json.dumps(references))
         run('node', SRC / 'native-check.mjs', out / 'step.wasm', out / 'references.json')
 
 
 def bundle(out):
-    stage, blue, red, shot = map(json.loads, (out / 'stage.jsonl').read_text().splitlines())
-    entities = dict(camera=dict(fov=stage['fov'], parent='focus', rim=stage['rim'], scripts={}),
-                    focus=dict(yaw=0, scripts={}),
-                    player=dict(blue, active=True, id='player', scripts=dict(PlayerController={})),
-                    enemy=dict(red, active=True, id='enemy', scripts={}),
-                    projectile=dict(shot, active=True, id='projectile', scripts={}),
-                    pickup=dict(active=False, id='pickup', trigger=True, scale=dict(x=1), scripts={}))
-    data = dict(game='native', ticks=TICKS, snapshot=dict(tick=0, inputs=[], dt=.02, entities=entities))
+    stage = json.loads((out / 'stage.json').read_text())
+    lighting, *surfaces = map(json.loads, (out / 'lighting.jsonl').read_text().splitlines())
+    lighting['surfaces'] = surfaces
+    inputs = [ord(key)-48 for key in ROUTES['wave'][:240]]
+    data = dict(game='native', ticks=TICKS, lighting=lighting, stage=stage,
+                extra=dict(tick=len(inputs), inputs=inputs),
+                snapshot=dict(tick=0, inputs=[], dt=.02))
     package(out, json.dumps(data), 'native-play.mjs', out / 'step.wasm')
 
 

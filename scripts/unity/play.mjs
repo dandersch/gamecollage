@@ -3,6 +3,7 @@ import {view} from './view.mjs';
 import {runner} from './runner.mjs';
 import {capturedView} from './graphics.mjs';
 import {gpuView} from './gpu.mjs';
+import {litView} from './lighting.mjs';
 
 export async function mount(data, save, restore) {
   const $ = selector => document.querySelector(selector);
@@ -19,8 +20,9 @@ export async function mount(data, save, restore) {
   let canvas = $('canvas');
   const renderer = new WebGLRenderer({canvas, alpha:true, antialias:true});
   const slots = [data].flat().map(cut => ({cut, start:cut.saved ?? cut.snapshot}));
-  for (const slot of slots) if (slot.cut.graphics || slot.cut.gpu) {
-    slot.original = slot.cut.gpu ? await gpuView(slot.cut) : await capturedView(renderer, slot.cut);
+  for (const slot of slots) if (slot.cut.graphics || slot.cut.gpu || slot.cut.lighting) {
+    slot.original = slot.cut.lighting ? await litView(renderer, slot.cut) :
+      slot.cut.gpu ? await gpuView(slot.cut) : await capturedView(renderer, slot.cut);
     slot.draw = slot.original;
   }
   let slot, cut, game, start, racing, running = false, then, elapsed, audio;
@@ -37,7 +39,7 @@ export async function mount(data, save, restore) {
   function refresh() {
     const state = game.state;
     const objects = Object.values(state.entities);
-    const player = objects.find(e => e.scripts.PlayerController || e.scripts.PlayerMovement);
+    const player = objects.find(e => e.controlled || e.scripts.PlayerController || e.scripts.PlayerMovement);
     const atCut = state.tick === start.tick;
     const info = {scene:cut.game, tick:state.tick, atCut, position:player?.position, running, over:!!state.over};
     if (window.Clip) {
@@ -54,7 +56,8 @@ export async function mount(data, save, restore) {
         start === cut.extra ? 'Drift left, then tap right at the bend.' : 'Tap left or right to slip through the gaps.';
     } else if (cut.game === 'native') {
       $('#number').textContent = ((cut.ticks - state.tick) * state.dt).toFixed(2);
-      hint = state.over || 'Keep the blue ball on the island for three seconds.';
+      info.wakes = game.wakes.value;
+      hint = state.over || (start === cut.extra ? 'Two new rivals. Stay on the island!' : 'Keep the marked ball on the island.');
     } else {
       const fields = player.scripts.PlayerController;
       info.wave = state.entities[fields.spawnManager].scripts.SpawnManager.WaveNumber;
@@ -107,9 +110,10 @@ export async function mount(data, save, restore) {
       canvas.replaceWith(next);
       canvas = next;
     }
-    $('main').classList.toggle('original', original);
+    $('main').classList.toggle('original', original && !cut.lighting);
+    $('main').classList.toggle('sampled', original && !!cut.lighting);
     $('#look').hidden = !slot.original;
-    $('#look').textContent = original ? 'Remix' : 'Original';
+    $('#look').textContent = original ? 'Remix' : cut.lighting ? 'Unity light' : 'Original';
   }
   function switchTo(next) {
     // Park the live PhysX scene, including its warm contact caches.
@@ -129,7 +133,7 @@ export async function mount(data, save, restore) {
     $('.keys div:last-child').hidden = racing;
     $('#cuts').replaceChildren();
     for (const [name, label] of [['snapshot', racing ? 'First gates' : cut.game === 'native' ? 'Native · Second hit' : 'First clash'],
-      ['extra', racing ? 'Slalom' : 'Power play'], ['saved', 'Saved']]) {
+      ['extra', racing ? 'Slalom' : cut.game === 'native' ? 'Wave 2' : 'Power play'], ['saved', 'Saved']]) {
       if (!cut[name]) continue;
       const button = document.createElement('button');
       button.textContent = label; button.dataset.start = name;
