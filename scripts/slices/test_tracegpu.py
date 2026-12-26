@@ -88,7 +88,7 @@ int main(void) {
     assert(w && SDL_GL_CreateContext(w));
     GLuint p = glCreateProgram();
     const char *src[] = {
-        "#version 330\n layout(location=0) in vec2 xy; void main(){gl_Position=vec4(xy,0,1);}",
+        "#version 330\n layout(location=0) in vec2 blob; void main(){gl_Position=vec4(blob,0,1);}",
         "#version 330\n uniform sampler2D a[2]; out vec4 c; void main(){"
         "c=vec4(texture(a[0],vec2(0)).r,texture(a[1],vec2(0)).r,0,1);}"};
     for (int i = 0; i < 2; i++) {

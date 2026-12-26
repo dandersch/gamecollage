@@ -12,6 +12,14 @@ static void *allocate(size_t n) {
     return p;
 }
 
+static size_t image_size(int w, int h, int d, int bytes) {
+    size_t size;
+    if (w <= 0 || h <= 0 || d <= 0 || __builtin_mul_overflow(w, h, &size) ||
+        __builtin_mul_overflow(size, d, &size) || __builtin_mul_overflow(size, bytes, &size))
+        fail("invalid image size");
+    return size;
+}
+
 static void blob(const void *p, size_t n) {
     long pos = ftell(binary);
     if (pos < 0 || fwrite(p, 1, n, binary) != n) fail("saving GPU bytes");
@@ -88,8 +96,8 @@ static void frame_end(int x, int y, int w, int h) {
             w = view[2]; h = view[3];
             if (view[0] || view[1] || integer(GL_READ_FRAMEBUFFER_BINDING)) fail("expected full window viewport");
         }
-        if (x || y || w <= 0 || h <= 0) fail("expected full frame readback");
-        size_t size = (size_t)w * h * 4;
+        if (x || y) fail("expected full frame readback");
+        size_t size = image_size(w, h, 1, 4);
         void *pixels = allocate(size);
         REAL(glReadPixels)(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         fprintf(frames, "[\"end\",%d,%d,%d,", integer(GL_READ_FRAMEBUFFER_BINDING), w, h);
@@ -175,16 +183,16 @@ static void frame_texture(int unit, GLenum key) {
             int lum = (integer(GL_CONTEXT_PROFILE_MASK) & GL_CONTEXT_COMPATIBILITY_PROFILE_BIT) &&
                       level(first, mip, GL_TEXTURE_LUMINANCE_SIZE);
             if (level(first, mip, GL_TEXTURE_DEPTH_SIZE)) fail("depth input has no producing pass");
-            size_t bytes = (size_t)w * h * d * (hdr ? 8 : 4);
-            GLubyte *pixels = allocate(bytes * faces);
+            size_t total = image_size(w, h, d, faces * (hdr ? 8 : 4));
+            GLubyte *pixels = allocate(total);
             for (int i = 0; i < faces; i++) {
                 if (level(first + i, mip, GL_TEXTURE_WIDTH) != w || level(first + i, mip, GL_TEXTURE_HEIGHT) != h)
                     fail("incomplete cube map");
-                glGetTexImage(first + i, mip, GL_RGBA, hdr ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE, pixels + i * bytes);
+                glGetTexImage(first + i, mip, GL_RGBA, hdr ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE, pixels + i * (total / faces));
             }
-            if (lum && !hdr) for (size_t i = 0; i < bytes * faces; i += 4) pixels[i+1] = pixels[i+2] = pixels[i];
+            if (lum && !hdr) for (size_t i = 0; i < total; i += 4) pixels[i+1] = pixels[i+2] = pixels[i];
             fprintf(frames, "%s[%d,%d,%d,%d,", mip ? "," : "", w, h, d, hdr);
-            blob(pixels, bytes * faces);
+            blob(pixels, total);
             free(pixels);
             fputc(']', frames);
             if (w == 1 && h == 1 && d == 1) break;

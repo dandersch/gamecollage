@@ -119,6 +119,10 @@ def pack(folder, output, selected):
 
     def intern(obj):
         if isinstance(obj, list):
+            # The last field of these commands is a map of shader names,
+            # not a reference, even when an input is called "blob".
+            if obj and obj[0] in ('draw', 'link'):
+                return [intern(v) for v in obj[:-1]] + [obj[-1]]
             return [intern(v) for v in obj]
         if isinstance(obj, dict) and 'blob' in obj:
             return blobs.setdefault(read(obj), len(blobs))
