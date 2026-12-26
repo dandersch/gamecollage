@@ -3,8 +3,8 @@ import struct
 import unittest
 
 from build import slice_image
+from lift import PAGE
 from record import read_image
-from rv64 import PAGE
 
 
 class MemoryImageTest(unittest.TestCase):

@@ -11,13 +11,14 @@ import struct
 import subprocess
 import tarfile
 
+from lift import PAGE, Program
 from record import HERE, build_recorder, masks, record
 import rv64
 
 
 def slice_image(image, tags, text_start, text_end):
     """Keep accessed pages and one neighbor on each side within the same mapping."""
-    page = rv64.PAGE
+    page = PAGE
     result = bytearray()
     pos = total = touched = kept = 0
     while pos < len(image):
@@ -47,21 +48,19 @@ def slice_image(image, tags, text_start, text_end):
     return result, touched, kept, total
 
 
-def compile_slice(program, base, regs, state, image, work, out):
-    code, blocks, _, _ = program
+def compile_slice(program, state, image, work, out):
     tags = (work / 'coverage.bin').read_bytes()
-    start, end = min(code), code[max(code)][2]
-    hits = {pc for pc in blocks if tags[rv64.COVER + (pc - start) // 2]}
-    keep = rv64.closure(program, hits)
-    packed, touched, pages, total = slice_image(image, tags, base + start, base + end)
+    hits, keep = program.closure(tags)
+    base = program.data_base
+    packed, touched, pages, total = slice_image(image, tags, base + program.start, base + program.end)
     data = out / 'data'
     data.mkdir(parents=True, exist_ok=True)
-    rv64.lift(program, base, regs, data / 'game.wasm', keep)
+    program.lift(data / 'game.wasm', keep)
     (data / 'state.bin').write_bytes(packed)
-    state['slice'] = dict(hit=len(hits), kept=len(keep), blocks=len(blocks),
+    state['slice'] = dict(hit=hits, kept=len(keep), blocks=len(program.blocks),
                           touched=touched, pages=pages, mapped=total)
     (out / 'scene.json').write_text(json.dumps(state))
-    print(f'{len(hits)} observed blocks → {len(keep)}/{len(blocks)} retained, {pages}/{total} pages', flush=True)
+    print(f'{hits} observed blocks → {len(keep)}/{len(program.blocks)} retained, {pages}/{total} pages', flush=True)
 
 
 def scene_build(linux, dest, game, scene, arch):
@@ -74,25 +73,25 @@ def scene_build(linux, dest, game, scene, arch):
     plan = dict(game, args=game['args'] + scene['args'], approach=scene['approach'])
     binary, base, regs, state, image = record(linux / 'root', dest / 'private/capture.so', plan, work, arch)
     (work / 'snapshot.bin').unlink()
-    program = rv64.read(binary)
+    program = Program(rv64, binary, base, regs, state['regions'])
     state.update(scene=name, game=scene['game'], title=scene['title'], hint=game['hint'] + ' · P pause · R retry',
                  playing=game.get('playing'), metric=scene['metric'],
                  cut=len(masks(scene['approach'], list(game['keys']))),
                  binary=sha256(binary.read_bytes()).hexdigest())
     (work / 'scene.json').write_text(json.dumps(dict(state, profile=True)))
     (work / 'data/state.bin').write_bytes(image)
-    rv64.lift(program, base, regs, work / 'data/game.wasm')
+    program.lift(work / 'data/game.wasm')
     check = ['node', HERE / 'check.mjs']
     subprocess.run([*check, work, work, 'profile', str(len(game['train']))], check=True, timeout=120)
 
     # A full replay adds every missing dependency on each failed probe.
     # Rebuild once and demand a clean rerun, then open the native holdouts.
-    compile_slice(program, base, regs, state, image, work, out)
+    compile_slice(program, state, image, work, out)
     subprocess.run([*check, out, work, 'explore'], check=True, timeout=240)
     gaps = work / 'gaps.json'
     if gaps.exists():
         gaps.rename(work / 'repaired.json')
-        compile_slice(program, base, regs, state, image, work, out)
+        compile_slice(program, state, image, work, out)
         subprocess.run([*check, out, work, 'explore'], check=True, timeout=240)
         if gaps.exists():
             raise ValueError(f'{name}: incomplete repair, see {gaps}')
@@ -136,7 +135,7 @@ def main():
     root = HERE.parents[1]
     with tarfile.open(site / 'native-source.tar', 'w') as archive:
         for name in ['build.py', 'capture.c', 'check.mjs', 'fetch.sh', 'index.html', 'play.mjs',
-                     'present.S', 'record.py', 'runtime.mjs', 'rv64.py']:
+                     'lift.py', 'present.S', 'record.py', 'runtime.mjs', 'rv64.py']:
             archive.add(HERE / name, f'scripts/native/{name}')
         archive.add(args.recipe, 'scripts/native/scenes.json')
         for name in ['scripts/slices/blocks.mjs', 'scripts/slices/compose.mjs', 'web/bridge.js', 'web/slices',

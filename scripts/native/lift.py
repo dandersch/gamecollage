@@ -1,0 +1,146 @@
+"""Recover the block graph and lower a live Linux executable to WebAssembly."""
+
+import re
+import struct
+import subprocess
+
+from record import MEMORY_MB
+
+
+# The first MiB is private to the translation: one tag per memory page,
+# then a profiling hit byte per basic block, independent of instruction size.
+PAGE = 4096
+COVER = (MEMORY_MB << 20) // PAGE
+
+
+def section(binary, name):
+    sections = subprocess.check_output(['readelf', '-SW', binary], text=True)
+    match = re.search(rf' {re.escape(name)}\s+PROGBITS\s+(\w+)\s+(\w+)\s+(\w+)', sections)
+    if not match:
+        return 0, b''
+    addr, offset, size = (int(x, 16) for x in match.groups())
+    with open(binary, 'rb') as f:
+        f.seek(offset)
+        return addr, f.read(size)
+
+
+def relocations(binary):
+    text = subprocess.check_output(['readelf', '-Wr', binary], text=True)
+    return {int(p, 16): int(v, 16) for p, v in re.findall(
+        r'([0-9a-f]+)\s+\w+\s+R_\w+_RELATIVE\s+([0-9a-f]+)', text)}
+
+
+def imports(text):
+    return {int(pc, 16): name for pc, name in re.findall(r'([0-9a-f]+) <(\w+)@plt>:', text)}
+
+
+class Program:
+    def __init__(self, isa, binary, base, regs, regions):
+        self.isa, self.base, self.regs, self.regions = isa, base, regs, regions
+        self.data_base = base
+        for lo, hi, dst in regions:
+            if lo <= base < hi:
+                self.data_base = dst + base - lo
+        code, self.end, self.imports, exits, references = isa.decode(binary)
+        self.code, self.start = code, min(code)
+        # Unwind ranges also find address-taken functions with no direct caller.
+        frames = subprocess.check_output(['readelf', '-wf', binary], text=True)
+        entries = {int(pc, 16) for pc in re.findall(r' FDE .* pc=(\w+)\.\.', frames)}
+        for targets in exits.values():
+            entries.update(targets)
+
+        # A switch can enter in the middle of an otherwise straight-line block.
+        # GCC emits tables of signed 32-bit displacements from their own base.
+        ro, data = section(binary, '.rodata')
+        callbacks = {}
+        for pc, target in references.items():
+            if target in code:
+                callbacks[pc] = [target]
+            elif ro <= target < ro + len(data):
+                table = []
+                for i in range(target - ro, len(data) - 3, 4):
+                    dest = target + struct.unpack_from('<i', data, i)[0]
+                    if dest not in code:
+                        break
+                    table.append(dest)
+                if len(table) >= 2:
+                    callbacks[pc] = table
+            entries.update(callbacks.get(pc, ()))
+
+        # Exits list all known successors, including call continuations. A
+        # split at a callback or branch target adds a fall-through edge too.
+        self.blocks, self.edges = {}, {}
+        entry = None
+        for pc in code:
+            if entry is None or pc in entries:
+                if entry is not None:
+                    self.edges[entry].append(pc)
+                entry = pc
+                self.blocks[entry], self.edges[entry] = [], []
+            self.blocks[entry].append(pc)
+            self.edges[entry].extend(callbacks.get(pc, ()))
+            if pc in exits:
+                self.edges[entry].extend(exits[pc])
+                entry = None
+        if regs[1] - base not in self.blocks or COVER + len(self.blocks) > 0x100000:
+            raise ValueError('Invalid resume point or too many blocks')
+
+    def closure(self, tags):
+        pending = [pc for i, pc in enumerate(self.blocks) if tags[COVER + i]]
+        hits, keep = len(pending), set()
+        while pending:
+            pc = pending.pop()
+            if pc in keep or pc not in self.blocks:
+                continue
+            keep.add(pc)
+            pending.extend(self.edges[pc])
+        return hits, keep
+
+    def lift(self, path, keep=None):
+        profile = keep is None
+        if profile:
+            keep = self.blocks.keys()
+        if self.regs[1] - self.base not in keep:
+            raise ValueError('Cut lost its resume point')
+        used = sorted({p for entry in keep for p in self.edges[entry] if p in self.imports})
+        module = ['(module', '(type $block (func))',
+                  '(import "host" "unsupported" (func $unsupported (param i32)))',
+                  '(import "host" "missing" (func $missing (param i32)))',
+                  '(import "host" "high" (func $high (param i64 i64) (result i64)))']
+        for target in used:
+            if self.imports[target] != 'SDL_RenderPresent':
+                module.append(f'(import "lib" "{self.imports[target]}" (func $api{target} {self.isa.ABI}))')
+        # Direct jumps become tail calls. Returns, switch tables and function
+        # pointers use a table indexed by instruction address, never a JS loop.
+        mark = '(i32.store8 (local.get $tag) (i32.const 2))' if profile else ''
+        step = self.isa.ALIGN
+        module.append(f'''
+        (memory (export "memory") {MEMORY_MB * 16})
+        (table {(self.end - self.start) // step} funcref)
+        (global $pc (export "pc") (mut i32) (i32.const {self.regs[1] & 0xffffffff}))
+        (func $run (export "frame")
+          (return_call_indirect (type $block)
+            (i32.shr_u (i32.sub (global.get $pc) (i32.const {(self.base + self.start) & 0xffffffff}))
+                       (i32.const {step.bit_length() - 1}))))
+        (func $page (param $p i32) (local $tag i32)
+          (local.set $tag (i32.shr_u (local.get $p) (i32.const 12)))
+          (if (i32.eqz (i32.load8_u (local.get $tag))) (then (call $missing (local.get $p))))
+          {mark})
+        (func $addr (param $p i32) (param $limit i32) (result i32)
+          (call $page (local.get $p))
+          (if (i32.gt_u (i32.and (local.get $p) (i32.const 4095)) (local.get $limit))
+            (then (call $page (i32.add (local.get $p) (i32.const 4096)))))
+          (local.get $p))''')
+        module.extend(self.isa.prelude(self, used))
+        for i, entry in enumerate(self.blocks):
+            if entry not in keep:
+                continue
+            index = (entry - self.start) // step
+            module.append(f'(elem (i32.const {index}) $b{entry}) (func $b{entry} {self.isa.LOCALS}')
+            if profile:
+                module.append(f'(i32.store8 (i32.const {COVER + i}) (i32.const 1))')
+            module.extend(self.isa.block(self, entry, keep))
+            module.append(')')
+        module.append(')')
+        subprocess.run(['wat2wasm', '--enable-tail-call', '-', '-o', path],
+                       input='\n'.join(module), text=True, check=True)
