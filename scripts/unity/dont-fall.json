@@ -1,0 +1,21 @@
+{
+  "url": "https://github.com/MohammadGhaderi0/Don-t-fall/releases/download/v1.1/Don.t.Fall.Linux.zip",
+  "sha256": "0f2dd6a281fb01e70c4226f4037563335be8cd2166f1ddccb074fd5c02ef853d",
+  "player": "Don't Fall",
+  "menu": ["MainMenu", "PlayGame"],
+  "begin": "SpawnManager",
+  "scripts": {
+    "SpawnManager": ["Update"],
+    "PlayerController": ["Update", "OnCollisionEnter", "OnTriggerEnter"],
+    "InputHandler": ["Update"],
+    "EnemyController": ["Start", "Update"],
+    "YRotate": ["Update"]
+  },
+  "seed": 41,
+  "frame": 25,
+  "routes": {
+    "impact": [[160, 0]],
+    "edge": [[180, 4]],
+    "turn": [[40, 5], [35, 4], [40, 10], [25, 0]]
+  }
+}

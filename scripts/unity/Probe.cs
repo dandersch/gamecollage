@@ -1,0 +1,178 @@
+// Compiled against the player's own managed libraries, never the Unity editor.
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using UnityEngine;
+using Object = UnityEngine.Object;
+
+public static class Probe {
+    [Serializable] class Field {
+        public int id;
+        public string name, script, kind;
+        public float value;
+        public int[] refs;
+    }
+    [Serializable] class Entity {
+        public int id, parent;
+        public string name, tag, shape;
+        public Vector3 position, scale, velocity, angular, center, size;
+        public Quaternion rotation;
+        public float mass, drag, angularDrag, maxSpin, friction, staticFriction, bounce, radius, fov;
+        public Vector3[] rim;
+        public bool trigger, active, prefab;
+    }
+    [Serializable] class Scene {
+        public float dt, fixedDt, bounceThreshold, contactOffset;
+        public Vector3 gravity;
+        public UnityEngine.Random.State random;
+    }
+    [Serializable] class Sample {
+        public int frame;
+        public string type, tag;
+        public Vector3 position, velocity, force;
+    }
+    static string Env(string key) { return Environment.GetEnvironmentVariable(key); }
+    static readonly string dir = Env("CUT_DIR");
+    static readonly int cut = int.Parse(Env("CUT_FRAME"));
+    static readonly string route = Env("CUT_INPUT");
+    static readonly HashSet<string> types = new HashSet<string>(Env("CUT_TYPES").Split(','));
+    static int last = -1, frame = -1;
+    static float h, v;
+    static StreamWriter trace;
+
+    public static void Begin() {
+        Time.captureDeltaTime = Time.fixedDeltaTime;
+        UnityEngine.Random.InitState(int.Parse(Env("CUT_SEED")));
+        trace = new StreamWriter(Path.Combine(dir, "trace.jsonl"));
+    }
+
+    static int Reference(object value, Queue<GameObject> pending) {
+        var go = value as GameObject;
+        if (value is Component) go = ((Component)value).gameObject;
+        if (!go) return 0;
+        pending.Enqueue(go);
+        return go.GetInstanceID();
+    }
+
+    // Measure support under the balls rather than exporting a Unity mesh.
+    static Vector3[] Support(Collider shape) {
+        var points = new Vector3[36];
+        var origin = shape.bounds.center;
+        origin.y = shape.bounds.max.y + 1;
+        for (int i = 0; i < points.Length; i++) {
+            var direction = Quaternion.Euler(0, i * 360f / points.Length, 0) * Vector3.right;
+            float lo = 0, hi = shape.bounds.size.magnitude;
+            for (int j = 0; j < 20; j++) {
+                var mid = (lo + hi) / 2;
+                RaycastHit hit;
+                if (shape.Raycast(new Ray(origin + direction * mid, Vector3.down), out hit, 1.01f)) {
+                    lo = mid;
+                    points[i] = hit.point;
+                } else hi = mid;
+            }
+        }
+        return points;
+    }
+
+    static void Snapshot() {
+        var scene = new Scene { dt = Time.deltaTime, fixedDt = Time.fixedDeltaTime,
+            bounceThreshold = Physics.bounceThreshold, contactOffset = Physics.defaultContactOffset,
+            gravity = Physics.gravity, random = UnityEngine.Random.state };
+        var lines = new List<string> { JsonUtility.ToJson(scene) };
+        var seen = new HashSet<int>();
+        var pending = new Queue<GameObject>();
+        foreach (var c in Object.FindObjectsOfType<Collider>()) pending.Enqueue(c.gameObject);
+        foreach (var c in Object.FindObjectsOfType<MonoBehaviour>())
+            if (types.Contains(c.GetType().FullName)) pending.Enqueue(c.gameObject);
+        pending.Enqueue(Camera.main.gameObject);
+        while (pending.Count > 0) {
+            var go = pending.Dequeue();
+            if (!seen.Add(go.GetInstanceID())) continue;
+            var t = go.transform;
+            var e = new Entity { id = go.GetInstanceID(), name = go.name, tag = go.tag,
+                position = t.position, rotation = t.rotation, scale = t.lossyScale,
+                active = go.activeSelf, prefab = !go.scene.IsValid(), parent = Reference(t.parent, pending) };
+            var camera = go.GetComponent<Camera>();
+            if (camera) e.fov = camera.fieldOfView;
+            var body = go.GetComponent<Rigidbody>();
+            if (body) {
+                e.mass = body.mass; e.drag = body.drag; e.angularDrag = body.angularDrag;
+                e.velocity = body.velocity; e.angular = body.angularVelocity; e.maxSpin = body.maxAngularVelocity;
+            }
+            var shape = go.GetComponent<Collider>();
+            if (shape) {
+                e.shape = shape.GetType().Name; e.trigger = shape.isTrigger;
+                var mat = shape.sharedMaterial;
+                e.friction = mat ? mat.dynamicFriction : 0.6f;
+                e.staticFriction = mat ? mat.staticFriction : 0.6f;
+                e.bounce = mat ? mat.bounciness : 0;
+                var ball = shape as SphereCollider;
+                if (ball) { e.radius = ball.radius; e.center = ball.center; }
+                var box = shape as BoxCollider;
+                if (box) { e.size = box.size; e.center = box.center; }
+                var mesh = shape as MeshCollider;
+                if (mesh) e.rim = Support(mesh);
+            }
+            lines.Add(JsonUtility.ToJson(e));
+            foreach (var c in go.GetComponents<MonoBehaviour>()) {
+                if (!c || !types.Contains(c.GetType().FullName)) continue;
+                foreach (var f in c.GetType().GetFields(BindingFlags.Instance | BindingFlags.DeclaredOnly |
+                                                      BindingFlags.Public | BindingFlags.NonPublic)) {
+                    var field = new Field { id = e.id, script = c.GetType().FullName, name = f.Name, kind = f.FieldType.Name };
+                    var value = f.GetValue(c);
+                    if (f.FieldType.IsPrimitive) field.value = Convert.ToSingle(value);
+                    else if (value is IList) {
+                        var list = (IList)value;
+                        field.refs = new int[list.Count];
+                        for (int i = 0; i < list.Count; i++) field.refs[i] = Reference(list[i], pending);
+                    } else field.refs = new[] { Reference(value, pending) };
+                    lines.Add(JsonUtility.ToJson(field));
+                }
+            }
+        }
+        File.WriteAllLines(Path.Combine(dir, "scene.jsonl"), lines.ToArray());
+    }
+
+    // Sample before the first selected Update, after the native physics step.
+    public static void Enter(MonoBehaviour script) {
+        if (last != Time.frameCount) {
+            last = Time.frameCount;
+            frame++;
+            if (frame == cut) Snapshot();
+            if (frame >= cut + route.Length) {
+                trace.Close();
+                Application.Quit();
+                return;
+            }
+            var key = frame < cut ? 0 : route[frame - cut] - '0';
+            h = Axis(h, (key & 1) - ((key >> 1) & 1));
+            v = Axis(v, ((key >> 2) & 1) - ((key >> 3) & 1));
+        }
+        if (frame < cut || frame >= cut + route.Length) return;
+        var body = script.GetComponent<Rigidbody>();
+        trace.WriteLine(JsonUtility.ToJson(new Sample { frame = frame - cut, type = script.GetType().FullName, tag = script.tag,
+            position = script.transform.position, velocity = body ? body.velocity : Vector3.zero }));
+    }
+    static float Axis(float previous, int target) {
+        return Mathf.MoveTowards(previous * target < 0 ? 0 : previous, target, 3 * Time.deltaTime);
+    }
+    public static float GetAxis(string name) { return name == "Horizontal" ? h : v; }
+    public static void Force(Rigidbody body, Vector3 force) {
+        if (frame >= cut && frame < cut + route.Length)
+            trace.WriteLine(JsonUtility.ToJson(new Sample { frame = frame - cut, type = body.tag, force = force }));
+        body.AddForce(force);
+    }
+    // Unity delivers contacts during physics, before the next Update.
+    static void Contact(string type, string tag, Vector3 force) {
+        if (frame >= cut && frame + 1 < cut + route.Length)
+            trace.WriteLine(JsonUtility.ToJson(new Sample { frame = frame + 1 - cut, type = type, tag = tag, force = force }));
+    }
+    public static void OnTriggerEnter(Collider c) { Contact("trigger", c.tag, Vector3.zero); }
+    public static void OnCollisionEnter(Collision c) { Contact("collision", c.gameObject.tag, Vector3.zero); }
+    public static void Impulse(Rigidbody body, Vector3 force, ForceMode mode) {
+        Contact("impulse", body.tag, force);
+        body.AddForce(force, mode);
+    }
+}
