@@ -3,6 +3,7 @@ import ctypes
 from functools import cache
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 from tempfile import TemporaryDirectory
@@ -200,7 +201,18 @@ class Trace:
             if i.flow_control in (Flow.NEXT, Flow.CONDITIONAL_BRANCH, Flow.CALL, Flow.INDIRECT_CALL):
                 edges.append(i.next_ip)
 
-    def lift(self, path):
+    def collect_reads(self, mask):
+        """Merge only the initial bytes read by an instrumented Wasm run."""
+        if len(mask) != len(self.pages) * PAGE:
+            raise ValueError('Read mask does not match the captured address space')
+        for j, addr in enumerate(sorted(self.pages)):
+            bits = int.from_bytes(mask[j*PAGE:(j+1)*PAGE], 'little')
+            if bits:
+                value = int.from_bytes(self.pages[addr], 'little') & bits
+                original = int.from_bytes(self.data.get(addr, b''), 'little')
+                self.data[addr] = (original | value).to_bytes(PAGE, 'little')
+
+    def lift(self, path, *, survey=False):
         self.decode()
         # Two full-width dictionaries. A PC and a page from unrelated
         # libraries may share all 32 low bits. Probe until an exact match
@@ -208,9 +220,10 @@ class Trace:
         pages = sorted(self.pages)
         offset = STOP + PAGE
         start = offset + sum(16 << (len(keys).bit_length() + 1) for keys in (self.blocks, pages))
+        space = len(pages)*PAGE
         module = ['(module (type $block (func))',
                   '(import "host" "miss" (func $miss (param i64)))',
-                  f'(memory (export "memory") {(start + len(pages)*PAGE + 65535)//65536})',
+                  f'(memory (export "memory") {(start + space*(2 if survey else 1) + 65535)//65536})',
                   f'(table {len(self.blocks)} funcref)']
         for name, keys, values in [('code', self.blocks, range(len(self.blocks))),
                                    ('page', pages, range(start, start + PAGE*len(pages), PAGE))]:
@@ -234,9 +247,22 @@ class Trace:
                 (br 0)) unreachable)''')
             offset += len(table)
         assert offset == start
-        for j, page in enumerate(pages):
-            if page in self.data and any(self.data[page]):
-                module.append(segment(start + j * PAGE, self.data[page]))
+        if survey:
+            # The authoring process supplies the complete original pages in
+            # memory, never in the deliverable. A parallel byte map records
+            # reads, including split loads and those before a later trap.
+            module.append(f'''(global (export "image") i32 (i32.const {start}))
+              (global (export "reads") i32 (i32.const {start+space}))
+              (func $read (param $p i64) (param $limit i32) (result i32) (local $at i32)
+                (local.set $at (call $ptr (local.get $p) (local.get $limit)))
+                (if (i32.ge_u (local.get $at) (i32.const {start})) (then
+                  (memory.fill (i32.add (local.get $at) (i32.const {space})) (i32.const 255)
+                    (i32.sub (i32.const 4096) (local.get $limit)))))
+                (local.get $at))''')
+        else:
+            for j, page in enumerate(pages):
+                if page in self.data and any(self.data[page]):
+                    module.append(segment(start + j * PAGE, self.data[page]))
         module.extend(amd64.prelude(self, [], [f'''
           (global $pc (export "pc") (mut i64) (i64.const 0))
           (global $budget (mut i32) (i32.const 0))
@@ -302,8 +328,12 @@ class Trace:
                 module.append(f'(return_call $b{i.next_ip})')
             module.append(')')
         module.append(')')
+        wat = '\n'.join(module)
+        if survey:
+            # Instrument guest loads only, not stores or the lookup tables.
+            wat = re.sub(r'(\(\w+\.load\w* \(call )\$ptr ', r'\1$read ', wat)
         subprocess.run(['wat2wasm', '--enable-tail-call', '-', '-o', path],
-                       input='\n'.join(module), text=True, check=True)
+                       input=wat, text=True, check=True)
 
 
 def segment(offset, data):

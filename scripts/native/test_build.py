@@ -41,6 +41,44 @@ class CodeSliceTest(unittest.TestCase):
             self.assertEqual(result.split(), ['131073', '131090', '131094'])
 
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
+    def test_wasm_survey_finds_untrained_reads_without_shipping_whole_pages(self):
+        from sparse import Trace
+        from survey import probe
+        # Every input takes the same code path. Only the byte offset changes.
+        # The new four-byte value spans two previously visited pages.
+        entry, table = 0x400000, 0x500000
+        pages = {
+            entry: b'\x48\xb8' + struct.pack('<Q', table) + bytes.fromhex('8b0f 8b0408 8907 c3'),
+            table: b'left private data'.ljust(PAGE-1, b'\0') + b'W',
+            table + PAGE: b'XYZ!more private data',
+        }
+        trace = Trace(entry, 0, 0x1f80, lambda a: pages[a].ljust(PAGE, b'\0'))
+        list(trace.train([struct.pack('<I', n) for n in (0, PAGE+9)]))
+        with TemporaryDirectory() as tmp:
+            wasm = Path(tmp) / 'step.wasm'
+            check = Path(tmp) / 'check.mjs'
+            check.write_text(f'''
+                import {{probe}} from '{Path(__file__).with_name('survey.mjs').resolve().as_uri()}';
+                import {{readFileSync}} from 'node:fs';
+                const module = new WebAssembly.Module(readFileSync(process.argv[2]));
+                probe(module, (mod, prepare) => {{
+                  const g = new WebAssembly.Instance(mod, {{host:{{miss() {{throw Error();}}}}}}).exports;
+                  prepare?.(g);
+                  const io = new Uint32Array(g.memory.buffer, g.io.value, 1);
+                  return n => {{ io[0] = n; g.step(); return io; }};
+                }}, () => false, ...process.argv.slice(4));
+            ''')
+            routes = [[PAGE-1], [PAGE+12, 0]]
+            trace.lift(wasm)
+            before = probe(check, routes, wasm=wasm)
+            full = probe(check, routes, trace=trace)
+            self.assertNotEqual(before, full)
+            trace.lift(wasm)
+            self.assertEqual(probe(check, routes, wasm=wasm), full)
+            self.assertEqual(trace.data[table][-1:] + trace.data[table+PAGE][:4], b'WXYZ\0')
+            self.assertNotIn(b'private data', wasm.read_bytes())
+
+    @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
     def test_sparse_step_bounds_a_spin_on_covered_code(self):
         from sparse import Trace
         # while (*io != 0) {}. The back edge is a known address even
