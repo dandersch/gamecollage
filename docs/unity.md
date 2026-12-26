@@ -146,12 +146,56 @@ Unity's capture interval through 10, 30, 20 and 40 ms produced 96 frames
 with 120 physics steps. Wasm matched the desktop player on all 96 frames,
 including 24 with zero fixed steps and 48 with two.
 
-This targets one Linux Unity version. Menu entry, scene startup, training
-routes, the cut frame and the fall threshold still belong to Don't Fall.
-Discovery assumes a single movement reader on a sphere above a mesh, the
-legacy input API and at most eight collider lifetimes. The cut ends at a
-fall or 350 ticks. New JIT compilation and unobserved branches can still
-stop the cut or read data the training runs missed.
+Don't Fall uses the legacy input API and eight collider slots. This cut
+ends at a fall or 350 ticks. New JIT compilation and unobserved branches
+can still stop the cut or read data the training runs missed.
+
+## Pair two native Unity versions
+
+[Bowling 3D v1.0.0](https://github.com/for5en/unity-bowling-3d/releases/tag/v1.0.0)
+uses Unity 6000.2.7f2 on Linux x86-64. To pair it with the Unity 2022
+cut above, build Don't Fall first, then run:
+
+```sh
+xvfb-run -a uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/unity/native.py --game bowling --pair
+node scripts/unity/verify-browser.mjs "file://$PWD/.cache/unity/bowling/site/index.html"
+```
+
+Open `.cache/unity/bowling/site/index.html`. Omit `--pair` to build
+Bowling alone. Unity 6 needs an X display for input even with `-nographics`.
+Keep these builds private for the same reasons as the Don't Fall cut.
+
+Press **Play** to roll straight. Tap **A/D** or **←/→** to queue a nudge
+for the highlighted beat. Holding repeats on subsequent beats. Each nudge
+presses the game's key for two physics steps. **F1** switches games,
+preserving both Wasm instances. **M** saves the active module and input
+history. Reopening a save replays that history, then accepts new input.
+
+The dispatcher discovery, worker scheduling and x86 compiler are shared.
+The probe also recognizes `Keyboard.current` reads of A, D and Space via
+the new Input System. It groups compound colliders by rigid body, giving
+the ball and ten pins eleven slots in the observation buffer. The
+[recipe](../scripts/unity/bowling.json) selects the menu, release timing,
+warmups and checkpoint. The game applies torque in `FixedUpdate` and its
+own physics resolves the contacts. The [new alley](../scripts/unity/bowling.mjs)
+uses the measured lane and live camera and body poses. The HUD estimates
+fallen pins using the game's height test. One-shot audio calls are muted.
+The original art, mixer, score screen and next throw are outside the cut.
+
+**Coverage is exhaustive only for these five beats.** Arbitrary key timing
+could reach untraced paths or spin in guest code. The compiler caps each
+step and the builder traces all 243 combinations of left, neutral and right
+from one stopped process. The HTML contains no reference trajectories.
+Chromium matched all 143 observed words on **41,310 frames** (170 per throw,
+3.4 seconds at 50 Hz) against the x86 emulator, with 412,607 worker handoffs.
+A save at tick 35 matched three different continuations with networking off.
+
+The build also resumes the stopped Linux player on the CPU for one straight
+throw. Fresh launches can settle the pins differently, so the comparison
+uses the same starting memory and filtered loop. All 170 frames matched.
+Three separate captures also matched their own CPU continuations for an
+early right tap, a late right tap and five left taps. These checks cover
+two Mono releases, not arbitrary Unity builds or IL2CPP.
 
 ## What crosses the engine boundary in the managed cuts
 

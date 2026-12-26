@@ -6,6 +6,11 @@ return without reloading.
 
 ## Extract a moment from a Unity release
 
+[Pair Bowling 3D with Don't Fall](docs/unity.md#pair-two-native-unity-versions).
+Curve a throw on five beats, press **F1** to switch from Unity 6 to Unity
+2022, then return to the same throw. Both Linux games run their own lifted
+frame loop and physics. Saving a moment keeps only the active game.
+
 [Lift Don't Fall's native simulation](docs/unity.md#lift-the-native-simulation).
 Keep the marked ball on the island for seven seconds or start in wave two.
 Unity's native frame loop and one job worker take turns in WebAssembly.
