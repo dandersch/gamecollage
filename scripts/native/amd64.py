@@ -142,6 +142,21 @@ def prelude(program, used, sparse=None):
     if program.fmod or sparse:
         yield '(global $st0 (mut f64) (f64.const 0)) (global $st1 (mut f64) (f64.const 0))'
 
+    if sparse:
+        # Sparse cuts have no arithmetic imports. Accumulate the two cross
+        # products separately so each 32-bit carry fits alongside a product.
+        yield '''(func $high (param $a i64) (param $b i64) (result i64)
+            (local $al i64) (local $ah i64) (local $bl i64) (local $bh i64) (local $cross i64)
+            (local.set $al (i64.and (local.get $a) (i64.const 4294967295)))
+            (local.set $ah (i64.shr_u (local.get $a) (i64.const 32)))
+            (local.set $bl (i64.and (local.get $b) (i64.const 4294967295)))
+            (local.set $bh (i64.shr_u (local.get $b) (i64.const 32)))
+            (local.set $cross (i64.add (i64.mul (local.get $ah) (local.get $bl))
+              (i64.shr_u (i64.mul (local.get $al) (local.get $bl)) (i64.const 32))))
+            (i64.add (i64.mul (local.get $ah) (local.get $bh))
+              (i64.add (i64.shr_u (local.get $cross) (i64.const 32))
+                (i64.shr_u (i64.add (i64.mul (local.get $al) (local.get $bh))
+                  (i64.and (local.get $cross) (i64.const 4294967295))) (i64.const 32)))))'''
     yield from sparse or address_space(program)
     yield '''(func $push (param $x i64)
         (global.set $r4 (i64.sub (global.get $r4) (i64.const 8)))
@@ -666,10 +681,12 @@ def instruction(p, i):
             (global.set $r2 (i64.shr_u (local.get $r) (i64.const 32)))
             (global.set $c (i64.ne (global.get $r2) (i64.const 0)))
             (global.set $o (global.get $c))'''
-    if op == M.MUL and width(i, 0) == 8 and not p.flags[i.ip]:
+    if op == M.MUL and width(i, 0) == 8:
         return f'''(local.set $b {operand(p, i, 0)})
             (global.set $r2 (call $high (global.get $r0) (local.get $b)))
-            (global.set $r0 (i64.mul (global.get $r0) (local.get $b)))'''
+            (global.set $r0 (i64.mul (global.get $r0) (local.get $b)))
+            (global.set $c (i64.ne (global.get $r2) (i64.const 0)))
+            (global.set $o (global.get $c))'''
     if op in (M.DIV, M.IDIV):
         return divide(p, i)
     if op == M.NOT:

@@ -65,6 +65,30 @@ class CodeSliceTest(unittest.TestCase):
             ''')
 
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
+    def test_sparse_unsigned_product_and_overflow(self):
+        from sparse import Trace
+        # mulq 8(%rdi); store RDX:RAX, carry and overflow in the exchange page.
+        code = bytes.fromhex('488b07 48f76708 488907 48895708 0f924710 0f904711 c3').ljust(PAGE, b'\0')
+        trace = Trace(0x40000000, 0, 0x1f80, lambda addr: code)
+        list(trace.train([bytes(18)]))
+        with TemporaryDirectory() as folder:
+            wasm = Path(folder) / 'multiply.wasm'
+            trace.lift(wasm)
+            subprocess.run(['node', '--input-type=module', '-', wasm], text=True, check=True, timeout=10, input='''
+                import assert from 'node:assert/strict';
+                import {readFileSync} from 'node:fs';
+                const mod = new WebAssembly.Module(readFileSync(process.argv[2]));
+                const g = new WebAssembly.Instance(mod, {host: {miss() { throw Error('miss'); }}}).exports;
+                const io = new BigUint64Array(g.memory.buffer, g.io.value, 3);
+                for (const [a,b] of [[1n<<63n,2n], [0xffffffffffffffffn,0xfffffffdffffffffn],
+                                    [0xffffffffn,0x100000001n], [5n,0n]]) {
+                    io.set([a,b,0n]); g.step();
+                    assert.equal(io[0] + (io[1]<<64n), a*b);
+                    assert.equal(io[2], a*b >> 64n ? 257n : 0n);
+                }
+            ''')
+
+    @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
     def test_sparse_worker_resumes_with_its_own_stack_and_tls(self):
         from sparse import Trace
         # Both stacks return from the same syscall stub. Each wake adds
