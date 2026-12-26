@@ -147,12 +147,13 @@ class CodeSliceTest(unittest.TestCase):
                 self.assertEqual(actual[at:at+16], expected[at:at+16])
 
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
-    def test_sparse_unsigned_product_and_overflow(self):
+    def test_sparse_product_and_overflow(self):
         from sparse import Trace
-        # mulq 8(%rdi); store RDX:RAX, carry and overflow in the exchange page.
-        code = bytes.fromhex('488b07 48f76708 488907 48895708 0f924710 0f904711 c3').ljust(PAGE, b'\0')
+        # Store both unsigned and signed RDX:RAX, carry and overflow.
+        code = bytes.fromhex('488b07 48f76708 48894718 48895720 0f924728 0f904729 '
+                             '488b07 48f76f08 488907 48895708 0f924710 0f904711 c3').ljust(PAGE, b'\0')
         trace = Trace(0x40000000, 0, 0x1f80, lambda addr: code)
-        list(trace.train([bytes(18)]))
+        list(trace.train([bytes(48)]))
         with TemporaryDirectory() as folder:
             wasm = Path(folder) / 'multiply.wasm'
             trace.lift(wasm)
@@ -161,12 +162,36 @@ class CodeSliceTest(unittest.TestCase):
                 import {readFileSync} from 'node:fs';
                 const mod = new WebAssembly.Module(readFileSync(process.argv[2]));
                 const g = new WebAssembly.Instance(mod, {host: {miss() { throw Error('miss'); }}}).exports;
-                const io = new BigUint64Array(g.memory.buffer, g.io.value, 3);
+                const io = new BigUint64Array(g.memory.buffer, g.io.value, 6);
                 for (const [a,b] of [[1n<<63n,2n], [0xffffffffffffffffn,0xfffffffdffffffffn],
-                                    [0xffffffffn,0x100000001n], [5n,0n]]) {
-                    io.set([a,b,0n]); g.step();
-                    assert.equal(io[0] + (io[1]<<64n), a*b);
-                    assert.equal(io[2], a*b >> 64n ? 257n : 0n);
+                                    [0xffffffffn,0x100000001n], [5n,0n], [1n<<63n,1n]]) {
+                    io.set([a,b]); g.step();
+                    assert.equal(io[3] + (io[4]<<64n), a*b);
+                    assert.equal(io[5], a*b >> 64n ? 257n : 0n);
+                    const signed = BigInt.asIntN(64,a)*BigInt.asIntN(64,b);
+                    assert.equal(io[0] + (io[1]<<64n), BigInt.asUintN(128,signed));
+                    assert.equal(io[2], BigInt.asIntN(64,signed) === signed ? 0n : 257n);
+                }
+            ''')
+
+    @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
+    def test_sparse_animation_remainder(self):
+        from sparse import Trace
+        # Load period then time. Repeat fprem while C2 is set, pop both slots.
+        code = bytes.fromhex('dd4708 dd07 d9f8 dfe0 f6c404 75f7 ddd9 dd1f c3').ljust(PAGE, b'\0')
+        trace = Trace(0x40000000, 0, 0x1f80, lambda addr: code)
+        list(trace.train([struct.pack('<dd', 3.5, 1.5)]))
+        with TemporaryDirectory() as folder:
+            wasm = Path(folder) / 'period.wasm'
+            trace.lift(wasm)
+            subprocess.run(['node', '--input-type=module', '-', wasm], text=True, check=True, timeout=10, input='''
+                import assert from 'node:assert/strict';
+                import {readFileSync} from 'node:fs';
+                const mod = new WebAssembly.Module(readFileSync(process.argv[2]));
+                const g = new WebAssembly.Instance(mod, {host: {miss() { throw Error('miss'); }}}).exports;
+                const io = new Float64Array(g.memory.buffer, g.io.value, 2);
+                for (const [x,y] of [[-.5,3], [-4,2], [3.5,-1.5], [2**100,.3], [2,0], [NaN,2], [1,Infinity]]) {
+                    io.set([x,y]); g.step(); assert.equal(io[0], x % y);
                 }
             ''')
 
