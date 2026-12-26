@@ -6,9 +6,33 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
   const { width, height } = state;
   const keys = Object.values(state.keys);
   let { ticks, held, pixels, cut } = state, want = 0;
-  const contexts = state.workers && [{}, ...structuredClone(state.workers)];
-  const locks = new Set();
-  let waiting = 0, generations = 0;
+  const main = { registers: {} }, contexts = state.workers && [main, ...structuredClone(state.workers)];
+  let current = main, generations = 0, waits = 0, contentions = 0;
+  const locks = new Map(), conditions = new Map(), blocked = new Set();
+
+  // The head owns the mutex. Hand it directly to the next waiter so a
+  // thread that unlocks and immediately locks again cannot jump the queue.
+  function acquire(mutex, thread) {
+    const queue = locks.get(mutex);
+    if (queue) {
+      if (queue[0] === thread) throw Error("Recursive mutex lock");
+      queue.push(thread);
+      blocked.add(thread);
+      contentions++;
+      return 1;
+    }
+    locks.set(mutex, [thread]);
+    blocked.delete(thread);
+    return 0;
+  }
+  function wake(cond, count) {
+    const group = conditions.get(cond);
+    if (!group) return;
+    // A signal is not a permit. Only existing waiters can move, and they
+    // still have to acquire the mutex before returning from cond_wait.
+    for (const thread of group.queue.splice(0, count)) acquire(group.mutex, thread);
+    if (!group.queue.length) conditions.delete(cond);
+  }
   let button = false;
   const converted = state.bpp === 2 && new Uint8Array(width * height * 4);
   const hex = n => `0x${(n >>> 0).toString(16)}`;
@@ -418,24 +442,33 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
     },
     pthread_barrier_wait(p) {
       if (!state.barriers?.[p]) throw Error("Unknown pthread barrier");
-      if (locks.size) throw Error("Barrier while holding a mutex");
-      waiting = p;
+      current.barrier = p;
       return 0;
     },
-    // With no yields inside a critical section these calls cannot contend.
-    // A condition wait would require a separate wakeup queue and still traps.
-    pthread_mutex_lock(p) {
-      if (locks.has(p)) throw Error("Contended mutex");
-      locks.add(p);
-      return 0;
-    },
+    pthread_mutex_lock(p) { return acquire(p, current); },
     pthread_mutex_unlock(p) {
       // glibc's normal mutex unlock clears even an already-clear lock
       // (the stock Simutrans freelist issues two unlocks when freeing).
-      locks.delete(p);
+      const queue = locks.get(p);
+      if (!queue) return 0;
+      if (queue[0] !== current) throw Error("Mutex unlock by non-owner");
+      queue.shift();
+      if (queue.length) blocked.delete(queue[0]);
+      else locks.delete(p);
       return 0;
     },
-    pthread_cond_broadcast() { return 0; },
+    pthread_cond_wait(cond, mutex) {
+      if (!contexts || locks.get(mutex)?.[0] !== current) throw Error("Invalid condition wait");
+      const group = conditions.get(cond) ?? { mutex, queue: [] };
+      if (group.mutex !== mutex) throw Error("Inconsistent condition mutex");
+      conditions.set(cond, group);
+      group.queue.push(current);
+      blocked.add(current);
+      waits++;
+      return lib.pthread_mutex_unlock(mutex);
+    },
+    pthread_cond_signal(p) { wake(p, 1); },
+    pthread_cond_broadcast(p) { wake(p, Infinity); },
     // The display call itself is the yield point compiled into the module.
     SDL_PumpEvents() {}, SDL_GetModState() { return 0; }, SDL_IsTextInputActive() { return 0; },
     SDL_ShowCursor() { return 1; },
@@ -497,45 +530,55 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
     }
   }
   const { memory, pc, frame, project, ...regs } = new WebAssembly.Instance(module, { host, lib: calls, api }).exports;
-  function saveRegisters() {
-    return Object.fromEntries(Object.entries(regs).map(([name, reg]) => [name, String(reg.value)]));
+  const registers = Object.entries(regs);
+  // Busy frames can switch hundreds of times. Keep live registers as
+  // BigInts and only convert them to decimal strings for portable saves.
+  function save(context) {
+    context.pc = pc.value;
+    for (const [name, reg] of registers) context.registers[name] = reg.value;
+  }
+  function snapshotRegisters(values) {
+    return Object.fromEntries(Object.entries(values).map(([name, value]) => [name, String(value)]));
   }
   function resume(context) {
     pc.value = context.pc;
-    for (const [name, reg] of Object.entries(regs)) reg.value = BigInt(context.registers[name] ?? 0);
+    for (const [name, reg] of registers) reg.value = BigInt(context.registers[name] ?? 0);
   }
   if (state.registers) resume(state);
 
-  // Both host boundaries pop the guest return PC before leaving Wasm.
+  // All yield points pop the guest return PC before leaving Wasm.
   // No JS or Wasm stack survives a switch. The guest stacks, framebuffer
   // and all heap objects stay in one memory throughout the frame.
   function schedule() {
     let active = 0, presented = false;
-    generations = 0;
+    generations = waits = contentions = 0;
+    const runnable = c => !c.barrier && !blocked.has(c) && !(c === main && presented);
     for (;;) {
-      waiting = 0;
+      current = contexts[active];
       frame();
-      contexts[active] = { pc: pc.value, registers: saveRegisters(), barrier: waiting };
+      save(current);
+      const waiting = current.barrier;
       if (waiting) {
         const group = contexts.filter(c => c.barrier === waiting);
         if (group.length === state.barriers[waiting]) {
           for (const c of group) c.barrier = 0;
-          contexts[active].registers.r0 = "-1"; // PTHREAD_BARRIER_SERIAL_THREAD
+          current.registers.r0 = -1n; // PTHREAD_BARRIER_SERIAL_THREAD
           generations++;
         }
-      } else {
-        if (active || locks.size) throw Error("Invalid threaded present");
+      } else if (!blocked.has(current)) {
+        if (active) throw Error("Invalid threaded present");
         presented = true;
       }
       // Finish parking released workers even if main presents first.
       let next = active;
       do {
         next = (next + 1) % contexts.length;
-        if (!contexts[next].barrier && (next || !presented)) break;
+        if (runnable(contexts[next])) break;
       } while (next !== active);
-      if (contexts[next].barrier || (!next && presented)) {
-        if (!presented) throw Error("Guest barrier deadlock");
-        resume(contexts[0]);
+      if (!runnable(contexts[next])) {
+        if (!presented || blocked.size) throw Error("Guest thread deadlock");
+        if (locks.size) throw Error("Mutex held across present");
+        resume(main);
         return;
       }
       active = next;
@@ -589,6 +632,8 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
     get tick() { return cut; },
     get ticks() { return ticks; },
     get generations() { return generations; },
+    get waits() { return waits; },
+    get contentions() { return contentions; },
     get ended() { return state.ended ? !!sample(state.ended) : !!state.playing && !sample(state.playing); },
     get metric() { return sample(state.metric); },
     get pixels() {
@@ -633,8 +678,9 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
         image.set(bytes.subarray(start, start + size), pos + 8);
         pos += 8 + size;
       }
-      return { image, state: { ...state, registers: saveRegisters(), pc: pc.value, cut, ticks, held, pixels, heap, motion,
-        workers: contexts && structuredClone(contexts.slice(1)),
+      save(main);
+      return { image, state: { ...state, registers: snapshotRegisters(main.registers), pc: pc.value, cut, ticks, held, pixels, heap, motion,
+        workers: contexts?.slice(1).map(c => ({ ...c, registers: snapshotRegisters(c.registers) })),
         recycled: structuredClone(recycled), output: { ...output }, gpu: gpu?.snapshot(), openal: al?.snapshot() } };
     },
   };

@@ -113,7 +113,7 @@ if (mode === "explore") {
   }
 } else {
   const checks = JSON.parse(readFileSync(join(evidence, "reference.json")));
-  let steps = 0;
+  let steps = 0, waits = 0, contentions = 0;
   for (const [i, { keys, frames }] of checks.entries()) {
     if (mode === "profile" && i >= Number(count)) break;
     let game = fresh();
@@ -121,6 +121,8 @@ if (mode === "explore") {
       try {
         if (j) game.step(keys[j - 1]);
         if (state.workers && game.generations !== barriers) throw Error(`Barrier count: ${game.generations} instead of ${barriers}`);
+        waits += game.waits;
+        contentions += game.contentions;
         // On a GPU the new instance doesn't submit a draw until the next
         // frame. Check the previous command stream before resetting it.
         if (state.gpu && hash(game.submission) !== pixels) throw Error(j ? "Graphics commands differ" : "Frame differs");
@@ -147,4 +149,6 @@ if (mode === "explore") {
   }
   const output = (state.gpu ? "graphics submissions" : "frames") + (state.openal ? ", OpenAL commands" : "");
   console.log(`Matched ${steps} post-cut ${output}, game objects and clock (${mode})`);
+  // Unlike barrier generations, these counts depend on the schedule.
+  if (state.workers) console.log(`Cooperative playback: ${waits} condition waits, ${contentions} contended acquisitions`);
 }

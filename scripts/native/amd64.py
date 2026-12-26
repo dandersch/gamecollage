@@ -193,7 +193,11 @@ def prelude(program, used):
             if name in ('__snprintf_chk', '__sprintf_chk'):
                 extra = ' '.join(stack if name == '__sprintf_chk' else stack[:1]) + ' (f64x2.extract_lane 0 (global.get $v0))'
             yield f'(global.set $r0 (call $api{target} {" ".join(params)} {extra}))'
-            if name != 'pthread_barrier_wait':
+            if name == 'pthread_mutex_lock':
+                # A busy lock yields at the caller's return PC. The scheduler
+                # transfers ownership before resuming it with success.
+                yield '(if (i64.eqz (global.get $r0)) (then (return_call $run))) (global.set $r0 (i64.const 0))'
+            elif name not in ('pthread_barrier_wait', 'pthread_cond_wait'):
                 yield '(return_call $run)'
         yield ')'
 
