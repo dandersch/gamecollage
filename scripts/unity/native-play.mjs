@@ -1,5 +1,6 @@
 import {mount} from './play.mjs';
 import {cameraWords, fallen, start, stride} from './native-step.mjs';
+import {lost, start as godot, observe as actors} from '../godot/step.mjs';
 
 // Slots belong to collider lifetimes. A despawn clears the slot, even
 // when its replacement has the same dimensions and uses the same material.
@@ -36,16 +37,19 @@ export async function play(data, load, save) {
   const trainer = document.querySelector('meta[name=trainer]');
   for (const cut of [data].flat()) {
     const {fov, rim, frame} = cut.stage;
-    cut.snapshot.entities = {camera:{fov, rim, parent:'focus', scripts:{}}, focus:{scripts:{}}};
-    observe(cut.snapshot, frame, cut.stage);
-    modules.set(cut.game, {module:await WebAssembly.compile(await load(cut.game)), initial:cut.snapshot});
+    const arena = cut.game === 'squash';
+    const update = arena ? actors : observe;
+    if (!arena) cut.snapshot.entities = {camera:{fov, rim, parent:'focus', scripts:{}}, focus:{scripts:{}}};
+    update(cut.snapshot, frame, cut.stage);
+    modules.set(cut.game, {module:await WebAssembly.compile(await load(cut.game)), initial:cut.snapshot,
+      update, create:arena ? godot : module => start(module, frame.length)});
   }
   await mount(data, save, ({game, stage, snapshot, ticks}, sound) => {
     const source = modules.get(game);
     const state = structuredClone({...source.initial, ...snapshot});
-    let advance = start(source.module, stage.frame.length), disposed = false;
+    let advance = source.create(source.module), disposed = false;
     // Rebuild both stacks and the warm solver before branching on new input.
-    for (const mask of state.inputs) observe(state, advance(mask), stage);
+    for (const mask of state.inputs) source.update(state, advance(mask), stage);
     async function repair(mask) {
       try {
         const response = await fetch('/repair', {
@@ -59,7 +63,7 @@ export async function play(data, load, save) {
         if (disposed) return;
         // Never resume a half-executed tick. Replay from the same checkpoint
         // and only install the candidate after the missed step succeeds.
-        const retry = start(module, stage.frame.length);
+        const retry = source.create(module);
         for (const key of state.inputs) retry(key);
         const frame = retry(mask);
         document.querySelector('#wasm-' + game).textContent = packed;
@@ -74,7 +78,8 @@ export async function play(data, load, save) {
     function step(mask) {
       if (state.pending) {
         // A press and release between physics steps still gets one tick.
-        mask ||= state.pending;
+        if (game === 'squash') mask |= state.pending;
+        else mask ||= state.pending;
         state.pending = 0;
       }
       let frame;
@@ -91,8 +96,11 @@ export async function play(data, load, save) {
     function accept(mask, frame) {
       state.inputs.push(mask);
       state.tick++;
-      observe(state, frame, stage, disposed ? undefined : sound);
-      if (game === 'bowling') {
+      source.update(state, frame, stage, disposed ? undefined : sound);
+      if (game === 'squash') {
+        if (lost(frame)) state.over = `Caught! ${state.score} stomp${state.score === 1 ? '' : 's'}.`;
+        else if (state.tick === ticks) state.over = `Time up! ${state.score} stomps.`;
+      } else if (game === 'bowling') {
         // GameManager.PinCount tests the world height of local +Z. Report
         // the live count without entering the release's score/menu phase.
         let down = 0;

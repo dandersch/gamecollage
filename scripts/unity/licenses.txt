@@ -7,6 +7,13 @@ Copyright (c) 2018 Giora Guttsait
 Bowling 3D v1.0.0 (gameplay) · https://github.com/for5en/unity-bowling-3d
 Copyright (c) 2026 for5en
 
+Godot Engine and Squash the Creeps (gameplay) · https://godotengine.org/license/
+Copyright (c) 2014-present Godot Engine contributors
+Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
+
+Jolt Physics · https://github.com/jrouwe/JoltPhysics
+Copyright 2021 Jorrit Rouwe
+
 Three.js · https://github.com/mrdoob/three.js
 Copyright © 2010-2025 three.js authors
 

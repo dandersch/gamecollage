@@ -6,6 +6,23 @@ import {machine} from '../native/sparse.mjs';
 export const stride = 15;
 export const lost = frame => !frame[3] || frame[6] !== 0;
 
+export function observe(state, frame, stage, sound) {
+  const bodies = {};
+  for (let i = 6; i < frame.length; i += stride) {
+    const id = frame[i];
+    bodies[id] = {id, controlled:id === 0, scripts:{},
+      position:{x:frame[i+3], y:frame[i+4], z:frame[i+5]}, vy:frame[i+7],
+      rotation:[frame[i+9], frame[i+10], frame[i+11]],
+      pivot:[frame[i+12], frame[i+13], frame[i+14]]};
+  }
+  if (frame[2] > state.score) sound?.(5);
+  else if (lost(frame)) sound?.(2);
+  else if (bodies[0].vy > 0 && state.entities?.[0]?.vy <= 0) sound?.(3);
+  state.entities = bodies;
+  state.score = frame[2];
+  state.spawned = frame[4];
+}
+
 export function start(module, prepare) {
   const guest = machine(module);
   prepare?.(guest);

@@ -2,6 +2,7 @@
 // the browser; native traces never go into the offline file.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {readFileSync, rmSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 
@@ -171,6 +172,63 @@ function verifyCues(route, offset) {
   console.log(`${expected.length} Web Audio starts matched x86 pitch and gain`);
 }
 
+function squash(offset = 0) {
+  const file = new URL('../../.cache/godot4/arena/references.json', import.meta.url);
+  const refs = JSON.parse(readFileSync(process.argv[first === 'squash' ? 3 : 4] || file));
+  if (offset) {
+    const branch = key => JSON.parse(browser('eval', `(() => {
+      const game = openCut();
+      for (let i = 0; i < 10; ++i) game.step(${key});
+      return game.state.entities[0].position;
+    })()`));
+    const left = branch(1);
+    assert.deepEqual(branch(1), left);
+    assert.ok(left.x < 0 && branch(2).x > 0);
+    return;
+  }
+  let steps = 0, handoffs = 0;
+  for (const [name, {keys, states}] of Object.entries(refs)) {
+    // Return one digest per route instead of sending every moving body
+    // through CDP. No poses or expected hashes enter the browser.
+    const result = JSON.parse(browser('eval', `(async () => {
+      const game = openCut(), words = [];
+      for (const mask of ${JSON.stringify(keys)}) {
+        const frame = game.step(mask);
+        if (!frame) throw Error(game.state.over);
+        words.push(...new Uint32Array(frame.buffer, frame.byteOffset, frame.length));
+        if (game.state.over) break;
+      }
+      const hash = await crypto.subtle.digest('SHA-256', new Uint32Array(words));
+      return {tick:game.state.tick, score:game.state.score, spawned:game.state.spawned,
+        wakes:game.wakes.value, hash:Array.from(new Uint8Array(hash))};
+    })()`));
+    assert.equal(result.tick, states.length, name);
+    const expected = createHash('sha256').update(new Uint32Array(states.flat())).digest();
+    assert.deepEqual(Buffer.from(result.hash), expected, name);
+    const last = new Float32Array(new Uint32Array(states.at(-1)).buffer);
+    assert.equal(result.score, last[2]);
+    assert.equal(result.spawned, last[4]);
+    assert.ok(result.wakes > 0);
+    steps += result.tick; handoffs += result.wakes;
+  }
+  assert.equal(refs.score.states.length, 1800);
+  console.log(`native Godot: ${steps} exact browser steps, ${handoffs} completed worker handoffs`);
+  browser('click', '#cuts button:nth-child(2)');
+  browser('press', 'Space');
+  browser('wait', '--fn', 'sceneState.score === 1 || sceneState.over');
+  assert.equal(state().score, 1);
+  browser('click', '#cuts button:first-child');
+  browser('keydown', 'a');
+  browser('wait', '--fn', 'sceneState.tick >= 6');
+  browser('press', 'p');
+  browser('keyup', 'a');
+  assert.ok(state().position.x < 0);
+  browser('press', 'r');
+  browser('click', '#play');
+  browser('wait', '--fn', 'sceneState.tick >= 8');
+  browser('press', 'p');
+}
+
 function native(offset = 0) {
   const scene = state().scene;
   const lane = scene === 'bowling';
@@ -213,8 +271,10 @@ function native(offset = 0) {
     browser('press', 'Space');
     browser('keyup', 'd');
     const {tick, position} = state();
-    const xyz = new Float32Array(new Uint32Array(refs['right-hold'].states[tick-1]).buffer);
-    assert.deepEqual(position, {x:xyz[0], y:xyz[1], z:xyz[2]});
+    // CDP prints decimal numbers. Compare in the player's binary32 format
+    // rather than testing the last bit of the intervening JSON doubles.
+    const xyz = new Float32Array([position.x, position.y, position.z]);
+    assert.deepEqual([...new Uint32Array(xyz.buffer)], refs['right-hold'].states[tick-1].slice(0,3));
     // Save before the three paths split. Reopening must still accept the
     // left and right single-tick taps and the straight continuation.
     browser('press', 'r');
@@ -289,7 +349,7 @@ try {
   browser('set', 'viewport', '1024', '640', '2');
   browser('wait', '--fn', '!!window.sceneState');
   first = state().scene;
-  const check = {'dont-fall':arena, kapara:runner, native, bowling:native};
+  const check = {'dont-fall':arena, kapara:runner, native, bowling:native, squash};
   check[first]();
   const paused = state();
   assert.equal(paused.running, false);
@@ -314,8 +374,8 @@ try {
   assert.equal(browser('eval', 'document.querySelectorAll("script[id^=wasm-]").length').trim(), '1');
   assert.equal(browser('is', 'visible', '#swap').trim(), 'false');
   assert.equal(browser('is', 'visible', '#look'), graphics);
-  if (first === 'native' || first === 'bowling') {
-    native(paused.tick);
+  if (['native', 'bowling', 'squash'].includes(first)) {
+    check[first](paused.tick);
   } else if (first === 'kapara') {
     assert.ok(paused.tick < 652, 'save before the two native input paths split');
     for (const name of ['finish','drift']) compareRun(name, paused.tick, 'saved');

@@ -5,6 +5,7 @@ import {capturedView} from './graphics.mjs';
 import {gpuView} from './gpu.mjs';
 import {litView} from './lighting.mjs';
 import {bowling} from './bowling.mjs';
+import {arena} from '../godot/arena.mjs';
 import {playBuffer} from '../native/openal.mjs';
 
 // The release clips have no separate redistribution grants. Excite a few
@@ -47,7 +48,7 @@ export async function mount(data, save, restore) {
       slot.cut.gpu ? await gpuView(slot.cut) : await capturedView(renderer, slot.cut);
     slot.draw = slot.original;
   }
-  let slot, cut, game, start, racing, lane, running = false, then, elapsed, audio;
+  let slot, cut, game, start, racing, lane, squash, running = false, then, elapsed, audio;
   const voices = new Set();
   function sound(owner, index, speed, level) {
     if (!audio || !running || owner !== slot) return;
@@ -80,7 +81,15 @@ export async function mount(data, save, restore) {
       info.stopped = info.over;
     }
     let hint;
-    if (lane) {
+    if (squash) {
+      info.wakes = game.wakes.value;
+      info.score = state.score;
+      info.spawned = state.spawned;
+      info.live = objects.length;
+      const seconds = Math.ceil((cut.ticks - state.tick) * state.dt);
+      $('#number').textContent = `${state.score} · ${seconds}s`;
+      hint = state.over || (start === cut.extra ? 'Jump now to land on the incoming bot.' : 'Jump on the red bots. Survive 30 seconds.');
+    } else if (lane) {
       info.wakes = game.wakes.value;
       info.down = state.down ?? 0;
       $('#number').textContent = `${info.down} / 10`;
@@ -146,7 +155,8 @@ export async function mount(data, save, restore) {
     pause();
   }
   function showView(original) {
-    if (!original) slot.remix ??= lane ? bowling(renderer, cut.stage) : (racing ? runner : view)(renderer, cut.snapshot);
+    if (!original) slot.remix ??= squash ? arena(renderer, cut.stage) : lane ? bowling(renderer, cut.stage) :
+      (racing ? runner : view)(renderer, cut.snapshot);
     slot.draw = original ? slot.original : slot.remix;
     const next = slot.draw.canvas ?? renderer.domElement;
     if (next !== canvas) {
@@ -165,24 +175,38 @@ export async function mount(data, save, restore) {
     ({cut, game, start} = slot);
     racing = cut.game === 'kapara';
     lane = cut.game === 'bowling';
+    squash = cut.game === 'squash';
     showView(!!slot.original && slot.draw === slot.original);
     $('main').classList.toggle('runner', racing || lane);
     $('main').classList.toggle('bowling', lane);
-    $('h1').innerHTML = lane ? 'Bowling <em>3D</em>' : racing ? 'Kap<em>ara</em>' : "Don't <em>Fall</em>";
+    $('main').classList.toggle('squash', squash);
+    $('h1').innerHTML = squash ? 'Sky <em>Stomp</em>' : lane ? 'Bowling <em>3D</em>' : racing ? 'Kap<em>ara</em>' : "Don't <em>Fall</em>";
     document.title = $('h1').textContent + ' · Game collage';
-    canvas.setAttribute('aria-label', lane ? 'Bowling alley' : racing ? 'Obstacle course' : 'Three-dimensional arena');
-    $('.wave span').textContent = lane ? 'PINS DOWN' : racing ? 'SCORE' : cut.game === 'native' ? 'SECONDS LEFT' : 'WAVE';
-    $('output').hidden = racing || lane;
+    canvas.setAttribute('aria-label', squash ? 'Rooftop arena' : lane ? 'Bowling alley' : racing ? 'Obstacle course' : 'Three-dimensional arena');
+    $('.wave span').textContent = squash ? 'STOMPS · TIME' : lane ? 'PINS DOWN' : racing ? 'SCORE' : cut.game === 'native' ? 'SECONDS LEFT' : 'WAVE';
+    $('output').hidden = racing || lane || squash;
     $('output').replaceChildren();
     $('#swap').hidden = slots.length === 1;
-    $('#swap span').textContent = racing || lane ? "Don't Fall" : cut.game === 'native' ? 'Bowling 3D' : 'Kapara';
+    const other = slots.find(s => s !== slot)?.cut.game;
+    $('#swap span').textContent = ({squash:'Sky Stomp', bowling:'Bowling 3D', kapara:'Kapara'})[other] ?? "Don't Fall";
     $('#swap').setAttribute('aria-label', $('#swap span').textContent);
-    $('.keys span').textContent = lane ? 'Curve' : racing ? 'Steer' : 'Turn';
-    $('.keys div:last-child').hidden = racing || lane;
+    $('#pause').title = squash ? 'Pause (P)' : 'Pause (Space)';
+    masks.KeyA = masks.ArrowLeft = squash ? 1 : 2;
+    masks.KeyD = masks.ArrowRight = squash ? 2 : 1;
+    masks.Space = squash ? 16 : 0;
+    keys[0].dataset.bit = masks.KeyA;
+    keys[1].dataset.bit = masks.KeyD;
+    $('.keys span').textContent = squash ? 'Move' : lane ? 'Curve' : racing ? 'Steer' : 'Turn';
+    $('#vertical').hidden = racing || lane;
+    $('#vertical span').hidden = squash;
+    $('#jump').hidden = !squash;
+    for (const [i, label] of ['left', 'right', 'back', 'forward'].entries()) {
+      keys[i].setAttribute('aria-label', `${squash ? 'Move' : i < 2 ? 'Turn' : 'Roll'} ${label}`);
+    }
     $('#cuts').replaceChildren();
     $('#cuts').hidden = (lane && !cut.saved) || !!window.Clip;
-    for (const [name, label] of [['snapshot', lane ? 'Release' : racing ? 'First gates' : cut.game === 'native' ? 'Native · Second hit' : 'First clash'],
-      ['extra', racing ? 'Slalom' : cut.game === 'native' ? 'Wave 2' : 'Power play'], ['saved', 'Saved']]) {
+    for (const [name, label] of [['snapshot', squash ? 'Opening' : lane ? 'Release' : racing ? 'First gates' : cut.game === 'native' ? 'Native · Second hit' : 'First clash'],
+      ['extra', squash ? 'Surrounded' : racing ? 'Slalom' : cut.game === 'native' ? 'Wave 2' : 'Power play'], ['saved', 'Saved']]) {
       if (!cut[name]) continue;
       const button = document.createElement('button');
       button.textContent = label; button.dataset.start = name;
@@ -237,7 +261,7 @@ export async function mount(data, save, restore) {
       if (game.repairing) return;
       resume();
       held.set(id, bit);
-      if (lane) game.state.pending = bit;
+      if (lane || (squash && bit === 16)) game.state.pending = bit;
     } else held.delete(id);
     mask();
   }
@@ -282,7 +306,7 @@ export async function mount(data, save, restore) {
     const code = keyCode(event), bit = masks[code];
     if (bit && (!(racing || lane) || bit <= 2)) input(code, bit);
     else if (code === 'F1' && slots.length > 1) $('#swap').click();
-    else if (code === 'Space') running ? pause() : resume();
+    else if (code === 'Space' || (squash && code === 'KeyP')) running ? pause() : resume();
     else if (code === 'KeyR') select(start);
     else if (code === 'KeyM') $('#save').click();
     else return;

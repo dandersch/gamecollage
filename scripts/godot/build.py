@@ -4,12 +4,17 @@ from concurrent.futures import ProcessPoolExecutor
 from itertools import repeat
 import json
 import multiprocessing
+from pathlib import Path
 import random
 import struct
 import subprocess
+import sys
 
 from capture import OUT, SRC, Trace, checkpoint, desktop, train
 from survey import probe
+
+sys.path.append(str(SRC.parent / 'unity'))
+from player import bundle_native
 
 TICKS = 1800
 DIRECTIONS = (0, 1, 2, 4, 5, 6, 8, 9, 10)
@@ -111,8 +116,22 @@ def compile_cut(out, quick):
     print(f'{steps} frames on {len(routes)} routes matched the full-page survey; {wasm.stat().st_size} bytes')
 
 
+def bundle(out, pair=None):
+    # A second playable point just before the first stomp, reached by
+    # replaying the same three jumps as the desktop control.
+    inputs = [16 if i % 35 == 0 else 0 for i in range(104)]
+    cut = dict(game='squash', ticks=TICKS, stage=json.loads((out / 'stage.json').read_text()),
+               snapshot=dict(tick=0, inputs=[], dt=1/60), extra=dict(tick=len(inputs), inputs=inputs))
+    bundle_native(out, cut, pair)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--quick', action='store_true', help='smaller coverage corpus for development')
+    parser.add_argument('--pair', type=Path, help='directory containing another native cut and step.wasm')
+    parser.add_argument('--bundle-only', action='store_true', help='reuse the verified simulation')
     args = parser.parse_args()
-    compile_cut(OUT / ('quick' if args.quick else 'arena'), args.quick)
+    out = OUT / ('quick' if args.quick else 'arena')
+    if not args.bundle_only:
+        compile_cut(out, args.quick)
+    bundle(out, args.pair)
