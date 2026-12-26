@@ -40,6 +40,13 @@ Each recipe describes how to reach the cuts and what to check against the
 original games. The compiler supports a subset of Linux, SDL2, OpenGL and
 OpenAL. Generated game code and assets stay out of Git.
 
+## Find which game data a scene needs
+
+[Trace reads through a Linux mount](docs/slicing.md#trace-game-data-without-an-engine-adapter)
+and run the game again with only the captured pages. The same tool handles
+loose files, packed archives and memory mappings. It reports missing ranges
+so you can add another route without discarding earlier coverage.
+
 ## Build a collage from installed games
 
 [Build two playable collages](docs/slicing.md) from your copies of Cruelty

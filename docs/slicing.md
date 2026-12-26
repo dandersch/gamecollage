@@ -5,6 +5,71 @@ compiled scripts. The repo contains only the tools. Use a separate output
 directory for each scene, outside the input tree. For asset-free tests run
 `python3 -B -m unittest discover -s scripts/slices` (Python 3.11+).
 
+## Trace game data without an engine adapter
+
+[tracefs.py](../scripts/slices/tracefs.py) mounts a read-only Linux directory
+and records the pages the kernel requests, including faults on memory-mapped
+archives. `replay` runs the command again with a fresh mount backed only by
+the package. You still need the executable and anything outside that tree.
+The package provides data, not a browser runtime or a saved game.
+
+On Debian, install `fuse3` and `python3-fusepy` and check that your user
+can mount `/dev/fuse`. Point a trusted, foreground command at `{root}`
+or use `$SLICE_ROOT` inside a launcher. Keep writable saves, settings and
+logs outside the mount. Use a dedicated, stable source directory of regular
+files and directories, without symlinks. The mount is not a sandbox:
+absolute paths elsewhere on the host still work. To check for accidental
+fallback, stage a private copy and move it aside before replay.
+
+For example, with Chocolate Doom 3.1.0 and Freedoom 0.13.0 installed on
+Debian, run this from the repository root. The stock timedemo reports its
+result on the error path, so the launcher checks both the exit status and
+the measured tick count. This needs no game hooks.
+
+```sh
+mkdir -p .cache/trace-demo/source .cache/trace-demo/home
+cp /usr/share/games/doom/freedoom2.wad .cache/trace-demo/source/
+export HOME="$PWD/.cache/trace-demo/home" SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software
+demo='/usr/games/chocolate-doom -iwad "$SLICE_ROOT/freedoom2.wad" -mmap -nosound \
+  -nomouse -nograbmouse -nogui -1 -timedemo demo1 > "$HOME/timing.log" 2>&1
+  test $? = 255 && grep "^timed 2664 gametics " "$HOME/timing.log"'
+python3 scripts/slices/tracefs.py record .cache/trace-demo/source .cache/trace-demo/pack -- sh -c "$demo"
+mv .cache/trace-demo/source .cache/trace-demo/hidden
+python3 scripts/slices/tracefs.py replay .cache/trace-demo/pack -- sh -c "$demo"
+```
+
+`manifest.json` preserves directory entries, original file lengths and a
+map from file offsets to offsets in `pages.bin`. Unread files have metadata
+only. Identical pages share storage. The mount disables speculative kernel
+readahead, but a buffered read or engine preload can still pull in extra
+data. A hole raises `EIO` (possibly `SIGBUS` for a mapping). The wrapper
+reports the first missing path and half-open byte range and fails even if
+the game ignores the error. To add coverage, run `record --include OLD_PACK
+SOURCE NEW_PACK -- COMMAND ...` against the original tree with the new
+inputs. It checks previously kept bytes against the source, leaves the old
+package untouched and writes a new union. Recheck both routes.
+
+### What the same tracer kept across three engines
+
+Each row uses one training route from startup, then a second input route
+without repacking. Sizes include the index, before compression. The games
+ran in fresh processes with the staged data directory moved aside for
+replay. The existing [native](native.md) and [Unity](unity.md) probes drove
+input and compared output independently of the filesystem.
+
+| Data tree and training scene | Files read | Source → package | Byte-identical outputs across both routes |
+| --- | ---: | ---: | --- |
+| Neverball 1.6, Bank turn | 56/1,170 | 118.98 → 1.81 MB | 157 OpenGL draw logs and both pairs of initial and final images |
+| Freedoom 2 WAD, Concourse | 1/1 | 28.79 → 7.79 MB | 239 software framebuffers and clocks |
+| Kapara 0.0.5, Unity `Kapara_Data`, finish | 93/124 | 40.13 → 26.80 MB | 1,641 gameplay ticks and eight camera images, including the dodge route |
+
+The SDL runs disabled audio. Kapara's data tree included Mono and the
+instrumented managed assemblies. Unity read all 13.44 MB of one `.resS`
+file. The filesystem cannot tell which loaded resources reached a draw.
+Conversely, a filename-only trace of Freedoom would retain the entire WAD.
+Loading map 23 from the map 1 package failed at offset 6,393,856. Extending
+the package to 8.39 MB reproduced both maps' reference framebuffers.
+
 ## Build from two installations
 
 On Linux, install Python 3.11+ with venv, Node 22.12+, npm, rustup, Go 1.22+,
