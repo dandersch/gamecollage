@@ -7,6 +7,7 @@ import random
 def select(window, game, routes):
     name, start, end = window
     start, end = int(start), int(end)
+    observations = None
     if name in routes:
         keys = routes[name]
     elif name.endswith('.json'):
@@ -14,16 +15,22 @@ def select(window, game, routes):
         if recording['game'] != game:
             raise ValueError(f'Expected a {game} recording')
         keys = recording['keys']
+        if (start, end) == (recording.get('from'), recording.get('to')):
+            observations = recording.get('observations')
     else:
         raise ValueError(f'Choose a recording file or one of: {", ".join(routes)}')
     if not isinstance(keys, list) or not 0 <= start < end <= min(len(keys), 5400):
         raise ValueError('Select a nonempty interval inside the recording (maximum 5400 frames)')
+    validate(game, keys[:end])
+    return keys[:start], keys[start:end], observations
+
+
+def validate(game, keys):
     allowed = {'blaster': 0xffffff7f, 'native': 15, 'bowling': 3}.get(game, 31)
     if game.startswith('world-'):
         allowed = 0xffffff3f
-    if any(type(key) is not int or key & ~allowed for key in keys[:end]):
+    if any(type(key) is not int or key & ~allowed for key in keys):
         raise ValueError(f'Invalid {game} input')
-    return keys[:start], keys[start:end]
 
 
 def preroll(root, count):

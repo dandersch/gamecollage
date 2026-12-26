@@ -2,6 +2,7 @@
 import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from functools import partial
+from hashlib import sha256
 import json
 import multiprocessing
 from pathlib import Path
@@ -97,6 +98,7 @@ def compile_cut(out, args):
     game = identify(args.source.read_bytes(), args.trust_pck) if args.source else 'squash'
     generic = game.startswith('world-')
     lead = []
+    observations = None
     tracks = {'score': SCORE} if game == 'squash' else {}
     if generic:
         # A short input sample for packs with no supplied recording.
@@ -106,7 +108,7 @@ def compile_cut(out, args):
     if args.window:
         if game == 'blaster' and args.window[0] == 'tour':
             tracks['tour'] = blaster.tour(args.source)
-        lead, demo = window.select(args.window, game, tracks)
+        lead, demo, observations = window.select(args.window, game, tracks)
     with checkpoint(args.source, lead, args.trust_pck) as (player, fd, entry, worker, stage):
         if stage['game'] != game:
             raise ValueError('Pack changed during capture')
@@ -155,6 +157,13 @@ def compile_cut(out, args):
                     trace.merge(pages, reads, sizes)
                     prefix = references[control]['states'][:at] if at else ()
                     references[name] = reference(pending[name], frames, prefix)
+                    if name == control and observations is not None:
+                        digest = sha256()
+                        for row in references[name]['states']:
+                            digest.update(struct.pack(f'<{len(row)}I', *row))
+                        if digest.hexdigest() != observations:
+                            raise ValueError('The selected interval diverged from the recorded desktop take')
+                        print(f'{len(frames)} frames matched the original recording', flush=True)
                     print(f'{name}: {at}+{len(frames)} frames, {len(trace.sizes)} blocks', flush=True)
                 if args.on_demand:
                     break

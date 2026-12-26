@@ -198,7 +198,7 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
     lead, demo = [], None
     if interval:
         routes = {k: [ord(c)-48 for c in v] for k, v in (shots or ROUTES).items()}
-        lead, demo = window.select(interval, 'bowling' if shots else 'native', routes)
+        lead, demo, _ = window.select(interval, 'bowling' if shots else 'native', routes)
         if len(lead) + len(demo) > spec.get('ticks', TICKS):
             raise ValueError('Selection exceeds the warmed Unity run')
     out.mkdir(mode=0o700, parents=True, exist_ok=True)

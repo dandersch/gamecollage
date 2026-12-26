@@ -101,7 +101,10 @@ def checkpoint(source=None, prefix=(), trusted=()):
         if x11:
             if 'DISPLAY' not in os.environ:
                 raise ValueError('Run the capture under xvfb-run -a to support mouse input')
-            env.update(DISPLAY=os.environ['DISPLAY'], GSETTINGS_BACKEND='memory')
+            # The virtual display has no desktop session. Don't autostart
+            # a bus or accessibility helpers with the game's preload shim.
+            env.update(DISPLAY=os.environ['DISPLAY'], GSETTINGS_BACKEND='memory',
+                       DBUS_SESSION_BUS_ADDRESS='disabled:', NO_AT_BRIDGE='1')
             if 'XAUTHORITY' in os.environ:
                 env['XAUTHORITY'] = os.environ['XAUTHORITY']
             display = ['--display-driver', 'x11', '--rendering-driver', 'dummy', '--audio-driver', 'Dummy',

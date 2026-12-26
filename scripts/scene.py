@@ -50,7 +50,7 @@ def build(path, window, trusted):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cut', action='append', required=True, nargs=3, metavar=('GAME', 'ROUTE', 'FRAME'),
-                        help='installation or build, route name or input JSON, FRAME or START:END; repeat to pair')
+                        help='installation or build, route name or input JSON, FRAME, START:END or marked; repeat to pair')
     parser.add_argument('--trust-pck', action='append', default=[], metavar='SHA256',
                         help='allow an unfamiliar Godot pack to run as your user; repeat for each trusted digest')
     parser.add_argument('-o', '--output', type=Path, default=CACHE / 'site/index.html')
@@ -59,7 +59,11 @@ def main():
         parser.error('Choose one or two games')
     if args.output.suffix != '.html':
         parser.error('Choose an .html output file')
-    for source, route, frame in args.cut:
+    for item in args.cut:
+        source, route, frame = item
+        if frame == 'marked' and route.endswith('.json'):
+            recording = json.loads(Path(route).read_bytes())
+            frame = item[2] = f"{recording['from']}:{recording['to']}"
         bounds = frame.split(':')
         if len(bounds) > 2 or not all(n.isascii() and n.isdecimal() for n in bounds) or (
                 len(bounds) == 2 and int(bounds[0]) >= int(bounds[1])):

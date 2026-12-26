@@ -1,0 +1,139 @@
+"""Play a trusted pack on the desktop CPU and mark an interval before lifting it."""
+import argparse
+from contextlib import ExitStack
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import secrets
+import select
+import signal
+import struct
+import sys
+from tempfile import TemporaryDirectory
+from threading import Lock
+import traceback
+
+from capture import OUT, SRC, checkpoint, finished
+import window
+
+sys.path.append(str(SRC.parent / 'unity'))
+from player import package
+
+
+def record(stack, source, trusted, port):
+    player, *_, stage = stack.enter_context(checkpoint(source, trusted=trusted))
+    game = stage['game']
+    token = secrets.token_urlsafe(24)
+    ticks = 5400
+    tape, frames = [], []
+    owner = None
+    ended = False
+    lock = Lock()
+    with TemporaryDirectory(dir=OUT) as tmp:
+        data = dict(game=game, stage=stage, token=token, ticks=ticks, snapshot=dict(tick=0, dt=1/60))
+        package(Path(tmp), json.dumps(data), '../godot/record.mjs', {})
+        html = (Path(tmp) / 'site/index.html').read_bytes()
+    player.send_signal(signal.SIGCONT)
+
+    def step(offset, keys, session):
+        nonlocal player, ended, owner
+        # Seeking only previews local poses. A new branch replays the known
+        # prefix on a fresh desktop player before accepting the first key.
+        if offset and (owner != session or offset > len(tape) or ended and offset == len(tape)):
+            return None
+        if offset < len(tape) or player.poll() is not None:
+            stack.close()
+            player, *_, current = stack.enter_context(checkpoint(source, tape[:offset], trusted))
+            if current['game'] != game or (offset and struct.pack(f'<{len(current["frame"])}f', *current['frame']) != frames[offset-1]):
+                raise ValueError('Desktop player diverged during rewind')
+            del tape[offset:], frames[offset:]
+            player.send_signal(signal.SIGCONT)
+            ended = False
+        owner = session
+        result = bytearray()
+        for key in keys:
+            player.stdin.write(struct.pack('<I', key))
+            player.stdin.flush()
+            if not select.select([player.stdout], [], [], 5)[0]:
+                raise TimeoutError('Desktop frame')
+            page = os.read(player.stdout.fileno(), 4096)
+            if len(page) != 4096:
+                raise ValueError('Incomplete desktop frame')
+            ended = finished(page, len(tape))
+            tag, _, size, count = struct.unpack_from('<4f', page, 4)
+            words = 6 + 15*int(count) if tag == 1234567 else int(size)
+            tape.append(key)
+            frames.append(page[4:4+words*4])
+            result.extend(frames[-1])
+            if ended:
+                break
+        return result
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def log_request(self, *args):
+            pass  # One request per browser paint.
+
+        def send(self, mime, body):
+            self.send_response(200)
+            self.send_header('Content-Type', mime)
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path.split('?')[0] in ('/', '/index.html'):
+                self.send('text/html; charset=utf-8', html)
+            else:
+                self.send_error(404)
+
+        def do_POST(self):
+            if self.path != '/step' or self.headers.get('X-Recorder') != token:
+                return self.send_error(403)
+            length = self.headers.get('Content-Length', '')
+            if self.headers.get('Transfer-Encoding') or length not in {str(n) for n in range(12, 57, 4)}:
+                return self.send_error(400)
+            self.connection.settimeout(10)
+            body = self.rfile.read(int(length))
+            if len(body) != int(length):
+                return self.send_error(400)
+            session, offset, *keys = struct.unpack(f'<{len(body)//4}I', body)
+            if offset + len(keys) > ticks:
+                return self.send_error(400)
+            try:
+                window.validate(game, keys)
+            except ValueError:
+                return self.send_error(400)
+            with lock:
+                try:
+                    result = step(offset, keys, session)
+                except Exception:
+                    traceback.print_exc()
+                    stack.close()
+                    return self.send_error(422)
+            if result is None:
+                return self.send_error(409)
+            self.send('application/octet-stream', result)
+
+    with ThreadingHTTPServer(('127.0.0.1', port), Handler) as server:
+        print(f'Recording {game} on port {server.server_port}', flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            with lock:
+                pass
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--source', type=Path, help='compiled Godot pack (defaults to Squash the Creeps)')
+    parser.add_argument('--trust-pck', action='append', default=[], metavar='SHA256',
+                        help='allow this exact pack to execute as your user; requires xvfb-run -a')
+    parser.add_argument('--port', type=int, default=8080)
+    args = parser.parse_args()
+    with ExitStack() as stack:
+        record(stack, args.source, args.trust_pck, args.port)

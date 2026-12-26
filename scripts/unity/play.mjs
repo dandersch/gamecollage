@@ -173,17 +173,17 @@ export async function mount(data, save, restore) {
     }
     $('section').hidden = running && !game.repairing;
     $('#pause').disabled = !running;
-    $('#save').disabled = (!!state.over && !trim) || !!game.repairing;
-    const label = trim ? 'Save clip' : 'Save moment';
+    $('#save').disabled = game.record ? !game.end || running || !!game.busy : (!!state.over && !trim) || !!game.repairing;
+    const label = game.record ? 'Save inputs' : trim ? 'Save clip' : 'Save moment';
     $('#save').setAttribute('aria-label', label);
     $('#save span').textContent = label;
     $('.actions').hidden = !!trim;
     $('#range').hidden = !trim;
-    $('#play').disabled = !!game.repairing;
+    $('#play').disabled = !!game.repairing || !!game.busy;
     $('#takeover').hidden = !running || !game.watching || !!game.repairing;
     $('#watch').hidden = !cut.demo || start === cut.saved || !!state.over || !!game.repairing ||
       (!atCut && !game.watching) || !!window.Clip;
-    $('#timeline').hidden = running || !!game.repairing || !game.seek || game.end === start.tick || !!window.Clip;
+    $('#timeline').hidden = running || !!game.repairing || !!game.busy || !game.seek || game.end === start.tick || !!window.Clip;
     if (!$('#timeline').hidden) {
       const seek = $('#seek');
       seek.min = start.tick;
@@ -219,6 +219,10 @@ export async function mount(data, save, restore) {
       $('p').hidden = !!trim || (!!window.Clip && atCut && !state.over) || (!$('#timeline').hidden && !state.over);
       $('p').textContent = state.over ? hint : !atCut ? 'Paused' :
         start === cut.saved ? 'Continue from your saved moment.' : hint;
+      if (game.record && !state.over) {
+        $('#play').textContent = game.busy ? 'Saving frame…' : atCut ? 'Record' : rewound ? 'Record from here' : 'Resume';
+        if (atCut) $('p').textContent = 'Play on the desktop CPU. Pause with P, then trim and save inputs.';
+      }
     }
     window.sceneState = info;
     const dpr = Math.min(devicePixelRatio, 1.6);
@@ -329,7 +333,8 @@ export async function mount(data, save, restore) {
     }
     $('#cuts').replaceChildren();
     const clipped = cut.snapshot.delta || cut.stage?.origin !== undefined;
-    $('#cuts').hidden = ((lane || clipped) && !cut.saved) || !!window.Clip;
+    $('#cuts').hidden = !save || ((lane || clipped) && !cut.saved) || !!window.Clip;
+    if (!save) $('#save').title = 'Save input recording (M)';
     for (const [name, label] of [['snapshot', clipped ? 'Clip start' : godot ? 'Opening' : lane ? 'Release' : racing ? 'First gates' : cut.game === 'native' ? 'Native · Second hit' : 'First clash'],
       ['extra', world ? 'Halfway' : fps ? 'Under fire' : squash ? 'Surrounded' : racing ? 'Slalom' : cut.game === 'native' ? 'Wave 2' : 'Power play'], ['saved', 'Saved']]) {
       if (!cut[name]) continue;
@@ -342,7 +347,7 @@ export async function mount(data, save, restore) {
     if (game) pause(); else select(start);
   }
   function resume(watch = false) {
-    if (running || game.repairing) return;
+    if (running || game.repairing || game.busy) return;
     $('#export').hidePopover();
     game.trim = null;
     if (game.state.over) select(start);
@@ -361,13 +366,26 @@ export async function mount(data, save, restore) {
   let drag, dx = 0, dy = 0;
   const delta = n => Math.max(-2048, Math.min(2047, Math.round(n))) & 4095;
   function advance() {
-    if (game.repairing) return;
+    if (game.repairing || game.busy) return;
     const now = performance.now();
     elapsed += Math.min(.2, (now - then)/1000); then = now;
     const bits = mask();
     while (elapsed >= game.state.dt && !game.state.over) {
       const buttons = mouse ? (bits | delta(dx) << 8 | delta(dy) << 20) >>> 0 : bits;
       dx = dy = 0;
+      if (game.record) {
+        // At most one round trip per paint. Inputs arriving in flight
+        // are latched for the next batch, including sub-tick presses.
+        const pending = game, count = Math.min(12, Math.floor(elapsed/game.state.dt));
+        elapsed -= count*game.state.dt;
+        pending.busy = true;
+        pending.record(buttons, bits, count).then(() => {
+          pending.busy = false;
+          if (pending !== game) return;
+          if (pending.state.over) pause(); else if (!running) refresh();
+        });
+        break;
+      }
       const result = game.step(game.watching ? cut.demo[game.state.tick - cut.snapshot.tick] : buttons);
       elapsed -= game.state.dt;
       if (result instanceof Promise) {
@@ -482,6 +500,7 @@ export async function mount(data, save, restore) {
   }
   async function download(both) {
     if ($('#save').disabled) return;
+    if (game.record) return $('#recipe').click();
     $('#export').hidePopover();
     pause();
     if (both) save(await Promise.all([slot, slots.find(s => s !== slot)].map(capture)));
@@ -489,10 +508,11 @@ export async function mount(data, save, restore) {
   }
   $('#single').onclick = () => download(false);
   $('#pair').onclick = () => download(true);
-  $('#recipe').onclick = () => {
+  $('#recipe').onclick = async () => {
     $('#export').hidePopover();
-    const {from, to} = game.trim;
+    const {from, to} = game.trim ?? {from:0, to:game.end};
     const tape = {game:cut.game, from, to, keys:game.recording(to)};
+    if (game.digest) tape.observations = await game.digest(from, to);
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([JSON.stringify(tape)], {type:'application/json'}));
     link.download = `${cut.game}-${from}-${to}.json`;
