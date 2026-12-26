@@ -10,7 +10,6 @@ from lift import PAGE, imports, relocations, section
 
 
 ALIGN = 1
-ABI = '(param i64 i64 i64 i64 i64 i64 i64) (result i64)'
 LOCALS = '(local $a i64) (local $b i64) (local $r i64)'
 ZERO = '(v128.const i64x2 0 0)'
 LOAD = {1: 'i64.load8_u', 2: 'i64.load16_u', 4: 'i64.load32_u', 8: 'i64.load', 16: 'v128.load'}
@@ -19,15 +18,50 @@ ALU = {M.ADD: 'add', M.ADC: 'add', M.SUB: 'sub', M.SBB: 'sub', M.CMP: 'sub', M.N
        M.AND: 'and', M.TEST: 'and', M.OR: 'or', M.XOR: 'xor', M.IMUL: 'mul',
        M.SHL: 'shl', M.SHR: 'shr_u', M.SAR: 'shr_s'}
 VECTORS = {M.PXOR: 'v128.xor', M.XORPS: 'v128.xor', M.PAND: 'v128.and', M.ANDPS: 'v128.and',
+           M.XORPD: 'v128.xor', M.ANDPD: 'v128.and', M.ORPD: 'v128.or', M.PADDW: 'i16x8.add',
+           M.ADDPS: 'f32x4.add', M.MULPS: 'f32x4.mul', M.SUBPS: 'f32x4.sub', M.DIVPS: 'f32x4.div',
+           M.ADDPD: 'f64x2.add', M.MULPD: 'f64x2.mul', M.SUBPD: 'f64x2.sub', M.DIVPD: 'f64x2.div',
            M.POR: 'v128.or', M.ORPS: 'v128.or', M.PADDD: 'i32x4.add', M.PADDQ: 'i64x2.add',
            M.PADDB: 'i8x16.add', M.PSUBD: 'i32x4.sub', M.PCMPGTD: 'i32x4.gt_s',
            M.PCMPGTW: 'i16x8.gt_s', M.PCMPEQD: 'i32x4.eq', M.PACKUSWB: 'i8x16.narrow_i16x8_u'}
 UNPACK = {M.PUNPCKLBW: 1, M.PUNPCKLWD: 2, M.PUNPCKLDQ: 4, M.PUNPCKLQDQ: 8,
+          M.UNPCKLPS: 4, M.UNPCKHPS: -4, M.UNPCKLPD: 8, M.UNPCKHPD: -8,
           M.PUNPCKHBW: -1, M.PUNPCKHWD: -2, M.PUNPCKHDQ: -4, M.PUNPCKHQDQ: -8}
 SHIFTS = {M.PSRAD: 'i32x4.shr_s', M.PSRLQ: 'i64x2.shr_u', M.PSRLW: 'i16x8.shr_u',
           M.PSLLQ: 'i64x2.shl', M.PSLLD: 'i32x4.shl'}
 FLOAT = {M.ADDSS: 'f32.add', M.MULSS: 'f32.mul', M.SUBSS: 'f32.sub', M.DIVSS: 'f32.div',
          M.ADDSD: 'f64.add', M.MULSD: 'f64.mul', M.SUBSD: 'f64.sub', M.DIVSD: 'f64.div'}
+
+# System V assigns integer/pointer and floating arguments independently.
+# Describe the subset used at the graphics boundary. Pointers are still
+# native addresses; they fit exactly in the host's 53-bit number range.
+TYPES = {'i': 'i32', 'p': 'f64', 'f': 'f32', 'd': 'f64'}
+ARGUMENTS = {
+    'sin': 'd', 'cos': 'd', 'acos': 'd', 'asin': 'd', 'atan2': 'dd', 'pow': 'dd', 'fmod': 'dd',
+    'sincos': 'dpp', 'sincosf': 'fpp',
+    'glClear': 'i', 'glClearColor': 'ffff', 'glViewport': 'iiii', 'glEnable': 'i', 'glDisable': 'i',
+    'glCullFace': 'i', 'glFrontFace': 'i', 'glDepthMask': 'i', 'glDepthFunc': 'i', 'glBlendFunc': 'ii',
+    'glAlphaFunc': 'if', 'glPolygonOffset': 'ff', 'glColorMask': 'iiii', 'glColor4ub': 'iiii',
+    'glColor4f': 'ffff', 'glLightfv': 'iip', 'glMaterialfv': 'iip', 'glLightModelfv': 'ip',
+    'glClipPlane': 'ip', 'glTexGeni': 'iii', 'glDeleteTextures': 'ip',
+    'glMatrixMode': 'i', 'glLoadIdentity': '', 'glLoadMatrixf': 'p', 'glMultMatrixf': 'p',
+    'glOrtho': 'dddddd', 'glPushMatrix': '', 'glPopMatrix': '', 'glTranslatef': 'fff',
+    'glRotatef': 'ffff', 'glScalef': 'fff', 'glPointSize': 'f', 'glPointParameterfvARB': 'ip',
+    'glPointParameterfARB': 'if', 'glBindTexture': 'ii', 'glTexEnvi': 'iii', 'glTexParameteri': 'iii',
+    'glGenTextures': 'ip', 'glTexImage2D': 'iiiiiiiip',
+    'glActiveTextureARB': 'i', 'glClientActiveTextureARB': 'i', 'glBindBufferARB': 'ii',
+    'glBufferSubDataARB': 'ippp', 'glBufferDataARB': 'ippi', 'glEnableClientState': 'i',
+    'glDisableClientState': 'i', 'glVertexPointer': 'iiip', 'glTexCoordPointer': 'iiip',
+    'glNormalPointer': 'iip', 'glColorPointer': 'iiip', 'glDrawElements': 'iiip', 'glDrawArrays': 'iii',
+}
+DOUBLES = {'sin', 'cos', 'acos', 'asin', 'atan2', 'pow', 'fmod'}
+
+
+def abi(name):
+    if name not in ARGUMENTS:
+        return 'lib', '(param i64 i64 i64 i64 i64 i64 i64) (result i64)'
+    params = ' '.join(TYPES[kind] for kind in ARGUMENTS[name])
+    return 'api', f'(param {params})' + (' (result f64)' if name in DOUBLES else '')
 
 
 def decode(binary):
@@ -76,14 +110,17 @@ def live_flags(program):
 def prelude(program, used):
     program.flags = live_flags(program)
     # present.S stores the return address and caller's RSP in slots 1, 2.
-    # XMM registers and flags are volatile across the SDL call. They never
-    # have to cross a JS boundary, even when saving a moment offline.
+    # XMM registers and flags are volatile across the SDL call. They do
+    # not need to be serialized when saving a moment offline.
     for i in range(16):
         init = program.regs[2] if i == 4 else program.regs[i] if i in (3, 5, 12, 13, 14, 15) else 0
         yield f'(global $r{i} (export "r{i}") (mut i64) (i64.const {init}))'
         yield f'(global $v{i} (mut v128) {ZERO})'
-    for name in 'czso':
+    for name in 'czsop':
         yield f'(global ${name} (mut i32) (i32.const 0))'
+    program.fmod = next((p for p in used if program.imports[p] == 'fmod'), None)
+    if program.fmod:
+        yield '(global $st0 (mut f64) (f64.const 0)) (global $st1 (mut f64) (f64.const 0))'
 
     # Compare the full pointer before narrowing it. Emit a few affine
     # windows (usually mappings, heap, stack), largest first for hot loads.
@@ -91,13 +128,17 @@ def prelude(program, used):
     for lo, hi, dst in sorted(program.regions, key=lambda r: r[0] - r[1]):
         yield f'''(if (i64.lt_u (i64.sub (local.get $p) (i64.const {lo})) (i64.const {hi-lo}))
           (then (return (i32.add (i32.wrap_i64 (local.get $p)) (i32.const {(dst-lo) & 0xffffffff})))))'''
+    extensions = '\n'.join(
+        f'(if (i64.eq (local.get $p) (i64.const {addr})) (then '
+        f'(global.set $pc (i32.const {(program.base + slot) & 0xffffffff})) return))'
+        for slot, addr in program.external.items())
     yield f'''(if (i64.ge_u (local.get $p) (i64.const {program.regions[0][2]})) (then unreachable))
         (i32.wrap_i64 (local.get $p)))
       (func $ptr (param $p i64) (param $limit i32) (result i32)
         (call $addr (call $project (local.get $p)) (local.get $limit)))
       (func $jump (param $p i64)
         (if (i64.ge_u (i64.sub (local.get $p) (i64.const {program.base + program.start}))
-                      (i64.const {program.end - program.start})) (then unreachable))
+                      (i64.const {program.end - program.start})) (then {extensions} unreachable))
         (global.set $pc (i32.wrap_i64 (local.get $p))))
       (func $push (param $x i64)
         (global.set $r4 (i64.sub (global.get $r4) (i64.const 8)))
@@ -106,13 +147,29 @@ def prelude(program, used):
         (i64.load (call $ptr (global.get $r4) (i32.const 4088)))
         (global.set $r4 (i64.add (global.get $r4) (i64.const 8))))'''
     # Integer arguments: RDI, RSI, RDX, RCX, R8, R9, then the stack.
-    params = ' '.join(f'(global.get $r{i})' for i in (7, 6, 2, 1, 8, 9))
+    params = [f'(global.get $r{i})' for i in (7, 6, 2, 1, 8, 9)]
+    stack = [f'(i64.load (call $ptr (i64.add (global.get $r4) (i64.const {offset})) (i32.const 4088)))'
+             for offset in (0, 8, 16)]
     for target in used:
         yield f'(func $b{target} (call $jump (call $pop))'
         name = program.imports[target]
-        if name != 'SDL_RenderPresent':
-            extra = '(i64.load (call $ptr (global.get $r4) (i32.const 4088)))' if name == '__snprintf_chk' else '(i64.const 0)'
-            yield f'(global.set $r0 (call $api{target} {params} {extra})) (return_call $run)'
+        if name in ARGUMENTS:
+            integer, vector = iter(params + stack), iter(range(8))
+            args = []
+            for kind in ARGUMENTS[name]:
+                if kind in 'ip':
+                    op = 'i32.wrap_i64' if kind == 'i' else 'f64.convert_i64_u'
+                    args.append(f'({op} {next(integer)})')
+                else:
+                    lane = 'f32x4' if kind == 'f' else 'f64x2'
+                    args.append(f'({lane}.extract_lane 0 (global.get $v{next(vector)}))')
+            call = f'(call $api{target} {" ".join(args)})'
+            if name in DOUBLES:
+                call = f'(global.set $v0 (f64x2.replace_lane 0 {ZERO} {call}))'
+            yield f'{call} (return_call $run)'
+        elif name not in ('SDL_RenderPresent', 'SDL_GL_SwapWindow'):
+            extra = stack[0] if name == '__snprintf_chk' else '(i64.const 0)'
+            yield f'(global.set $r0 (call $api{target} {" ".join(params)} {extra})) (return_call $run)'
         yield ')'
 
 
@@ -206,6 +263,7 @@ def condition(code):
     # Each adjacent pair is a condition and its inverse.
     test = {CC.O: '(global.get $o)', CC.B: '(global.get $c)', CC.E: '(global.get $z)',
             CC.BE: '(i32.or (global.get $c) (global.get $z))', CC.S: '(global.get $s)',
+            CC.P: '(global.get $p)',
             CC.L: '(i32.xor (global.get $s) (global.get $o))',
             CC.LE: '(i32.or (global.get $z) (i32.xor (global.get $s) (global.get $o)))'}
     positive = code if code % 2 else code - 1
@@ -241,6 +299,9 @@ def arithmetic(p, i):
             code.append('(if (i64.ne (local.get $b) (i64.const 0)) (then')
         if flags & Flag.ZF:
             code.append('(global.set $z (i64.eqz (local.get $r)))')
+        if flags & Flag.PF:
+            code.append('(global.set $p (i32.eqz (i32.and (i32.const 1) (i32.popcnt '
+                        '(i32.and (i32.const 255) (i32.wrap_i64 (local.get $r)))))))')
         if flags & Flag.SF:
             code.append(f'(global.set $s (i64.lt_s {signed(size, result)} (i64.const 0)))')
         if flags & (Flag.CF | Flag.OF):
@@ -303,8 +364,13 @@ def shuffle(a, b, indices):
 def vector(p, i):
     op = i.mnemonic
     b = operand(p, i, 1)
-    if op in (M.MOVAPS, M.MOVUPS, M.MOVDQA, M.MOVDQU, M.MOVAPD):
+    if op in (M.MOVAPS, M.MOVUPS, M.MOVDQA, M.MOVDQU, M.MOVAPD, M.MOVUPD):
         return write(p, i, b)
+    if op in (M.MOVLPS, M.MOVLPD, M.MOVHPS, M.MOVHPD):
+        lane = int(op in (M.MOVHPS, M.MOVHPD))
+        if i.op0_kind == Kind.MEMORY:
+            return write(p, i, f'(i64x2.extract_lane {lane} {b})')
+        return write(p, i, f'(i64x2.replace_lane {lane} {reg(i.op0_register)} {b})')
     if op in (M.MOVD, M.MOVQ, M.MOVSS, M.MOVSD):
         size = 4 if op in (M.MOVD, M.MOVSS) else 8
         src, dst = Reg.is_xmm(i.op1_register), Reg.is_xmm(i.op0_register)
@@ -323,8 +389,17 @@ def vector(p, i):
     a = reg(i.op0_register)
     if op in VECTORS:
         result = f'({VECTORS[op]} {a} {b})'
-    elif op in (M.PANDN, M.ANDNPS):
+    elif op in (M.PANDN, M.ANDNPS, M.ANDNPD):
         result = f'(v128.andnot {b} {a})'
+    elif op in (M.MOVLHPS, M.MOVHLPS):
+        lane = int(op == M.MOVLHPS)
+        result = f'(i64x2.replace_lane {lane} {a} (i64x2.extract_lane {1-lane} {b}))'
+    elif op == M.CVTPD2PS:
+        result = f'(f32x4.demote_f64x2_zero {b})'
+    elif op == M.CVTPS2PD:
+        if i.op1_kind == Kind.MEMORY:
+            b = f'(i64x2.replace_lane 0 {ZERO} {b})'
+        result = f'(f64x2.promote_low_f32x4 {b})'
     elif op in UNPACK:
         lane = abs(UNPACK[op])
         start = 0 if UNPACK[op] > 0 else 8
@@ -340,12 +415,17 @@ def vector(p, i):
         else:
             a, b = b, ZERO
         result = shuffle(a, b, (lane * 4 + k for lane in lanes for k in range(4)))
+    elif op == M.PSHUFLW:
+        lanes = [(i.immediate8 >> (2 * n)) & 3 for n in range(4)] + [4, 5, 6, 7]
+        result = shuffle(b, ZERO, (lane * 2 + k for lane in lanes for k in range(2)))
     elif op == M.PSRLDQ:
         result = shuffle(a, ZERO, (min(16, n + i.immediate8) for n in range(16)))
     elif op in SHIFTS and i.op1_kind == Kind.IMMEDIATE8:
         result = f'({SHIFTS[op]} {a} (i32.const {i.immediate8}))'
-    elif op in FLOAT or op in (M.CVTSI2SS, M.CVTSI2SD, M.CVTSS2SD, M.CVTSD2SS, M.COMISS, M.COMISD):
-        t = FLOAT[op][:3] if op in FLOAT else ('f32' if op in (M.CVTSI2SS, M.CVTSD2SS, M.COMISS) else 'f64')
+    elif op in FLOAT or op in (M.CVTSI2SS, M.CVTSI2SD, M.CVTSS2SD, M.CVTSD2SS, M.COMISS, M.COMISD,
+                              M.UCOMISS, M.UCOMISD, M.CMPSS, M.CMPSD, M.SQRTSS, M.MINSS, M.MAXSS):
+        t = 'f32' if op in (M.CVTSI2SS, M.CVTSD2SS, M.COMISS, M.UCOMISS, M.CMPSS,
+                            M.SQRTSS, M.MINSS, M.MAXSS) else FLOAT[op][:3] if op in FLOAT else 'f64'
         lanes = 'f32x4' if t == 'f32' else 'f64x2'
         x = f'({lanes}.extract_lane 0 {a})'
         if op in (M.CVTSI2SS, M.CVTSI2SD):
@@ -354,10 +434,26 @@ def vector(p, i):
             value = f'(f64.promote_f32 {scalar(i, b, "f32")})'
         elif op == M.CVTSD2SS:
             value = f'(f32.demote_f64 {scalar(i, b, "f64")})'
-        elif op in (M.COMISS, M.COMISD):
+        elif op in (M.COMISS, M.COMISD, M.UCOMISS, M.UCOMISD):
             y = scalar(i, b, t)
             return f'''(global.set $z (i32.eqz (i32.or ({t}.lt {x} {y}) ({t}.gt {x} {y}))))
+                (global.set $p (i32.or ({t}.ne {x} {x}) ({t}.ne {y} {y})))
                 (global.set $c (i32.eqz ({t}.ge {x} {y}))) (global.set $s (i32.const 0)) (global.set $o (i32.const 0))'''
+        elif op in (M.CMPSS, M.CMPSD) and i.immediate8 in (1, 6):
+            y = scalar(i, b, t)
+            test = f'({t}.lt {x} {y})' if i.immediate8 == 1 else f'(i32.eqz ({t}.le {x} {y}))'
+            mask = f'(i32.sub (i32.const 0) {test})'
+            if t == 'f32':
+                return write(p, i, f'(i32x4.replace_lane 0 {a} {mask})')
+            return write(p, i, f'(i64x2.replace_lane 0 {a} (i64.extend_i32_s {mask}))')
+        elif op == M.SQRTSS:
+            value = f'(f32.sqrt {scalar(i, b, t)})'
+        elif op in (M.MINSS, M.MAXSS):
+            y = scalar(i, b, t)
+            test = 'lt' if op == M.MINSS else 'gt'
+            value = f'(select {x} {y} (f32.{test} {x} {y}))'
+        elif op not in FLOAT:
+            raise NotImplementedError
         else:
             value = f'({FLOAT[op]} {x} {scalar(i, b, t)})'
         result = f'({lanes}.replace_lane 0 {a} {value})'
@@ -376,6 +472,22 @@ def instruction(p, i):
     op = i.mnemonic
     if op in (M.NOP, M.ENDBR64):
         return ''
+    # GCC inlines a two-slot x87 remainder loop with a libm fallback.
+    # The host returns the full remainder so C2 (try again) is always clear.
+    if p.fmod and op == M.FLD and i.op0_kind == Kind.MEMORY and width(i, 0) == 4:
+        x = f'(f32.reinterpret_i32 (i32.wrap_i64 {operand(p, i, 0)}))'
+        return f'(global.set $st1 (global.get $st0)) (global.set $st0 (f64.promote_f32 {x}))'
+    if p.fmod and op == M.FPREM:
+        return f'(global.set $st0 (call $api{p.fmod} (global.get $st0) (global.get $st1)))'
+    if p.fmod and op == M.FNSTSW and i.op0_register == R.AX:
+        test = p.code[i.next_ip]
+        if test.mnemonic == M.TEST and test.op0_register == R.AH and test.immediate8 == 4:
+            return put(R.AX, '(i64.const 0)')
+    if p.fmod and op == M.FSTP:
+        if i.op0_register == R.ST1:
+            return ''
+        if i.op0_kind == Kind.MEMORY and width(i, 0) == 8:
+            return write(p, i, '(i64.reinterpret_f64 (global.get $st0))')
     if op == M.RET and i.op_count == 0:
         return '(call $jump (call $pop)) (return_call $run)'
     if op in (M.CALL, M.JMP):

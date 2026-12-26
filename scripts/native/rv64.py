@@ -7,7 +7,6 @@ from lift import PAGE, imports, relocations
 
 
 ALIGN = 2
-ABI = '(param i32 i32 i32 i32 i32 i32 i32 i32) (result i32)'
 LOCALS = ''
 BRANCH = {'beq': 'eq', 'bne': 'ne', 'blt': 'lt_s', 'bge': 'ge_s', 'bltu': 'lt_u', 'bgeu': 'ge_u'}
 LOAD = {'ld': ('load', 8), 'lw': ('load32_s', 4), 'lwu': ('load32_u', 4),
@@ -153,6 +152,10 @@ def instruction(pc, op, args, link):
     return f'(call $unsupported (i32.const {pc})) unreachable'
 
 
+def abi(name):
+    return 'lib', '(param i32 i32 i32 i32 i32 i32 i32 i32) (result i32)'
+
+
 def prelude(program, used):
     for i, reg in enumerate(program.regs):
         name = f'x{i}' if i < 32 else f'f{i-32}'
@@ -160,7 +163,7 @@ def prelude(program, used):
     params = ' '.join(f'(i32.wrap_i64 (global.get $x{i}))' for i in range(10, 18))
     for target in used:
         yield f'(func $b{target} (global.set $pc (i32.wrap_i64 (global.get $x1)))'
-        if program.imports[target] != 'SDL_RenderPresent':
+        if program.imports[target] not in ('SDL_RenderPresent', 'SDL_GL_SwapWindow'):
             yield write('x10', f'(i64.extend_i32_s (call $api{target} {params}))')
             yield '(return_call $run)'
         yield ')'  # Present returns to the browser, with PC ready for the next frame.

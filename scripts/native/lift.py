@@ -35,7 +35,7 @@ def imports(text):
 
 
 class Program:
-    def __init__(self, isa, binary, base, regs, regions):
+    def __init__(self, isa, binary, base, regs, regions, procedures=None):
         self.isa, self.base, self.regs, self.regions = isa, base, regs, regions
         self.data_base = base
         for lo, hi, dst in regions:
@@ -43,6 +43,13 @@ class Program:
                 self.data_base = dst + base - lo
         code, self.end, self.imports, exits, references = isa.decode(binary)
         self.code, self.start = code, min(code)
+        # Give resolved extension functions table slots just beyond .text.
+        # They can be reached indirectly without any entry in the ELF PLT.
+        self.external = {}
+        for i, (addr, name) in enumerate((procedures or {}).items()):
+            slot = self.end + i * isa.ALIGN
+            self.external[slot] = addr
+            self.imports[slot] = name
         # Unwind ranges also find address-taken functions with no direct caller.
         frames = subprocess.check_output(['readelf', '-wf', binary], text=True)
         entries = {int(pc, 16) for pc in re.findall(r' FDE .* pc=(\w+)\.\.', frames)}
@@ -102,21 +109,23 @@ class Program:
             keep = self.blocks.keys()
         if self.regs[1] - self.base not in keep:
             raise ValueError('Cut lost its resume point')
-        used = sorted({p for entry in keep for p in self.edges[entry] if p in self.imports})
+        used = sorted({p for entry in keep for p in self.edges[entry] if p in self.imports} | self.external.keys())
         module = ['(module', '(type $block (func))',
                   '(import "host" "unsupported" (func $unsupported (param i32)))',
                   '(import "host" "missing" (func $missing (param i32)))',
                   '(import "host" "high" (func $high (param i64 i64) (result i64)))']
         for target in used:
-            if self.imports[target] != 'SDL_RenderPresent':
-                module.append(f'(import "lib" "{self.imports[target]}" (func $api{target} {self.isa.ABI}))')
+            name = self.imports[target]
+            if name not in ('SDL_RenderPresent', 'SDL_GL_SwapWindow'):
+                namespace, signature = self.isa.abi(name)
+                module.append(f'(import "{namespace}" "{name}" (func $api{target} {signature}))')
         # Direct jumps become tail calls. Returns, switch tables and function
         # pointers use a table indexed by instruction address, never a JS loop.
         mark = '(i32.store8 (local.get $tag) (i32.const 2))' if profile else ''
         step = self.isa.ALIGN
         module.append(f'''
         (memory (export "memory") {MEMORY_MB * 16})
-        (table {(self.end - self.start) // step} funcref)
+        (table {(self.end - self.start) // step + len(self.external)} funcref)
         (global $pc (export "pc") (mut i32) (i32.const {self.regs[1] & 0xffffffff}))
         (func $run (export "frame")
           (return_call_indirect (type $block)
@@ -132,6 +141,8 @@ class Program:
             (then (call $page (i32.add (local.get $p) (i32.const 4096)))))
           (local.get $p))''')
         module.extend(self.isa.prelude(self, used))
+        for slot in self.external:
+            module.append(f'(elem (i32.const {(slot - self.start) // step}) $b{slot})')
         for i, entry in enumerate(self.blocks):
             if entry not in keep:
                 continue
