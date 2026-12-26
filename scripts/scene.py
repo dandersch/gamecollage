@@ -1,0 +1,76 @@
+"""Compile one or two installed games at selected frames into an offline HTML file."""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from unity.player import package
+
+SRC = Path(__file__).resolve().parent
+CACHE = SRC.parent / '.cache/scenes'
+
+
+def build(path):
+    if (path / 'cut.json').is_file():
+        return path  # Explicit reuse of a previous build, still verified below.
+    if path.is_file() and path.suffix == '.pck':
+        game = 'squash'
+        command = [sys.executable, '-Bu', SRC / 'godot/build.py']
+    elif (path / 'UnityPlayer.so').is_file():
+        for game in ('dont-fall', 'bowling'):
+            spec = json.loads((SRC / f'unity/{game}.json').read_text())
+            if (path / Path(spec['player']).name).is_file():
+                break
+        else:
+            raise ValueError(f'No supported Unity executable in {path}')
+        command = [sys.executable, '-Bu', SRC / 'unity/native.py', '--game', game]
+        if game == 'bowling':
+            command = ['xvfb-run', '-a', *command]
+    else:
+        raise ValueError(f'Expected a supported Unity installation, Godot PCK or built cut: {path}')
+    # Never build into an existing capture. A failed build must leave the
+    # previous verified image and its matching references intact.
+    out = Path(tempfile.mkdtemp(dir=CACHE, prefix=game+'-'))
+    subprocess.run([*command, '--source', path, '--out', out], check=True)
+    print(f'Reuse this build: {out}', flush=True)
+    return out
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--cut', action='append', required=True, nargs=3, metavar=('GAME', 'ROUTE', 'FRAME'),
+                        help='installed game or built directory, reference route and zero-based start; repeat to pair')
+    parser.add_argument('-o', '--output', type=Path, default=CACHE / 'site/index.html')
+    args = parser.parse_args()
+    if len(args.cut) > 2:
+        parser.error('Choose one or two games')
+    if args.output.suffix != '.html':
+        parser.error('Choose an .html output file')
+    for source, _, _ in args.cut:
+        source = Path(source).resolve()
+        if source.is_dir() and (source / 'UnityPlayer.so').exists() and (
+                args.output.resolve().is_relative_to(source) or CACHE.resolve().is_relative_to(source)):
+            parser.error('Keep all output outside the installation')
+    CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    cuts, modules = [], {}
+    for source, route, frame in args.cut:
+        root = build(Path(source).resolve())
+        cut = json.loads((root / 'cut.json').read_text())
+        game = cut['game']
+        if game not in ('squash', 'bowling', 'native') or game in modules:
+            parser.error('Choose distinct supported native games')
+        saved = subprocess.check_output(['node', SRC / 'native/moment.mjs', root, route, frame])
+        cut['saved'] = json.loads(saved)
+        cuts.append(cut)
+        modules[game] = root / 'step.wasm'
+    args.output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
+        package(Path(tmp), json.dumps(cuts), 'native-play.mjs', modules)
+        (Path(tmp) / 'site/index.html').replace(args.output)
+    print(args.output)
+
+
+if __name__ == '__main__':
+    main()

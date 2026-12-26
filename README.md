@@ -4,6 +4,14 @@ Play scenes from different games back to back in one browser tab. Reach a
 gameplay checkpoint to switch automatically or press **F1** to switch and
 return without reloading.
 
+## Cut across engines
+
+[Choose a frame in a compiled Linux game](docs/scenes.md) and export one
+or two moments as a single offline HTML file. Jump into a 30-second Godot
+encounter, switch to a Unity duel and return to the same jump. Both games
+run translated machine code, including their own physics workers. **M**
+saves a playable checkpoint of just the active game.
+
 ## Extract a moment from a Unity release
 
 [Pair Bowling 3D with Don't Fall](docs/unity.md#pair-two-native-unity-versions).
