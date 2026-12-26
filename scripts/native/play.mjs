@@ -60,6 +60,7 @@ async function play(payload) {
   function tails() {
     return pending ?? [...voices].map(([name, v]) => [name, v.volume, audio.currentTime - v.start]);
   }
+  const route = [];
   let game, mask = 0, animation, next, timer, saving = false;
 
   function draw() {
@@ -95,6 +96,7 @@ async function play(payload) {
   }
 
   function restart() {
+    route.length = 0;
     game = restore(module, image, state, { graphics: state.gpu && graphics, gl, sound });
     draw();
     wait("Press a game key to play");
@@ -105,6 +107,13 @@ async function play(payload) {
     // Match the guest's clock (not the monitor refresh rate). Never try
     // to catch up a long interval spent with the browser tab hidden.
     if (time >= next) {
+      // Count only simulated frames, including the failing one. Offline
+      // files start at a different cut and never carry input history.
+      if (!payload) {
+        const last = route.at(-1);
+        if (last?.[1] === mask) last[0]++;
+        else route.push([1, mask]);
+      }
       try {
         const before = game.ticks;
         game.step(mask);
@@ -112,9 +121,11 @@ async function play(payload) {
         draw();
         if (game.ended) return wait("End of run · R to retry", true);
       } catch (error) {
-        console.warn(error);
         wait("Outside this cut · R to retry", true);
         window.sceneState.miss = error.message;
+        if (!payload) window.sceneState.repro = route.map(([n, bits]) =>
+          [n, keys.filter((key, i) => bits & (1 << i)).join("")]);
+        console.warn(error, window.sceneState.repro);
         return;
       }
     }

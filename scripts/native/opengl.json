@@ -69,6 +69,13 @@
         {
           "id": "the-ramp", "game": "Neverputt", "title": "The ramp",
           "args": ["map-putt/05_ramp.sol"], "approach": [[6, ""], [2, " "], [57, ""], [10, "S"]],
+          "train": [
+            [[20, "A"], [8, "W"], [1, " "], [304, ""], [4, "D"], [1, " "], [60, ""]],
+            [[19, "A"], [24, "W"], [1, " "], [271, ""]]
+          ],
+          "test": [
+            [[21, "A"], [22, "W"], [1, " "], [354, ""]]
+          ],
           "goal": "Press Space to roll down the ramp", "metric": ["game.c:view_c", 4, 1, "f32"], "target": -1, "action": " "
         },
         {

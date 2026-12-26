@@ -88,12 +88,13 @@ def compile_slice(program, state, work, out, sound_root):
 
 def scene_build(linux, dest, game, scene, arch):
     name = scene['id']
-    if not re.fullmatch('[a-z0-9-]+', name) or not game['train'] or not game['test']:
+    plan = dict(game, args=game['args'] + scene['args'], approach=scene['approach'],
+                train=game['train'] + scene.get('train', []), test=game['test'] + scene.get('test', []))
+    if not re.fullmatch('[a-z0-9-]+', name) or not plan['train'] or not plan['test']:
         raise ValueError('Expected a scene id, training routes and independent tests')
     print(f'{name}: recording {game["binary"]}', flush=True)
     work, out = dest / 'private' / name, dest / 'scenes' / name
     (work / 'data').mkdir(parents=True)
-    plan = dict(game, args=game['args'] + scene['args'], approach=scene['approach'])
     gl = game.get('opengl', False)
     recorder = work.parent / ('opengl.so' if gl else 'capture.so')
     if not recorder.exists():
@@ -118,7 +119,7 @@ def scene_build(linux, dest, game, scene, arch):
     del image
     program.lift(work / 'data/game.wasm')
     check = ['node', HERE / 'check.mjs']
-    subprocess.run([*check, work, work, 'profile', str(len(game['train']))], check=True, timeout=120)
+    subprocess.run([*check, work, work, 'profile', str(len(plan['train']))], check=True, timeout=120)
 
     # A full replay adds every missing dependency on each failed probe.
     # Rebuild once and demand a clean rerun, then open the native holdouts.
@@ -171,11 +172,11 @@ def main():
     with tarfile.open(site / 'native-source.tar', 'w') as archive:
         for name in ['amd64.py', 'build.py', 'capture.c', 'check.mjs', 'fetch.sh', 'gl.mjs', 'gpu.c',
                      'index.html', 'label.c', 'play.mjs', 'lift.py', 'present.S', 'record.py', 'runtime.mjs',
-                     'rv64.py', 'verify-gl.mjs']:
+                     'rv64.py', 'test_build.py', 'verify-gl.mjs']:
             archive.add(HERE / name, f'scripts/native/{name}')
         archive.add(args.recipe, 'scripts/native/scenes.json')
-        for name in ['scripts/slices/blocks.mjs', 'scripts/slices/compose.mjs', 'web/bridge.js', 'web/slices',
-                     'docs/native.md']:
+        for name in ['scripts/slices/blocks.mjs', 'scripts/slices/compose.mjs', 'scripts/slices/check.sh',
+                     'scripts/slices/probe.js', 'scripts/slices/check.js', 'web/bridge.js', 'web/slices', 'docs/native.md']:
             archive.add(root / name, name)
         for file in sorted((linux / 'source').iterdir()):
             if file.is_file() and not file.is_symlink() and file.name.endswith(('.tar.gz', '.tar.xz', '.dsc')):
