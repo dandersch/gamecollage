@@ -3,6 +3,7 @@ from copy import copy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import secrets
+import struct
 import subprocess
 from threading import Lock
 import time
@@ -77,18 +78,29 @@ def serve(port, out, name, ticks, buttons, trace, references, check, expand):
         def do_POST(self):
             if self.path != '/repair' or self.headers.get('X-Checkpoint') != token:
                 return self.send_error(403)
+            # Pointer cuts send seven buttons and two signed 12-bit
+            # deltas per tick. No field addresses guest memory directly.
+            width = 4 if buttons is None else 1
             length = self.headers.get('Content-Length', '')
             if self.headers.get('Transfer-Encoding') or not length.isascii() or not length.isdigit() or \
-                    len(length) > 4 or not 0 < int(length) <= ticks:
+                    len(length) > 4 or not 0 < int(length) <= ticks*width or int(length) % width:
                 return self.send_error(400)
             self.connection.settimeout(10)
             prefix = self.rfile.read(int(length))
-            if len(prefix) != int(length) or prefix.translate(None, buttons):
+            if len(prefix) != int(length):
                 return self.send_error(400)
+            if width == 4:
+                if any(b & 128 for b in prefix[::4]):
+                    return self.send_error(400)
+                keys = list(struct.unpack(f'<{len(prefix)//4}I', prefix))
+            else:
+                if prefix.translate(None, buttons):
+                    return self.send_error(400)
+                keys = prefix.decode()
             if not lock.acquire(blocking=False):
                 return self.send_error(409)
             try:
-                result = repair(prefix.decode())
+                result = repair(keys)
             except Exception:
                 traceback.print_exc()
                 return self.send_error(422)

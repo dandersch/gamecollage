@@ -19,8 +19,8 @@ if (!/^\d+$/.test(raw) || tick >= Math.min(ticks, states.length))
   throw Error(`${route}: select a starting frame from 0 to ${Math.min(ticks, states.length)-1}`);
 
 const module = await WebAssembly.compile(read('step.wasm'));
-const arena = game === 'squash';
-const start = (prepare, offset) => arena ? godot(module, prepare, offset) : unity(module, stage.frame.length, prepare, offset);
+const packed = game === 'squash' || game === 'blaster';
+const start = (prepare, offset) => packed ? godot(module, prepare, offset) : unity(module, stage.frame.length, prepare, offset);
 let advance = start();
 let saved;
 for (let i = 0; i < states.length; ++i) {
@@ -31,8 +31,8 @@ for (let i = 0; i < states.length; ++i) {
     assert.deepEqual(restored.frame(), advance.frame());
     advance = restored;
   }
-  const frame = advance(arena ? keys[i] : keys.charCodeAt(i) - 48);
-  const observed = arena ? frame : frame.subarray(2);
+  const frame = advance(packed ? keys[i] : keys.charCodeAt(i) - 48);
+  const observed = packed ? frame : frame.subarray(2);
   const words = new Uint32Array(observed.buffer, observed.byteOffset, observed.length);
   assert.deepEqual([...words], states[i], `${game} ${route} frame ${i+1}`);
 }

@@ -4,9 +4,20 @@ import {machine} from '../native/sparse.mjs';
 // Then five vectors per live body: identity, position, velocity, pivot
 // rotation and animated visual position. A removed body leaves no slot.
 export const stride = 15;
-export const lost = frame => !frame[3] || frame[6] !== 0;
+export const lost = frame => frame[0] === 1234568 ? frame[3] <= 0 || frame[10] < -5 : !frame[3] || frame[6] !== 0;
 
 export function observe(state, frame, stage, sound) {
+  if (frame[0] === 1234568) {
+    // Health, weapon and cooldown; audio cue, pitch and footstep pause;
+    // camera pose, then one health vector per original drone slot.
+    state.pose = frame;
+    state.health = frame[3];
+    state.entities = [{controlled:true, position:{x:frame[9], y:frame[10], z:frame[11]}}];
+    state.score = 0;
+    for (let i = 0; i < stage.enemies; i++) if (frame[15 + 3*i] < 0) state.score++;
+    if (frame[6]) sound?.(frame[6]-1, frame[7], 10**(-10/20));
+    return;
+  }
   const bodies = {};
   for (let i = 6; i < frame.length; i += stride) {
     const id = frame[i];
@@ -28,18 +39,19 @@ export function start(module, prepare, offset = 0) {
   const {memory, io, step, wakes} = guest;
   const input = new Uint32Array(memory.buffer, io.value, 1);
   const state = new Float32Array(memory.buffer, io.value + 4, 1023);
-  let tick = 70 + offset*2;
+  const length = () => state[0] === 1234568 ? state[2] : 6 + state[3]*stride;
   function advance(keys) {
     input[0] = keys;
     step();
-    tick += 2;
-    const length = 6 + state[3] * stride;
-    if (state[0] !== 1234567 || state[1] !== tick || !Number.isInteger(state[3]) || length < 6 || length > state.length)
+    const fps = state[0] === 1234568;
+    const tick = (35 + ++offset) * (fps ? 1 : 2);
+    const n = length();
+    if ((!fps && state[0] !== 1234567) || state[1] !== tick || !Number.isInteger(n) || n < (fps ? 39 : 6) || n > state.length)
       throw Error(`Invalid Godot observation at physics tick ${tick}`);
-    return state.subarray(0, length);
+    return state.subarray(0, n);
   }
   advance.guest = guest;
-  advance.frame = () => state.subarray(0, 6 + state[3]*stride);
+  advance.frame = () => state.subarray(0, length());
   advance.wakes = wakes;
   return advance;
 }

@@ -81,7 +81,7 @@ size_t fwrite(const void *data, size_t size, size_t count, FILE *stream) {
     if (!exchange && size == 1 && count >= 24) {
         float tag;
         memcpy(&tag, data, sizeof tag);
-        if (tag == 1234567.f) exchange = stream;
+        if (tag == 1234567.f || tag == 1234568.f) exchange = stream;
     }
     if (stream != exchange) {
         typeof(fwrite) *next = dlsym(RTLD_NEXT, "fwrite");

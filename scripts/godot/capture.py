@@ -29,30 +29,46 @@ def fetch(path, url, digest):
     return path
 
 
+def engine(root, local):
+    if local.is_file():
+        binary = local.read_bytes()
+        if sha256(binary).hexdigest() != '32f8d7596c4b41185512b1c49d69f2da3be018fd784a53e349fa92a98a97bcde':
+            raise ValueError(f'Unexpected engine build: {local}')
+        (root / ENGINE).write_bytes(binary)
+    else:
+        archive = fetch(OUT / 'linux.zip', f'https://github.com/godotengine/godot-builds/releases/download/4.7.1-stable/{ENGINE}.zip',
+                        'c7ff14fd28472c8d4f193043de30278dcf7e5241a1dcf7566b02e27addaa33ba')
+        with ZipFile(archive) as z:
+            z.extract(ENGINE, root)
+    (root / ENGINE).chmod(0o700)
+    return root / ENGINE
+
+
+def identify(data):
+    digest = sha256(data).hexdigest()
+    if digest == PACK_SHA256:
+        return 'squash'
+    # A clean Godot import assigns new resource IDs to embedded meshes.
+    # Trust the digest recorded by our pinned export, never a sidecar
+    # supplied alongside a third-party installation.
+    pin = OUT / 'blaster.sha256'
+    if pin.exists() and digest == pin.read_text().strip():
+        return 'blaster'
+    raise ValueError('Unknown Godot pack. Use the pinned demo or run scripts/godot/export.py.')
+
+
 @contextmanager
-def checkpoint(source=None, observer=SRC / 'observe.gd'):
+def checkpoint(source=None):
     OUT.mkdir(mode=0o700, parents=True, exist_ok=True)
     pack = source or fetch(OUT / 'squash.pck',
                            'https://godotengine.github.io/godot-demo-projects/3d/squash_the_creeps/index.pck', PACK_SHA256)
     with TemporaryDirectory(dir=OUT) as tmp:
         root = Path(tmp)
         data = pack.read_bytes()
-        if sha256(data).hexdigest() != PACK_SHA256:
-            raise ValueError(f'Unexpected game pack: {pack}')
+        game = identify(data)
+        observer = SRC / ('blaster.gd' if game == 'blaster' else 'observe.gd')
         (root / 'game.pck').write_bytes(data)
-        local = pack.with_name(ENGINE)
-        if local.is_file():
-            binary = local.read_bytes()
-            if sha256(binary).hexdigest() != '32f8d7596c4b41185512b1c49d69f2da3be018fd784a53e349fa92a98a97bcde':
-                raise ValueError(f'Unexpected engine build: {local}')
-            (root / ENGINE).write_bytes(binary)
-            del binary
-        else:
-            archive = fetch(OUT / 'linux.zip', f'https://github.com/godotengine/godot-builds/releases/download/4.7.1-stable/{ENGINE}.zip',
-                            'c7ff14fd28472c8d4f193043de30278dcf7e5241a1dcf7566b02e27addaa33ba')
-            with ZipFile(archive) as z:
-                z.extract(ENGINE, root)
-        (root / ENGINE).chmod(0o700)
+        engine(root, pack.with_name(ENGINE))
         (root / 'override.cfg').write_text('[threading]\nworker_pool/max_threads=1\n')
         shim = root / 'checkpoint.so'
         subprocess.run(['gcc', '-O2', '-Wall', '-fno-builtin', '-fPIC', '-shared', SRC / 'checkpoint.c',
@@ -80,6 +96,7 @@ def checkpoint(source=None, observer=SRC / 'observe.gd'):
                 if worker['futex'] != gate:
                     raise ValueError('Godot worker is not waiting for the next job')
                 stage = json.loads((root / 'stage.json').read_text())
+                stage['game'] = game
                 with open(f'/proc/{pid}/mem', 'rb') as mem:
                     yield player, mem.fileno(), entry, worker, stage
             finally:
@@ -100,10 +117,12 @@ def train(fd, entry, worker, route, offset=0, resume=None, save=()):
     marks = dict.fromkeys(save)
     inputs = (struct.pack('<I4092x', key) for key in route[offset:])
     for page in trace.train(inputs, resume=resume, bookmarks=marks):
-        tag, tick, score, count, total, _, first = struct.unpack_from('<7f', page, 4)
-        if tag != 1234567 or tick != 72 + (offset+len(states))*2:
+        tag, tick, _, count, _, _, first, _, _, _, height = struct.unpack_from('<11f', page, 4)
+        fps = tag == 1234568
+        if (not fps and tag != 1234567) or tick != (36 + offset + len(states)) * (1 if fps else 2):
             raise ValueError(f'Missing observation at frame {offset+len(states)}')
         states.append(page)
-        if not count or first:
-            break  # The player was removed from the scene.
+        lost = (count <= 0 or height < -5) if fps else (not count or first)
+        if lost:
+            break  # Stop before a scene reload on death.
     return trace.pages, trace.data, trace.sizes, states, marks

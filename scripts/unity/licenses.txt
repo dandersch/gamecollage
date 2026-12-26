@@ -11,6 +11,10 @@ Godot Engine and Squash the Creeps (gameplay) · https://godotengine.org/license
 Copyright (c) 2014-present Godot Engine contributors
 Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 
+Starter Kit FPS · https://github.com/KenneyNL/Starter-Kit-FPS
+Copyright (c) 2026 Kenney
+Models, sprites and sounds: CC0 · https://creativecommons.org/publicdomain/zero/1.0/
+
 Jolt Physics · https://github.com/jrouwe/JoltPhysics
 Copyright 2021 Jorrit Rouwe
 
