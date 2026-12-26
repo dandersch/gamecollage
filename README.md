@@ -6,17 +6,22 @@ return without reloading.
 
 ## Cut a running Linux game into WebAssembly
 
-[Build two collages from Debian binaries](docs/native.md). **Crossfire**
-and **Free fall** pair four moments from Freedoom and SDL Sopwith. The
-compiler captures a running process, translates the machine code and keeps
-the memory pages the scene needs. Neither game needs a source port. The
-browser runs the cut locally. Press **M** during play to download a new
-moment as a single playable HTML file, then open it offline and take a
-different path.
+[Build playable moments from Debian binaries](docs/native.md). The compiler
+captures a running process, translates its machine code and keeps the parts
+of memory and graphics resources reached in play. The browser runs the
+game's simulation locally. Choose **Save collection offline** to keep both
+collages in one HTML file, or press **M** during play to save just that
+moment. Open the file offline and take a different path.
 
-The same recipe works on both **x86-64 and RV64 Linux** binaries. This is
-an experimental target for games that present software frames through SDL2.
-It doesn't accept Windows executables or GPU renderers.
+- **On the money** and **Downhill** pair Neverball with Neverputt. The
+  compiler translates the x86-64 desktop programs and replaces their
+  OpenGL and sound calls with WebGL 2 and Web Audio. It doesn't use the
+  upstream browser port.
+- **Crossfire** and **Free fall** pair Freedoom with SDL Sopwith. The same
+  software-rendered scenes build from **x86-64 or RV64** executables.
+
+Each recipe describes how to reach the cuts and what to check against the
+original games. The compiler supports a subset of Linux, SDL2 and OpenGL.
 
 ## Build a collage from installed games
 
@@ -57,7 +62,7 @@ and limitations, or [the original event-trigger investigation](docs/event-trigge
 **Diablo is free-play only:** it is never selected by the challenge relay, and
 visiting it manually hides the challenge strip without discarding other tasks.
 
-Neverball is disabled: it is not loaded or selected by the collage. Its integration,
+Neverball is disabled in the whole-game server. Its integration,
 four challenge definitions, and historical notes below remain for later reuse.
 The active challenge circuit is Doom ↔ Quake, with randomized objectives.
 
