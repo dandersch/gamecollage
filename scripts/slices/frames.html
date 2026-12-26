@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Frame inspector · Game Collage</title>
+<style>
+  :root { color-scheme: dark; --lime: #c5fb80; --muted: #adb5bc; --line: #384049; }
+  body { background: #131619; color: #f5f7fa; font: 15px/1.4 system-ui,sans-serif; margin: 0 auto; width: min(92%, 820px); }
+  header, section, footer, nav, #frames, #passes { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  header, section, footer { justify-content: space-between; }
+  header { padding: 24px 0 18px; }
+  h1 { font-size: 21px; letter-spacing: -.6px; margin: 0; }
+  button { font: inherit; color: #d9dfe5; background: transparent; border: 1px solid var(--line); padding: 6px 12px; border-radius: 5px; cursor: pointer; }
+  button:hover { border-color: var(--lime); }
+  button[aria-pressed=true] { background: var(--lime); color: #17200a; border-color: var(--lime); }
+  canvas { display: block; max-width: 100%; max-height: 100%; width: calc(var(--height) * var(--aspect, 1)); height: auto; aspect-ratio: var(--aspect, auto); }
+  figure { --height: min(59vh, 54vw, 500px); height: var(--height); background: #090b0d; margin: 0; display: flex; justify-content: center; align-items: center; border-radius: 6px; overflow: hidden; position: relative; }
+  section, footer, output { font: 13px/1.5 ui-monospace,monospace; color: var(--muted); }
+  section { margin: 16px 0; }
+  main button { padding: 4px 10px; }
+  main button[aria-pressed=true] { color: var(--lime); background: #293422; border-color: #637852; }
+  input { width: 100%; accent-color: var(--lime); margin: 0; height: 30px; cursor: pointer; }
+  label { color: white; }
+  footer { margin: 12px 0; border-top: 1px solid var(--line); padding-top: 14px; }
+  output:not(:empty) { position: absolute; inset: 0; background: #090b0d; padding: 18px; color: #ffb296; white-space: pre-wrap; overflow: auto; }
+  main[inert] output { color: var(--muted); display: grid; place-items: center; }
+  main[inert] :is(section, footer) { visibility: hidden; }
+  @media (max-width: 600px) { header { padding: 14px 0; } button { padding: 7px 9px; } section { margin: 12px 0; } }
+</style>
+<header><h1>Frame inspector</h1><nav aria-label="Captures"></nav></header>
+<main>
+  <figure><canvas></canvas><output>Loading WebGL 2…</output></figure>
+  <section><div id="frames" role="group" aria-label="Frame"></div><span id="stats"></span></section>
+  <footer><label for="draw">Draw <span id="count"></span></label><span id="info"></span>
+    <input id="draw" type="range" min="1" disabled>
+    <span>Drag to inspect earlier draws.</span><div id="passes" role="group" aria-label="Pass endpoints"></div>
+  </footer>
+</main>
+<script type="module">
+// @capture
+const $ = s => document.querySelector(s);
+const canvas = $('canvas'), slider = $('#draw'), status = $('output');
+const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true });
+let player, data, selected, pending;
+function buttons(container, labels, select) {
+  $(container).replaceChildren(...labels.map((name, i) => {
+    const button = document.createElement('button');
+    button.textContent = name;
+    button.onclick = () => select(i);
+    return button;
+  }));
+}
+function mark(container, index) {
+  [...$(container).children].forEach((el, i) => el.setAttribute('aria-pressed', i === index));
+}
+function seek() {
+  try {
+    const { target, program, width, height } = player.render(slider.valueAsNumber);
+    canvas.style.setProperty('--aspect', width / height);
+    mark('#passes', player.passes.findIndex(p => p.draw === slider.valueAsNumber));
+    $('#count').textContent = `${slider.value} / ${slider.max}`;
+    $('#info').textContent = [target ? `Target ${target}` : 'Window', `${width} × ${height}`,
+      program ? `Program ${program}` : 'Fixed function'].join(' · ');
+    status.textContent = '';
+  } catch (e) { status.textContent = e.message; }
+}
+function show(index) {
+  cancelAnimationFrame(pending);
+  player?.dispose();
+  player = null;
+  slider.disabled = true;
+  mark('#frames', index);
+  const frame = data.frames[index];
+  canvas.width = frame.width;
+  canvas.height = frame.height;
+  $('#passes').replaceChildren();
+  $('#count').textContent = $('#info').textContent = $('#stats').textContent = '';
+  slider.value = slider.max = frame.draws;
+  try {
+    player = replay(gl, frame, data.blobs, linkProgram);
+    const programs = frame.commands.filter(c => c[0] === 'link').length;
+    $('#stats').textContent = programs ? `${programs} shader program${programs === 1 ? '' : 's'}` : 'Fixed function';
+    buttons('#passes', player.passes.map(p => p.label), i => {
+      slider.value = player.passes[i].draw;
+      seek();
+    });
+    slider.disabled = false;
+    seek();
+  } catch (e) { status.textContent = e.message; }
+}
+async function load(index) {
+  selected = index;
+  mark('nav', index);
+  cancelAnimationFrame(pending);
+  $('main').inert = true;
+  status.textContent = `Loading ${captures[index][0]}…`;
+  try {
+    if (!gl) throw Error('This viewer needs WebGL 2.');
+    const bytes = Uint8Array.fromBase64(captures[index][1]);
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+    const capture = await new Response(stream).json();
+    if (selected !== index) return;
+    data = capture;
+    data.blobs = data.blobs.map(b => Uint8Array.fromBase64(b));
+    buttons('#frames', data.frames.map(f => String(f.number)), show);
+    $('#frames').prepend('Frame ');
+    show(0);
+  } catch (e) { status.textContent = e.message; }
+  finally { if (selected === index) $('main').inert = false; }
+}
+slider.oninput = () => {
+  cancelAnimationFrame(pending);
+  pending = requestAnimationFrame(seek);
+};
+buttons('nav', captures.map(c => c[0]), load);
+await load(0);
+</script>
+</html>
