@@ -4,6 +4,7 @@ import {createPhysics} from './physics.mjs';
 import {restore} from './runtime.mjs';
 import {view} from './view.mjs';
 import {runner} from './runner.mjs';
+import {capturedView} from './graphics.mjs';
 
 export async function play(data, wasmBinary, save) {
   const $ = selector => document.querySelector(selector);
@@ -21,6 +22,10 @@ export async function play(data, wasmBinary, save) {
   const canvas = $('canvas');
   const renderer = new WebGLRenderer({canvas, alpha:true, antialias:true});
   const slots = [data].flat().map(cut => ({cut, start:cut.saved ?? cut.snapshot}));
+  for (const slot of slots) if (slot.cut.graphics) {
+    slot.original = await capturedView(renderer, slot.cut);
+    slot.draw = slot.original;
+  }
   let slot, cut, game, start, racing, running = false, then, elapsed, audio;
   function sound(index) {
     if (!audio || !running) return;
@@ -85,12 +90,19 @@ export async function play(data, wasmBinary, save) {
     for (const button of $('#cuts').children) button.setAttribute('aria-pressed', cut[button.dataset.start] === start);
     pause();
   }
+  function showView(original) {
+    if (!original) slot.remix ??= (racing ? runner : view)(renderer, cut.snapshot);
+    slot.draw = original ? slot.original : slot.remix;
+    $('main').classList.toggle('original', original);
+    $('#look').hidden = !slot.original;
+    $('#look').textContent = original ? 'Remix' : 'Original';
+  }
   function switchTo(next) {
     // Park the live PhysX scene, including its warm contact caches.
     slot = next;
     ({cut, game, start} = slot);
     racing = cut.game === 'kapara';
-    slot.draw ??= (racing ? runner : view)(renderer, cut.snapshot);
+    showView(!!slot.original && slot.draw === slot.original);
     $('main').classList.toggle('runner', racing);
     $('h1').innerHTML = racing ? 'Kap<em>ara</em>' : "Don't <em>Fall</em>";
     document.title = (racing ? 'Kapara' : "Don't Fall") + ' · Game collage';
@@ -146,6 +158,10 @@ export async function play(data, wasmBinary, save) {
     requestAnimationFrame(frame);
   }
   $('#swap').onclick = () => switchTo(slots.find(other => other !== slot));
+  $('#look').onclick = () => {
+    showView(slot.draw !== slot.original);
+    refresh();
+  };
   $('#play').disabled = false;
   $('#play').onclick = resume;
   $('#pause').onclick = pause;
@@ -183,5 +199,15 @@ export async function play(data, wasmBinary, save) {
   switchTo(slots[0]);
   requestAnimationFrame(frame);
   // Same solver and module as play, in a separate scene for reference checks.
-  window.openCut = (snapshot = start) => restore({...cut, snapshot}, physics);
+  window.openCut = (snapshot = start) => {
+    const test = restore({...cut, snapshot}, physics);
+    if (slot.original) test.render = (w, h) => {
+      renderer.setSize(w, h, false);
+      slot.draw(test.state, w/h);
+      const image = canvas.toDataURL();
+      refresh();
+      return image;
+    };
+    return test;
+  };
 }

@@ -44,6 +44,15 @@
   .keys div {gap:5px}
   .keys button {font:700 14px monospace;min-height:33px;width:34px;border-radius:8px;padding:0;background:#ffffff12;color:white}
   .keys .down {color:#1b1740;background:#76f5ff;border-color:transparent}
+  #look {font-size:13px;min-width:88px}
+  .original h1,.original .wave,.original .wave span,.original .keys span,.original p {color:#24243a;text-shadow:none}
+  .original h1 em {color:#e53138}
+  .original #play {background:#db2934;color:white;box-shadow:0 4px 0 #922532}
+  .original #play:hover {background:#ed3740}
+  .original p {width:fit-content;background:#ffffffdc;border-radius:9px;padding:5px 12px;margin-bottom:10px}
+  .original section {bottom:4%}
+  .original #cuts {background:#292a3cde}
+  .original #cuts button[aria-pressed=true] {background:#66687b}
   [hidden] {display:none!important}
   @media(max-width:900px),(pointer:coarse) {
     header {top:max(14px,env(safe-area-inset-top))} nav {gap:5px}
@@ -61,15 +70,19 @@
     .runner section {bottom:max(79px,calc(64px + env(safe-area-inset-bottom)))}
     .runner #play {min-width:140px}
     .runner p {margin-bottom:9px}
+    .original section {bottom:54%}
     #swap {padding:0 9px}
   }
   @media(max-width:560px) {
     #swap {position:absolute;top:52px;min-height:34px}
+    #look {position:absolute;right:0;top:52px;min-height:34px}
     p {max-width:90%}
   }
   @media(max-height:540px) and (min-width:550px) {
     .wave {top:12px} header {top:10px} footer {bottom:10px;justify-content:center}
     canvas {top:0;height:100%;width:80%}
+    .original canvas {width:100%}
+    .runner .wave {top:64px}
     section,.runner section {right:3%;width:25%;top:50%;bottom:auto;transform:translateY(-50%)}
     #play {min-height:40px;min-width:130px;font-size:15px} p {margin-bottom:12px}
     .keys {position:absolute;bottom:0;width:100%;justify-content:space-between;pointer-events:none}
@@ -101,6 +114,7 @@
     <h1></h1>
     <button id="swap" title="Switch games (F1)" hidden><svg viewBox="0 0 24 24"><path d="M3 8h17l-4-4M21 16H4l4 4"/></svg><span></span></button>
     <nav aria-label="Playback">
+      <button id="look" title="Switch between captured and remixed graphics" hidden></button>
       <button class="icon" id="pause" title="Pause (Space)" aria-label="Pause"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="4"/></svg></button>
       <button class="icon" id="retry" title="Restart (R)" aria-label="Restart"><svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg></button>
       <button id="save" title="Download playable HTML (M)" aria-label="Save moment"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg><span>Save moment</span></button>

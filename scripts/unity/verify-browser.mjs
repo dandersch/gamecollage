@@ -13,7 +13,7 @@ const browser = (...args) => execFileSync('agent-browser', ['--session', `unity-
 const state = () => JSON.parse(browser('eval', 'sceneState'));
 const distance = (a,b) => Math.hypot(a.x-b.x, a.y-b.y, a.z-b.z);
 
-function simulate(keys, moment) {
+function simulate(keys, moment, cameras = []) {
   const cut = [JSON.parse(document.querySelector('#data').textContent)].flat().find(c => c.game === sceneState.scene);
   const game = window.openCut(cut[moment]);
   const samples = [];
@@ -23,12 +23,14 @@ function simulate(keys, moment) {
       const player = objects.find(e => e.scripts.PlayerMovement);
       const camera = objects.find(e => e.fov);
       const data = objects.find(e => e.scripts.GameData).scripts.GameData;
+      const images = {};
       for (const key of keys) {
         if (game.state.over) break;
+        if (cameras.includes(game.state.tick)) images[game.state.tick] = game.render(640,400);
         samples.push({tick:game.state.tick, player:player.position, camera:camera.position, score:data.score});
         game.step(key);
       }
-      return {samples, over:game.state.over, tick:game.state.tick};
+      return {samples, images, over:game.state.over, tick:game.state.tick};
     }
     for (const key of keys) {
       const {entities, forces, tick} = game.state;
@@ -44,12 +46,35 @@ function simulate(keys, moment) {
   return samples;
 }
 
+function compareImage(name, image) {
+  const rgb = input => execFileSync('magick', ['png:-', '-depth', '8', 'rgb:-'], {input});
+  const expected = rgb(readFileSync(new URL(`../../.cache/unity/kapara/${name}.png`, import.meta.url)));
+  const actual = rgb(Buffer.from(image.split(',')[1], 'base64'));
+  assert.equal(actual.length, 640*400*3);
+  assert.equal(expected.length, actual.length);
+  // The flat sky fills half the image. Check the course separately so
+  // background pixels cannot hide incorrect materials or missing shadows.
+  let total = 0, course = 0;
+  for (let i = 0; i < actual.length; i++) {
+    const error = Math.abs(actual[i] - expected[i]);
+    total += error;
+    if (i >= actual.length/2) course += error;
+  }
+  const mean = total / actual.length, road = course / (actual.length/2);
+  console.log(`${name}: mean absolute RGB error ${mean.toFixed(3)}, lower half ${road.toFixed(3)}`);
+  assert.ok(mean < 1 && road < 1.5);
+}
+
 function compareRun(name, offset = 0, moment = offset ? 'extra' : 'snapshot') {
   const keys = kapara.routes[name].flatMap(([n, key]) => Array(n).fill(key)).slice(offset);
   const trace = read(`../../.cache/unity/kapara/${name}.jsonl`).trim().split('\n').map(JSON.parse);
   const end = trace.at(-1);
   const frames = Object.groupBy(trace, s => s.frame);
-  const {samples, over, tick} = JSON.parse(browser('eval', `(${simulate})(${JSON.stringify(keys)}, '${moment}')`));
+  const cameras = browser('is', 'visible', '#look').trim() === 'true' ?
+    (kapara.cameras[name] ?? []).filter(t => t >= offset) : [];
+  const {samples, images, over, tick} = JSON.parse(browser('eval',
+    `(${simulate})(${JSON.stringify(keys)}, '${moment}', ${JSON.stringify(cameras)})`));
+  for (const t of cameras) compareImage(`${name}-${t}`, images[t]);
   assert.equal(tick, end.frame + 1);
   assert.equal(samples.length, tick - offset);
   assert.equal(over, {'GameManager.CompleteLevel':'won', 'GameManager.EndGame':'lost'}[end.type]);
@@ -117,6 +142,15 @@ function arena() {
 }
 
 function runner() {
+  if (JSON.parse(read('../../.cache/unity/kapara/cut.json')).graphics) {
+    const before = state();
+    browser('click', '#look');
+    assert.equal(browser('get', 'text', '#look').trim(), 'Original');
+    assert.deepEqual(state(), before);
+    browser('click', '#look');
+    assert.equal(browser('get', 'text', '#look').trim(), 'Remix');
+    assert.deepEqual(state(), before);
+  }
   for (const name of Object.keys(kapara.routes)) compareRun(name);
   for (const name of ['finish','drift']) compareRun(name, kapara.extra.offset);
   browser('keydown', 'ArrowRight');
@@ -150,12 +184,14 @@ try {
     assert.deepEqual(state(), other);
     browser('press', 'F1');
   }
+  const graphics = browser('is', 'visible', '#look');
   browser('download', '#save', fileURLToPath(save));
   browser('set', 'offline', 'on');
   browser('open', save.href);
   browser('wait', '--fn', '!!window.sceneState');
   assert.deepEqual(state(), {...paused, atCut: true});
   assert.equal(browser('is', 'visible', '#swap').trim(), 'false');
+  assert.equal(browser('is', 'visible', '#look'), graphics);
   if (first === 'kapara') {
     assert.ok(paused.tick < 652, 'save before the two native input paths split');
     for (const name of ['finish','drift']) compareRun(name, paused.tick, 'saved');
