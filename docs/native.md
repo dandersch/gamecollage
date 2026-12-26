@@ -8,6 +8,7 @@ emulator, downloads the level pack or replays inputs to reach that frame.
 
 | Recipe in `scripts/native/` | Debian games | Target |
 | --- | --- | --- |
+| `shaders.json` | OpenMRac 1.2-3 with Neverball and Neverputt | x86-64, GLSL 330 core to WebGL 2, OpenAL to Web Audio |
 | `opengl.json` | Neverball and Neverputt 1.6.0+git20180603-3+b1 | x86-64, OpenGL to WebGL 2, sound effects |
 | `scenes.json` (default) | Chocolate Doom 3.1.0-1 with Freedoom 0.13.0-2, SDL Sopwith 2.8.0-1 | x86-64 or RV64, software SDL2 frames, silent |
 
@@ -25,13 +26,14 @@ python3 -m venv .cache/lifter
 .cache/lifter/bin/pip install iced-x86==1.21.0
 bash scripts/native/fetch.sh .cache/linux-amd64 amd64
 .cache/lifter/bin/python -B scripts/native/build.py --linux .cache/linux-amd64 \
-  --recipe scripts/native/opengl.json .cache/cuts
+  --recipe scripts/native/shaders.json .cache/cuts
 python3 -m http.server 8080 --bind 127.0.0.1 --directory .cache/cuts/site
 ```
 
-Omit `--recipe scripts/native/opengl.json` for the software examples. In a
-downloaded **Source & licenses** archive the selected recipe is already
-`scenes.json`, so omit that option there too.
+Use `--recipe scripts/native/opengl.json` for just the ball games or omit
+`--recipe` for the software examples. In a downloaded **Source & licenses**
+archive the selected recipe is already `scenes.json`, so omit that option
+there too.
 
 Alternatively, run the software examples on **RISC-V** builds with QEMU 10:
 
@@ -49,8 +51,9 @@ separate apt cache, verifies Debian's signed package index and unpacks the
 target packages without installing them on the host. The C compiler builds
 the recorder and a font helper. The game sources go into the optional
 download archive. The translator never reads or builds them. OpenGL capture
-uses offscreen Mesa on the CPU and deliberately disables the original audio
-thread. A message about failing to open the audio device is expected.
+uses offscreen Mesa on the CPU. The recorder disables the SDL audio thread
+in the ball games, so a message about failing to open the audio device is
+expected there. OpenMRac uses OpenAL Soft's loopback device instead.
 
 Open `http://127.0.0.1:8080/` in a current desktop Chromium browser. For
 offline play, choose **Save collection offline** or open the generated
@@ -60,12 +63,16 @@ Checkpoints read the running game's state independently of the keyboard.
 
 | Collage | First scene | Second scene |
 | --- | --- | --- |
+| Rolling start | Hold **W** to reach the bend in OpenMRac | Hold **W** to collect a coin in Neverball |
+| Cut the corner | Press **Space** to putt down the ramp | Hold **W + A** to turn left in OpenMRac |
 | On the money | Hold **W** to collect a coin | Press **Space** to putt toward the flag |
 | Downhill | Press **Space** to roll down the ramp | Hold **W** to cross the coin field |
 | Crossfire | Hold **W** to cross the hall | Hold **B** to score 100 points |
 | Free fall | Hold **H** to land | Hold **W** to advance |
 
 Use **F1** to switch manually, **P** to pause or **R** to retry one scene.
+Turn off automatic switching to drive a full lap. In OpenMRac, **W**
+accelerates, **A/D** steer and **S** brakes or reverses.
 For a different shot in Neverputt, aim with **A/D** and set power with
 **W/S** before pressing **Space**.
 
@@ -98,8 +105,19 @@ or shrink the slice again.
 3. The first translation marks executed blocks and accessed 4 KiB pages on
    training inputs. Host reads count too. `build.py` keeps both sides of
    reachable branches, direct calls, inferred callbacks and switch targets.
+   If every path through a callee ends in an unavailable host call, the
+   compiler can drop its return edge. It keeps the call and its diagnostic.
+   An unobserved branch or unresolved jump alone never justifies pruning.
    It keeps touched memory and one adjacent page on each side within the
-   same mapping. It clears the original `.text` bytes from those pages.
+   same mapping. On touched pages it also looks for short lists of pointers
+   with matching start, end, capacity and element count. An unvisited cell of
+   a track can have its own list of objects the car has already encountered.
+   The compiler keeps the list only if its capacity fits in 4 KiB and every
+   entry points back into the original retained pages of the same mapping.
+   It never searches those newly retained pages for more links. The recorder
+   isolates each copied driver resource in its own mapping, so reading one
+   shader doesn't retain the next. The compiler clears the original `.text`
+   bytes from the packed pages.
 4. `check.mjs` tests the smaller build with idle input and each held key
    for up to 90 simulated seconds, plus 32 deterministic 15-second chords
    per scene. When a path fails, it replays the whole path against the full
@@ -110,10 +128,36 @@ or shrink the slice again.
    The examples reserve at least two branches per scene for this check.
    It checks selected game objects and the clock on every frame, plus exact
    SDL texture bytes or the ordered OpenGL draw signatures (mode, offset,
-   count, type and bound object IDs). It restores a fresh instance from a
-   new cut twice per branch. Only then does `compose.mjs` pack the site.
+   count, type and bound object IDs). OpenMRac also checks the program,
+   vertex array and texture units at each draw, and the order, parameters
+   and float bits of the supported OpenAL commands. It restores a fresh
+   instance from a new cut twice per branch. Only then does `compose.mjs`
+   pack the site.
 
 ## Where the 3D engine ends
+
+**OpenMRac** runs its own car physics, camera, HUD and rendering decisions
+in Wasm. At the cut, `gpu.c` reads back the linked programs' attached
+vertex and fragment sources, attribute slots, uniforms, vertex array,
+buffers, 2D textures and cube maps. They use the same memory profiler as
+the CPU. `gl.mjs` links each program on first use. It replaces the desktop
+version directive with GLSL ES 300 and high precision defaults, binds the
+original attribute slots and resolves uniform locations by name. This
+requires shaders whose bodies already fit the WebGL 2 language subset.
+
+For example, both races start with nine linked programs. Speedway keeps
+shader source for seven of them and Factory bend keeps eight. The program
+table in `scene.json` still describes all nine handles. Only the retained
+programs have source bytes in `data/state.bin`.
+
+`openal.c` advances the native mixer on the game clock and captures mono
+PCM buffers, source bindings, gain, pitch, loop flags and playback offsets.
+`openal.mjs` turns live sources into Web Audio nodes. It tracks changes in
+pitch so a save made mid-acceleration can resume partway through the loop.
+The tests compare commands, not the final sound wave. The native lap test
+uses a fresh home directory per route so a saved ghost cannot affect the
+next race. In the browser, replay writes advance a file position and discard
+the bytes. They never write a ghost to disk.
 
 Neverball and Neverputt are different executables that share an engine.
 Their translated code still handles physics, camera movement, gameplay
@@ -132,20 +176,27 @@ requested gain. This replaces the native mixer. It doesn't reproduce its
 PCM output or background music.
 
 Matching draw signatures doesn't prove that pixels match. `verify-gl.mjs`
-plays the same branches in Chromium and compares the **final image of each
-branch** against Mesa. It allows a mean absolute difference of 1 per RGB
-channel out of 255 for rasterization and filtering differences. This check
-catches a lighting error in which the texture darkens the highlights on
-the rails even though the game submits the right draws.
+plays the same branches in Chromium. It checks the clock and observed game
+state on **every frame**, then compares the **final image of each branch**
+against Mesa. It allows a mean absolute difference of 1 per RGB channel out
+of 255 for rasterization and filtering differences. This check catches a
+lighting error in which the texture darkens the highlights on the rails
+even though the game submits the right draws.
 
 ## Inspect or change a cut
 
-Edit a copy of either recipe and pass `--recipe FILE` to
+Edit a copy of a recipe and pass `--recipe FILE` to
 `build.py`. Each `[count, keys]` holds a chord for that many presented
 frames, not milliseconds. `""` is idle, `" "` is Space. `approach` ends at
 the first playable frame. The browser gets the state at that frame, not the
 approach. `keys` maps controls to SDL scancodes. Arrow keys also work for
 controls mapped to those scancodes.
+
+`{"id":"bank-turn","from":"opengl.json"}` imports that scene and its
+game definition from a recipe relative to this one. The build writes the
+resolved recipe to `recipe.json` and includes it in the source download.
+A scene's `settings` replace the game's defaults, for example to choose a
+different car and track before running the same menu inputs.
 
 `train` and `test` begin **after** the cut. Each scene inherits both lists
 from its game and can append routes of its own. For example, **The ramp**
@@ -168,9 +219,17 @@ the offline collection nor individual saved moments record routes.
 Telemetry is recipe-specific. `observe` names data symbols or
 `[symbol, byteOffset, byteCount, kind]` ranges. Use `"object"` for fields
 inside the named object or `"pointer"` to dereference the symbol first.
-The x86-64 recipes use matching Debian debug packages to locate these
-fields and the optional sound hook. They exclude address-dependent links
-from comparisons. `metric` selects `[observation, byteOffset, scale, type]`.
+The x86-64 examples with named observations use matching Debian debug
+packages to locate these fields and the optional sound hook.
+
+**OpenMRac needs no debug package.** Its observation is
+`{"name":"car","stackPointer":8304,"offset":8,"size":60}`. At frame
+presentation, read the pointer 8,304 bytes above the caller's stack pointer,
+skip the first eight bytes and compare the next 60 bytes. This avoids
+address-dependent links and works across randomized process addresses.
+The slot and field layout are specific to this executable.
+
+`metric` selects `[observation, byteOffset, scale, type]`.
 The scale defaults to 1 and the type to signed 32-bit integer. Use `"f32"`
 for a float. `target` sets the checkpoint and `action` drives the browser
 test. A run ends when `playing` reaches zero or `ended` becomes nonzero.
@@ -184,7 +243,7 @@ node scripts/native/check.mjs .cache/cuts/scenes/bank-turn .cache/cuts/private/b
 bash scripts/slices/check.sh http://127.0.0.1:8080
 # With networking disabled in Chromium:
 bash scripts/slices/check.sh "file://$PWD/.cache/cuts/site/collection.html"
-# OpenGL recipe only:
+# Either 3D recipe:
 node scripts/native/verify-gl.mjs .cache/cuts http://127.0.0.1:8080/
 ```
 
@@ -199,15 +258,17 @@ and repeated switching without reloading the scenes.
 Use only trusted programs, packages and recipes. Both capture paths run
 native programs without a sandbox. Serve **only `site/`**. Process memory can
 contain unrelated data, even in a retained page. Inspect any new title before sharing a build.
-The source download includes the recipe and build scripts. Generated sites
-and saved HTML contain game code and data. Preserve the license notices and
-provide corresponding source if redistributing GPL-covered games.
+The source download includes the recipe, build scripts and Debian sources
+for the selected games. Generated sites and saved HTML contain game code and
+data. OpenMRac uses BSD-2-Clause for the game and CC0 for the data. Preserve
+the notices and provide corresponding source for GPL-covered games.
 
 The tested path covers a single gameplay thread, a subset of each Linux
 instruction set and library ABI, keyboard input and either a full 32-bit
 SDL2 texture or the OpenGL subset above. It doesn't handle Windows,
-game logic in shared libraries, arbitrary shaders, general file reads or
-networking. Each new engine can require new instructions or host calls.
+game logic in shared libraries, arbitrary shaders, multiple render targets,
+streaming or spatial audio, general file reads or networking. Each new
+engine can require new instructions or host calls.
 An unseen input can still require a missing page, indirect target, label or
 library call. The player stops that scene and lets you retry. An unavailable
 sound effect is skipped with a warning.

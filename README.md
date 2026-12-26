@@ -13,6 +13,10 @@ game's simulation locally. Choose **Save collection offline** to keep both
 collages in one HTML file, or press **M** during play to save just that
 moment. Open the file offline and take a different path.
 
+- **Rolling start** and **Cut the corner** mix OpenMRac with Neverball
+  and Neverputt. Start mid-race, steer through a bend and switch engines
+  without reloading. WebGL 2 runs the racing game's own shaders and Web
+  Audio changes the engine pitch as you drive.
 - **On the money** and **Downhill** pair Neverball with Neverputt. The
   compiler translates the x86-64 desktop programs and replaces their
   OpenGL and sound calls with WebGL 2 and Web Audio. It doesn't use the
@@ -21,7 +25,8 @@ moment. Open the file offline and take a different path.
   software-rendered scenes build from **x86-64 or RV64** executables.
 
 Each recipe describes how to reach the cuts and what to check against the
-original games. The compiler supports a subset of Linux, SDL2 and OpenGL.
+original games. The compiler supports a subset of Linux, SDL2, OpenGL and
+OpenAL. Generated game code and assets stay out of Git.
 
 ## Build a collage from installed games
 
