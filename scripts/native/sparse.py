@@ -16,7 +16,7 @@ from unicorn import Uc, UC_ARCH_X86, UC_MODE_64, UC_HOOK_INSN, UC_HOOK_MEM_UNMAP
 from unicorn.x86_const import (UC_X86_INS_SYSCALL, UC_X86_REG_FS_BASE, UC_X86_REG_MXCSR,
                                UC_X86_REG_RAX, UC_X86_REG_RDI, UC_X86_REG_RIP, UC_X86_REG_RSI, UC_X86_REG_RSP,
                                UC_X86_REG_RDX, UC_X86_REG_RBX, UC_X86_REG_RBP, UC_X86_REG_R12,
-                               UC_X86_REG_R13, UC_X86_REG_R14, UC_X86_REG_R15)
+                               UC_X86_REG_R13, UC_X86_REG_R14, UC_X86_REG_R15, UC_X86_REG_XMM0)
 
 import amd64
 from lift import PAGE
@@ -28,6 +28,10 @@ from lift import PAGE
 STACK, IO, STOP = 0x10000, 0x110000, 0x111000
 BLOCK_LIMIT = 5_000_000
 SYS_FUTEX, WAIT_PRIVATE, WAKE_PRIVATE = 202, 128, 129
+# Full four-term register dot products. Unicorn 2.1.4 sums the four
+# products left to right. SSE4.1 (and the generated Wasm) adds two pairs.
+# Even a one-ulp difference here changes subsequent rigid body contacts.
+DOT = re.compile(rb'\x66[\x40-\x4f]?\x0f\x3a\x40[\xc0-\xff][\xf0-\xff]')
 # Both threads suspend inside the same libc syscall() wrapper. It compares
 # RAX and returns; the caller only expects the System V nonvolatile state.
 SAVED = dict(r3=UC_X86_REG_RBX, r4=UC_X86_REG_RSP, r5=UC_X86_REG_RBP, r12=UC_X86_REG_R12,
@@ -69,6 +73,21 @@ def coverage():
         subprocess.run(['gcc', '-O3', '-fPIC', '-shared', '-I', package / 'include',
                         Path(__file__).with_name('coverage.c'), package / 'lib/libunicorn.so.2', '-o', lib], check=True)
         return ctypes.CDLL(str(lib))
+
+
+def dot(cpu, addr, size, decoded):
+    # A byte match in data or inside another instruction isn't enough.
+    insn, original = decoded
+    if size != insn.len or cpu.mem_read(addr, size) != original:
+        return
+    a, b = (UC_X86_REG_XMM0 + r - amd64.R.XMM0 for r in (insn.op0_register, insn.op1_register))
+    left, right = (struct.unpack('<4f', cpu.reg_read(r).to_bytes(16, 'little')) for r in (a, b))
+    f32 = ctypes.c_float
+    x, y, z, w = (f32(u*v).value for u, v in zip(left, right))
+    total = f32(f32(x+y).value + f32(z+w).value).value
+    result = struct.pack('<4f', *(total if insn.immediate8 & 1 << i else 0 for i in range(4)))
+    cpu.reg_write(a, int.from_bytes(result, 'little'))
+    cpu.reg_write(UC_X86_REG_RIP, addr + size)
 
 
 class Trace:
@@ -116,6 +135,10 @@ class Trace:
             # Decode and slice against the original checkpoint, even when
             # this branch starts with a page modified by the common prefix.
             cpu.mem_write(page, zlib.decompress(changes[page]) if page in changes else self.pages[page])
+            for match in DOT.finditer(self.pages[page]):
+                pc = page + match.start()
+                insn = Decoder(64, match.group(), ip=pc).decode()
+                cpu.hook_add(unicorn.UC_HOOK_CODE, dot, (insn, match.group()), pc, pc)
             return True
 
         records = {}

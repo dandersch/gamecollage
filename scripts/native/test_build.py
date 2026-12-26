@@ -197,8 +197,8 @@ class CodeSliceTest(unittest.TestCase):
         asm = 'movaps 16(%rdi), %xmm2; movaps 32(%rdi), %xmm0\n'
         # Real x86 sums (2**26 + 1) and (-2**26 + 1) separately, then
         # cancels to +0. Unicorn 2.1.4 instead reduces left-to-right to 1.
-        asm += ('movaps 80(%rdi), %xmm1; shufps $0x55, %xmm1, %xmm1; '
-                'dpps $0xff, 80(%rdi), %xmm1; movaps %xmm1, 80(%rdi)\n')
+        asm += ('movaps 80(%rdi), %xmm9; movaps %xmm9, %xmm1; shufps $0x55, %xmm1, %xmm1; '
+                'dpps $0xff, %xmm9, %xmm1; movaps %xmm1, 80(%rdi)\n')
         for n, case in enumerate(cases):
             asm += f'movaps (%rdi), %xmm1; mov 16(%rdi), %rax; {case}; movaps %xmm1, {len(data)+16*n}(%rdi)\n'
         with TemporaryDirectory() as folder:
@@ -216,6 +216,7 @@ class CodeSliceTest(unittest.TestCase):
                 const io = Buffer.from(g.memory.buffer, g.io.value, +process.argv[4]);
                 io.set(Buffer.from(process.argv[3], 'hex')); g.step(); process.stdout.write(io);
             ''')
+        self.assertEqual(expected[80:96], bytes(16))
         self.assertEqual(actual[80:96], bytes(16))
         for n, case in enumerate(cases):
             with self.subTest(case=case):
