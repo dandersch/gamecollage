@@ -172,26 +172,33 @@ function verifyCues(route, offset) {
   console.log(`${expected.length} Web Audio starts matched x86 pitch and gain`);
 }
 
-function squash(offset = 0) {
+function godot(offset = 0) {
+  const scene = state().scene, fps = scene === 'blaster';
   const file = new URL('../../.cache/godot4/arena/references.json', import.meta.url);
-  const refs = JSON.parse(readFileSync(process.argv[first === 'squash' ? 3 : 4] || file));
+  const refs = JSON.parse(readFileSync(process.argv[first === scene ? 3 : 4] || file));
+  const demo = fps ? refs.tour : refs.score;
   if (offset) {
     const branch = key => JSON.parse(browser('eval', `(() => {
       const game = openCut();
-      for (let i = 0; i < 10; ++i) game.step(${key});
-      return game.state.entities[0].position;
+      for (let i = 0; i < 10; ++i) if (!game.step(${key})) throw Error(game.state.over);
+      return game.state.pose?.[13] ?? game.state.entities[0].position;
     })()`));
-    const left = branch(1);
-    assert.deepEqual(branch(1), left);
-    assert.ok(left.x < 0 && branch(2).x > 0);
+    if (fps) {
+      const aim = state().aim[1];
+      assert.ok(branch(4095 << 8) > aim && branch(1 << 8) < aim);
+    } else {
+      const left = branch(1);
+      assert.deepEqual(branch(1), left);
+      assert.ok(left.x < 0 && branch(2).x > 0);
+    }
     const frames = JSON.parse(browser('eval', `(() => {
       const game = openCut();
-      return ${JSON.stringify(refs.score.keys.slice(offset, offset+60))}.map(key => {
+      return ${JSON.stringify(demo.keys.slice(offset, offset+60))}.map(key => {
         const f = game.step(key);
         return [...new Uint32Array(f.buffer, f.byteOffset, f.length)];
       });
     })()`));
-    assert.deepEqual(frames, refs.score.states.slice(offset, offset+60));
+    assert.deepEqual(frames, demo.states.slice(offset, offset+60));
     return;
   }
   let steps = 0, handoffs = 0;
@@ -207,20 +214,56 @@ function squash(offset = 0) {
         if (game.state.over) break;
       }
       const hash = await crypto.subtle.digest('SHA-256', new Uint32Array(words));
-      return {tick:game.state.tick, score:game.state.score, spawned:game.state.spawned,
+      return {tick:game.state.tick, score:game.state.score, spawned:game.state.spawned, health:game.state.health,
         wakes:game.wakes.value, hash:Array.from(new Uint8Array(hash))};
     })()`));
     assert.equal(result.tick, states.length, name);
     const expected = createHash('sha256').update(new Uint32Array(states.flat())).digest();
     assert.deepEqual(Buffer.from(result.hash), expected, name);
     const last = new Float32Array(new Uint32Array(states.at(-1)).buffer);
-    assert.equal(result.score, last[2]);
-    assert.equal(result.spawned, last[4]);
+    if (fps) {
+      assert.equal(result.health, last[3]);
+      assert.equal(result.score, [15,18,21,24].filter(i => last[i] < 0).length);
+      if (name === 'tour') assert.equal(result.score, 4);
+    } else {
+      assert.equal(result.score, last[2]);
+      assert.equal(result.spawned, last[4]);
+    }
     assert.ok(result.wakes > 0);
     steps += result.tick; handoffs += result.wakes;
   }
-  assert.equal(refs.score.states.length, 1800);
   console.log(`native Godot: ${steps} exact browser steps, ${handoffs} completed worker handoffs`);
+  if (fps) {
+    browser('eval', `(() => {
+      window.shots = [];
+      const proto = AudioBufferSourceNode.prototype, start = proto.start;
+      proto.start = function() {
+        if (!this.loop && this.buffer.getChannelData(0).some(x => x)) shots.push(this.playbackRate.value);
+        return start.apply(this, arguments);
+      };
+      window.resetShots = () => { proto.start = start; };
+    })()`);
+    browser('click', '#watch');
+    browser('wait', '--fn', 'sceneState.tick >= 122 || sceneState.over');
+    browser('press', 'p');
+    const {tick, score, weapon} = state();
+    assert.equal(score, 1);
+    assert.equal(weapon, 1);
+    const cues = demo.states.slice(0, tick).filter(row => row[6]).map(row => row[7]);
+    const shots = new Float32Array(JSON.parse(browser('eval', 'shots')));
+    assert.deepEqual([...new Uint32Array(shots.buffer)], cues);
+    assert.ok(shots.length >= 2);
+    browser('eval', 'resetShots()');
+    browser('eval', `(() => {
+      const slider = document.querySelector('#seek');
+      slider.value = 32;
+      slider.dispatchEvent(new Event('input'));
+    })()`);
+    assert.equal(state().score, 0);
+    assert.equal(state().weapon, 0);
+    return;
+  }
+  assert.equal(refs.score.states.length, 1800);
   browser('click', '#cuts button:nth-child(2)');
   browser('press', 'Space');
   browser('wait', '--fn', 'sceneState.score === 1 || sceneState.over');
@@ -367,7 +410,7 @@ try {
   browser('set', 'viewport', '1024', '640', '2');
   browser('wait', '--fn', '!!window.sceneState');
   first = state().scene;
-  const check = {'dont-fall':arena, kapara:runner, native, bowling:native, squash};
+  const check = {'dont-fall':arena, kapara:runner, native, bowling:native, squash:godot, blaster:godot};
   check[first]();
   const paused = state();
   assert.equal(paused.running, false);
@@ -384,7 +427,8 @@ try {
     browser('press', 'F1');
   }
   const graphics = browser('is', 'visible', '#look');
-  if (other && ['native', 'bowling', 'squash'].includes(first)) {
+  const lifted = ['native', 'bowling', 'squash', 'blaster'].includes(first);
+  if (other && lifted) {
     browser('click', '#save');
     browser('download', '#pair', fileURLToPath(pair));
     browser('set', 'offline', 'on');
@@ -407,7 +451,7 @@ try {
   assert.equal(browser('eval', 'document.querySelectorAll("script[id^=wasm-]").length').trim(), '1');
   assert.equal(browser('is', 'visible', '#swap').trim(), 'false');
   assert.equal(browser('is', 'visible', '#look'), graphics);
-  if (['native', 'bowling', 'squash'].includes(first)) {
+  if (lifted) {
     const saved = JSON.parse(browser('eval', `JSON.parse(document.querySelector('#data').textContent).saved`));
     assert.equal(saved.tick, paused.tick);
     assert.ok(saved.delta && !saved.inputs);

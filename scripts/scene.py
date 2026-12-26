@@ -16,7 +16,7 @@ def build(path):
     if (path / 'cut.json').is_file():
         return path  # Explicit reuse of a previous build, still verified below.
     if path.is_file() and path.suffix == '.pck':
-        game = 'squash'
+        game = 'godot'
         command = [sys.executable, '-Bu', SRC / 'godot/build.py']
     elif (path / 'UnityPlayer.so').is_file():
         for game in ('dont-fall', 'bowling'):
@@ -59,7 +59,7 @@ def main():
         root = build(Path(source).resolve())
         cut = json.loads((root / 'cut.json').read_text())
         game = cut['game']
-        if game not in ('squash', 'bowling', 'native') or game in modules:
+        if game not in ('squash', 'blaster', 'bowling', 'native') or game in modules:
             parser.error('Choose distinct supported native games')
         saved = subprocess.check_output(['node', SRC / 'native/moment.mjs', root, route, frame])
         cut['saved'] = json.loads(saved)

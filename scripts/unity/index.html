@@ -39,6 +39,23 @@
   .squash #jump span {margin-left:9px}
   .squash #play {background:#77f6da;box-shadow:0 5px 0 #2aaca8,0 8px 22px #1f0f3c73}
   .squash #play:hover {background:#b9ffed}
+  .blaster h1 {text-shadow:0 3px 0 #162841,0 1px 8px #14203588}
+  .blaster h1 em,.blaster .wave span {color:#ffdc73}
+  .blaster .wave,#vitals {background:#14233ee8;padding:6px 14px;border-radius:13px;color:#fff;font-variant-numeric:tabular-nums}
+  .blaster .wave b {font-size:23px}
+  #vitals {position:absolute;left:3%;top:max(80px,calc(env(safe-area-inset-top) + 58px));display:flex;gap:14px}
+  #health {color:#89ffe0}
+  #crosshair {position:absolute;left:50%;top:50%;width:44px;transform:translate(-50%,-50%);pointer-events:none;filter:drop-shadow(0 1px 2px #15233d)}
+  .blaster .keys span {color:white;text-shadow:0 1px 4px #071332,0 1px 6px #071332}
+  .blaster #combat {flex-direction:row}
+  .blaster #combat span {order:0;margin:0 5px 0 0}
+  .blaster #combat button {width:44px}
+  .blaster #combat button:last-of-type:not(.down) {background:#973130}
+  .blaster section {bottom:14%}
+  .blaster #play {background:#ffda74;box-shadow:0 5px 0 #c87640,0 8px 22px #1f0f3c73}
+  .blaster #play:hover {background:#ffeab1}
+  .blaster canvas {cursor:grab}
+  .blaster canvas:active {cursor:grabbing}
   button {justify-content:center;border:1px solid #ffffff38;background:#211837c9;color:inherit;border-radius:12px;min-height:42px;padding:0 15px;font:inherit;cursor:pointer;touch-action:none}
   button:hover:not(:disabled), button:focus-visible {background:#443164;border-color:#ffcf94}
   button:disabled {opacity:.5;cursor:default}
@@ -130,6 +147,12 @@
     .squash #jump button:after {font:800 15px system-ui}
     .squash #play {min-width:144px;min-height:46px}
     .squash h1 {font-size:clamp(19px,5.5vw,30px)}
+    .blaster .keys {gap:3px}
+    .blaster .keys div {gap:3px}
+    .blaster .keys button {width:clamp(34px,12vw,55px)}
+    .blaster #jump button,.blaster #combat button {width:clamp(43px,14vw,70px)}
+    .blaster #combat button:after {font:800 14px system-ui}
+    .blaster #lock {display:none}
     .runner .keys div {width:100%;justify-content:space-between}
     .runner section {bottom:max(79px,calc(64px + env(safe-area-inset-bottom)))}
     .runner #play {min-width:140px}
@@ -138,9 +161,21 @@
     .original section {bottom:54%}
     #swap {padding:0 9px}
   }
+  @media(max-width:900px) and (min-height:541px) {
+    .blaster {--deck:calc(134px + max(15px,env(safe-area-inset-bottom)))}
+    .blaster .sky {background:#242043}
+    .blaster canvas {height:calc(100% - var(--deck))}
+    .blaster #crosshair {top:calc((100% - var(--deck))/2)}
+    .blaster section {bottom:calc(22px + var(--deck))}
+    .blaster .keys button:not(.down) {background:#363156}
+  }
   @media(max-width:560px) {
     #swap {position:absolute;top:52px;min-height:34px}
     #look {position:absolute;right:0;top:52px;min-height:34px}
+    #vitals {left:auto;right:3%;top:66px;font-size:12px;gap:8px;padding:8px}
+    .blaster .wave {top:66px;padding:5px 8px}
+    .blaster .wave b {font-size:18px}
+    .blaster #swap {font-size:12px;gap:4px}
     p {max-width:90%}
   }
   @media(max-height:540px) and (min-width:550px) {
@@ -160,6 +195,9 @@
     .squash .keys div:first-child {order:-2}
     .squash #vertical {order:-1}
     .squash #jump {order:1}
+    .blaster #combat {order:2}
+    .blaster .wave {left:50%;top:10px}
+    .blaster #vitals {top:58px}
     .squash #cuts button {padding:0 7px}
     .squash #cuts {margin:auto}
     .squash section {top:45%;bottom:auto;right:2%}
@@ -198,10 +236,13 @@
     <path fill="#17122f" opacity=".58" d="M0 468 84 505 133 583 281 611 392 762 571 837H964L1188 664 1350 574 1440 494V900H0Z"/>
   </svg>
   <canvas aria-label="Three-dimensional arena"></canvas>
+  <img id="crosshair" alt="" hidden>
+  <div id="vitals" hidden><b id="health"></b><b id="clock"></b></div>
   <header>
     <h1></h1>
     <button id="swap" title="Switch games (F1)" hidden><svg viewBox="0 0 24 24"><path d="M3 8h17l-4-4M21 16H4l4 4"/></svg><span></span></button>
     <nav aria-label="Playback">
+      <button id="lock" title="Aim with the mouse, click to fire. Esc releases the pointer." hidden>Mouse look</button>
       <button id="look" title="Switch between captured and remixed graphics" hidden></button>
       <button class="icon" id="pause" title="Pause (Space)" aria-label="Pause"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="4"/></svg></button>
       <button class="icon" id="retry" title="Restart (R)" aria-label="Restart"><svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg></button>
@@ -231,6 +272,7 @@
       <div><button data-bit="2" data-arrow="←" aria-label="Turn left">A</button><button data-bit="1" data-arrow="→" aria-label="Turn right">D</button><span>Turn</span></div>
       <div id="vertical"><button data-bit="8" data-arrow="↓" aria-label="Roll backward">S</button><button data-bit="4" data-arrow="↑" aria-label="Roll forward">W</button><span>Roll</span></div>
       <div id="jump" hidden><button data-bit="16" data-arrow="Jump" aria-label="Jump">Space</button><span>Jump</span></div>
+      <div id="combat" hidden><button data-bit="64" data-arrow="Swap" aria-label="Switch weapon">Q</button><span>Swap</span><button data-bit="32" data-arrow="Fire" aria-label="Fire">F</button><span>Fire</span></div>
     </div>
   </footer>
 </main>

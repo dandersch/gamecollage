@@ -46,14 +46,14 @@ export async function play(data, load, save) {
   const trainer = document.querySelector('meta[name=trainer]');
   for (const cut of [data].flat()) {
     const {fov, rim, frame} = cut.stage;
-    const arena = cut.game === 'squash';
-    const update = arena ? actors : observe;
+    const packed = cut.game === 'squash' || cut.game === 'blaster';
+    const update = packed ? actors : observe;
     if (cut.game === 'bowling') cut.snapshot.down = 0;
-    if (!arena) cut.snapshot.entities = {camera:{fov, rim, parent:'focus', scripts:{}}, focus:{scripts:{}}};
+    if (!packed) cut.snapshot.entities = {camera:{fov, rim, parent:'focus', scripts:{}}, focus:{scripts:{}}};
     update(cut.snapshot, frame, cut.stage);
     modules.set(cut.game, {module:await WebAssembly.compile(await load(cut.game)), initial:cut.snapshot,
       prepare:cut.saved && await thaw(cut.saved), update,
-      create:arena ? godot : (module, prepare, tick) => start(module, frame.length, prepare, tick)});
+      create:packed ? godot : (module, prepare, tick) => start(module, frame.length, prepare, tick)});
   }
   await mount(data, save, ({game, stage, snapshot, ticks}, sound) => {
     const source = modules.get(game);
@@ -96,7 +96,8 @@ export async function play(data, load, save) {
         const history = snapshot.inputs.concat(frames.slice(1).map(f => f.mask));
         const response = await fetch('/repair', {
           method:'POST', mode:'same-origin', headers:{'X-Checkpoint':trainer.content},
-          body:history.concat(mask).map(k => String.fromCharCode(48+k)).join(''),
+          body:game === 'blaster' ? new Uint32Array(history.concat(mask)) :
+            history.concat(mask).map(k => String.fromCharCode(48+k)).join(''),
           signal:AbortSignal.timeout(120000),
         });
         if (!response.ok) throw Error(`Trainer returned ${response.status}`);
@@ -123,7 +124,7 @@ export async function play(data, load, save) {
     function step(mask) {
       if (state.pending) {
         // A press and release between physics steps still gets one tick.
-        if (game === 'squash') mask |= state.pending;
+        if (game === 'squash' || game === 'blaster') mask = (mask | state.pending) >>> 0;
         else mask ||= state.pending;
         state.pending = 0;
       }
@@ -146,6 +147,10 @@ export async function play(data, load, save) {
       if (game === 'squash') {
         if (lost(frame)) state.over = `Caught! ${state.score} stomp${state.score === 1 ? '' : 's'}.`;
         else if (state.tick === ticks) state.over = `Time up! ${state.score} stomps.`;
+      } else if (game === 'blaster') {
+        if (lost(frame)) state.over = state.health <= 0 ? 'Out of health!' : 'You fell off the islands!';
+        else if (state.score === stage.enemies) state.over = `All drones down in ${(state.tick * state.dt).toFixed(2)} s!`;
+        else if (state.tick === ticks) state.over = `Time up! ${state.score} of ${stage.enemies} drones down.`;
       } else if (game === 'bowling') {
         const {down} = state;
         if (state.tick === ticks) state.over = down === 10 ? 'Strike!' : down ? `${down} of 10 pins down` : 'Gutter ball!';
