@@ -8,8 +8,8 @@ from threading import Lock
 import time
 import traceback
 
-from build import pack
 from capture import SRC, run
+from player import pack
 
 
 def serve(port, out, game, ticks, trace, references, train):

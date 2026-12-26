@@ -15,7 +15,7 @@ import tempfile
 import time
 
 from capture import CECIL, OUT, SRC, run, unpack
-from build import package
+from player import bundle_native
 
 sys.path.insert(0, str(SRC.parent / 'native'))
 from sparse import parked_worker, Trace
@@ -293,15 +293,8 @@ def cut(out, game):
 
 
 def bundle(out, game='dont-fall', pair=False):
-    first = cut(out, game)
-    modules = {first['game']: out / 'step.wasm'}
-    if pair:
-        other = 'native' if game == 'bowling' else 'bowling'
-        modules[other] = OUT / other / 'step.wasm'
-        data = [first, cut(OUT / other, other)]
-    else:
-        data = first
-    package(out, json.dumps(data), 'native-play.mjs', modules)
+    other = OUT / ('native' if game == 'bowling' else 'bowling')
+    bundle_native(out, cut(out, game), other if pair else None)
 
 
 if __name__ == '__main__':

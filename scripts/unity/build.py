@@ -3,8 +3,8 @@ import base64
 import gzip
 import json
 import math
-import os
 from capture import SRC, OUT, CECIL, options, run
+from player import package
 
 
 def snapshot(path, roots):
@@ -126,10 +126,6 @@ def slice_game(args):
     (out / 'cut.json').write_text(json.dumps(cut, separators=(',', ':')))
 
 
-def pack(path):
-    return base64.b64encode(gzip.compress(path.read_bytes(), mtime=0)).decode()
-
-
 def bundle(args):
     out = args.out
     data = (out / 'cut.json').read_text()
@@ -137,23 +133,6 @@ def bundle(args):
         other = OUT if args.game == 'kapara' else OUT / 'kapara'
         data = '[' + data + ',' + (other / 'cut.json').read_text() + ']'
     package(out, data, 'managed.mjs', {'shared': OUT / 'deps/node_modules/physx-js-webidl/physx-js-webidl.wasm'})
-
-
-def package(out, data, entry, wasm):
-    deps = OUT / 'deps/node_modules'
-    run(deps / '.bin/esbuild', SRC / entry, '--bundle', '--format=esm', '--minify',
-        f'--outfile={out}/play.js', env=dict(os.environ, NODE_PATH=str(deps)))
-    site = out / 'site'
-    site.mkdir(exist_ok=True)
-    page = (SRC / 'index.html').read_text()
-    page = page.replace('__BUNDLE__', pack(out / 'play.js'))
-    page = page.replace('__WASM__', '\n'.join(
-        f'<script id="wasm-{name}" type="application/octet-stream">{pack(path)}</script>'
-        for name, path in wasm.items()))
-    page = page.replace('__CREDITS__', (SRC / 'licenses.txt').read_text())
-    page = page.replace('__CUT__', data.replace('<', r'\u003c'))
-    (site / 'index.html').write_text(page)
-    print(f'{len(page.encode()):,} bytes offline')
 
 
 if __name__ == '__main__':

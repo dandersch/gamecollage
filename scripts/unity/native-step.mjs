@@ -1,11 +1,10 @@
+import {machine} from '../native/sparse.mjs';
+
 // Two input axes, one slot per body or trigger, audio cues, camera and phase counters.
 export const stride = 12, cameraWords = 11;
 
-// The only host call is a diagnostic trap for paths outside this slice.
 export function start(module, length) {
-  const {memory, io, step, wakes} = new WebAssembly.Instance(module, {host: {
-    miss(address) { throw new RangeError(`Uncaptured address 0x${address.toString(16)}`); },
-  }}).exports;
+  const {memory, io, step, wakes} = machine(module);
   const state = new Float32Array(memory.buffer, io.value, length);
   let tick = 0;
   function advance(keys) {
