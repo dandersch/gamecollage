@@ -10,7 +10,9 @@ from iced_x86 import Decoder, FlowControl as Flow, Mnemonic, OpKind
 import unicorn
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_64, UC_HOOK_INSN, UC_HOOK_MEM_UNMAPPED
 from unicorn.x86_const import (UC_X86_INS_SYSCALL, UC_X86_REG_FS_BASE, UC_X86_REG_MXCSR,
-                               UC_X86_REG_RAX, UC_X86_REG_RDI, UC_X86_REG_RIP, UC_X86_REG_RSI, UC_X86_REG_RSP)
+                               UC_X86_REG_RAX, UC_X86_REG_RDI, UC_X86_REG_RIP, UC_X86_REG_RSI, UC_X86_REG_RSP,
+                               UC_X86_REG_RDX, UC_X86_REG_RBX, UC_X86_REG_RBP, UC_X86_REG_R12,
+                               UC_X86_REG_R13, UC_X86_REG_R14, UC_X86_REG_R15)
 
 import amd64
 from lift import PAGE
@@ -19,7 +21,12 @@ from lift import PAGE
 # The guest sees a private stack followed by one exchange page. Enter with
 # RDI pointing at the exchange page, and return to a sentinel, not to Mono.
 STACK, IO, STOP = 0x100000, 0x110000, 0x111000
-SYS_FUTEX, WAKE_PRIVATE = 202, 129
+SYS_FUTEX, WAIT_PRIVATE, WAKE_PRIVATE = 202, 128, 129
+# Both threads suspend inside the same libc syscall() wrapper. It compares
+# RAX and returns; the caller only expects the System V nonvolatile state.
+SAVED = dict(r3=UC_X86_REG_RBX, r4=UC_X86_REG_RSP, r5=UC_X86_REG_RBP, r12=UC_X86_REG_R12,
+             r13=UC_X86_REG_R13, r14=UC_X86_REG_R14, r15=UC_X86_REG_R15,
+             fs=UC_X86_REG_FS_BASE, mxcsr=UC_X86_REG_MXCSR)
 
 
 @cache
@@ -35,8 +42,9 @@ def coverage():
 class Trace:
     base = 0  # the decoder sees absolute, relocated PCs
 
-    def __init__(self, entry, fs, mxcsr, read_page):
+    def __init__(self, entry, fs, mxcsr, read_page, worker=None):
         self.entry, self.mxcsr, self.read_page = entry, mxcsr, read_page
+        self.worker = worker
         self.regs = [0] * 16 + [fs]
         self.pages, self.data, self.sizes = {}, {}, {}
 
@@ -66,13 +74,31 @@ class Trace:
                 records[page] = bytearray(PAGE * 3)
             return ctypes.addressof(ctypes.c_char.from_buffer(records[page]))
 
+        parked = [self.worker[key] for key in SAVED] if self.worker else None
+        working = False
+
         def syscall(cpu, user):
-            # No other thread can wait on a private futex in this slice.
-            # Reject waits and all other calls, even at a shared libc stub.
-            number, op = cpu.reg_read(UC_X86_REG_RAX), cpu.reg_read(UC_X86_REG_RSI)
-            if (number, op) != (SYS_FUTEX, WAKE_PRIVATE):
-                raise ValueError(f'Unsupported syscall {number} at {cpu.reg_read(UC_X86_REG_RIP):#x}')
-            cpu.reg_write(UC_X86_REG_RAX, 0)
+            nonlocal parked, working
+            number, op, addr, val, pc = cpu.reg_read_batch([UC_X86_REG_RAX, UC_X86_REG_RSI, UC_X86_REG_RDI,
+                                                            UC_X86_REG_RDX, UC_X86_REG_RIP])
+            if number == SYS_FUTEX:
+                if self.worker and addr == self.worker['futex'] and pc + 2 == self.worker['resume']:
+                    if working and op == WAIT_PRIVATE:
+                        if int.from_bytes(cpu.mem_read(addr, 4), 'little') != val & 0xffffffff:
+                            cpu.reg_write(UC_X86_REG_RAX, -11)  # EAGAIN
+                            return
+                    elif working or op != WAKE_PRIVATE or val != 1:
+                        raise ValueError(f'Unexpected futex transition {op} at {pc:#x}')
+                    active = cpu.reg_read_batch(list(SAVED.values()))
+                    cpu.reg_write_batch(list(zip(SAVED.values(), parked)))
+                    parked = active
+                    cpu.reg_write(UC_X86_REG_RAX, int(working))
+                    working = not working
+                    return
+                if op == WAKE_PRIVATE:
+                    cpu.reg_write(UC_X86_REG_RAX, 0)
+                    return
+            raise ValueError(f'Unsupported syscall {number} at {pc:#x}')
 
         cpu.hook_add(UC_HOOK_INSN, syscall, None, 1, 0, UC_X86_INS_SYSCALL)
         cpu.hook_add(UC_HOOK_MEM_UNMAPPED, fault)
@@ -93,7 +119,7 @@ class Trace:
                 ctypes.c_uint.from_buffer(slots).value = 250000
                 cpu.emu_start(self.entry, STOP)
                 pc = cpu.reg_read(UC_X86_REG_RIP)
-                if pc != STOP:
+                if pc != STOP or working:
                     raise RuntimeError(f'Tick {tick}: did not return at {pc:#x}')
                 yield bytes(cpu.mem_read(IO, len(data)))
         finally:
@@ -190,6 +216,18 @@ class Trace:
             (global.set $r7 (i64.const {IO})) (global.set $r4 (i64.const {IO}))
             (call $push (i64.const {STOP})) (call $b{self.entry}) (i32.const {IO}))
           (global (export "io") i32 (i32.const {IO}))''']))
+        if self.worker:
+            for key in SAVED:
+                module.append(f'(global $saved_{key} (mut i64) (i64.const {self.worker[key]}))')
+            module.append('''(global $working (mut i32) (i32.const 0))
+                (global $wakes (export "wakes") (mut i32) (i32.const 0))
+                (func $switch (local $tmp i64)''')
+            for key in SAVED:
+                module.append(f'''(local.set $tmp (global.get ${key})) (global.set ${key} (global.get $saved_{key}))
+                               (global.set $saved_{key} (local.get $tmp))''')
+            module.append('''(global.set $r0 (i64.extend_i32_u (global.get $working)))
+                (global.set $wakes (i32.add (global.get $wakes) (global.get $working)))
+                (global.set $working (i32.eqz (global.get $working))))''')
         cold = {target for edges in self.edges.values() for target in edges if target not in self.blocks}
         for target in cold:
             module.append(f'(func $b{target} (call $miss (i64.const {target})) unreachable)')
@@ -198,8 +236,17 @@ class Trace:
             for pc in block:
                 i = self.code[pc]
                 if i.mnemonic == Mnemonic.SYSCALL:
-                    module.append(f'''(if (i32.or (i64.ne (global.get $r0) (i64.const {SYS_FUTEX}))
-                        (i64.ne (global.get $r6) (i64.const {WAKE_PRIVATE}))) (then unreachable))
+                    module.append(f'(if (i64.ne (global.get $r0) (i64.const {SYS_FUTEX})) (then unreachable))')
+                    if self.worker and i.next_ip == self.worker['resume']:
+                        module.append(f'''(if (i64.eq (global.get $r7) (i64.const {self.worker['futex']})) (then
+                          (if (global.get $working) (then
+                            (if (i64.ne (global.get $r6) (i64.const {WAIT_PRIVATE})) (then unreachable))
+                            (if (i32.ne (i32.load (call $ptr (global.get $r7) (i32.const 4092))) (i32.wrap_i64 (global.get $r2)))
+                              (then (global.set $r0 (i64.const -11)) (return_call $b{i.next_ip}))))
+                          (else (if (i32.or (i64.ne (global.get $r6) (i64.const {WAKE_PRIVATE}))
+                                            (i64.ne (global.get $r2) (i64.const 1))) (then unreachable))))
+                          (call $switch) (return_call $b{i.next_ip})))''')
+                    module.append(f'''(if (i64.ne (global.get $r6) (i64.const {WAKE_PRIVATE})) (then unreachable))
                         (global.set $r0 (i64.const 0)) (return_call $b{i.next_ip})''')
                     continue
                 try:

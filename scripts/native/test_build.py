@@ -64,6 +64,38 @@ class CodeSliceTest(unittest.TestCase):
                 io.set([39, 129]); assert.throws(g.step, WebAssembly.RuntimeError);
             ''')
 
+    @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
+    def test_sparse_worker_resumes_with_its_own_stack_and_tls(self):
+        from sparse import Trace
+        # Both stacks return from the same syscall stub. Each wake adds
+        # worker TLS (7, not main's 3) to a persistent register and publishes
+        # the result to the shared futex word before waiting on that value.
+        entry, stub, job, stack, data = (0x40000000 + PAGE*i for i in range(5))
+        call = b'\x48\xb9' + struct.pack('<Q', stub) + b'\xff\xd1'
+        pages = {
+            entry: (b'\x48\x89\xfb\xbf' + struct.pack('<I', data) + bytes.fromhex('be81000000 ba01000000')
+                    + call + bytes.fromhex('8b07 8903 c3')),
+            stub: bytes.fromhex('b8ca000000 0f05 c3'),
+            job: (bytes.fromhex('64 031c2500000000 891f 89da be80000000') + call + bytes.fromhex('eb e1')),
+            stack: bytes(512) + struct.pack('<Q', job),
+            data: struct.pack('<III', 0, 3, 7),
+        }
+        worker = dict(r3=1, r4=stack+512, r5=0, r12=0, r13=0, r14=0, r15=0,
+                      fs=data+8, mxcsr=0x1f80, futex=data, resume=stub+7)
+        trace = Trace(entry, data+4, 0x1f80, lambda addr: pages[addr].ljust(PAGE, b'\0'), worker)
+        self.assertEqual(list(trace.train([bytes(4)]*2)), [struct.pack('<I', n) for n in (8, 15)])
+        with TemporaryDirectory() as folder:
+            wasm = Path(folder) / 'worker.wasm'
+            trace.lift(wasm)
+            subprocess.run(['node', '--input-type=module', '-', wasm], text=True, check=True, timeout=10, input='''
+                import assert from 'node:assert/strict';
+                import {readFileSync} from 'node:fs';
+                const mod = new WebAssembly.Module(readFileSync(process.argv[2]));
+                const g = new WebAssembly.Instance(mod, {host: {miss() { throw Error('miss'); }}}).exports;
+                for (const n of [8, 15, 22]) assert.equal(new Uint32Array(g.memory.buffer, g.step(), 1)[0], n);
+                assert.equal(g.wakes.value, 3);
+            ''')
+
     @unittest.skipUnless(find_spec('iced_x86'), 'requires the x86-64 build tools')
     def test_signal_then_broadcast_across_saves(self):
         import amd64

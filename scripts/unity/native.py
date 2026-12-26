@@ -1,5 +1,6 @@
 """Train Unity's native PlayerLoop against a stopped player, then test fresh players."""
 from concurrent.futures import ProcessPoolExecutor
+import ctypes
 import json
 import multiprocessing
 import os
@@ -15,7 +16,7 @@ from capture import CECIL, OUT, SRC, run, unpack
 from build import package
 
 sys.path.insert(0, str(SRC.parent / 'native'))
-from sparse import Trace
+from sparse import SYS_FUTEX, WAIT_PRIVATE, Trace
 
 TICKS = 150
 ROUTES = dict(impact='0'*TICKS, escape='5'*TICKS, reverse='8'*TICKS,
@@ -28,8 +29,34 @@ ROUTES = dict(impact='0'*TICKS, escape='5'*TICKS, reverse='8'*TICKS,
               brake='5'*46 + '4'*21 + '8'*41 + '2'*42)
 
 
-def train(fd, entry, route):
-    trace = Trace(*entry, lambda addr: os.pread(fd, 4096, addr))
+def job_worker(pid):
+    # The process is already group-stopped. Read the parked worker's Linux
+    # x86-64 user_regs_struct and user_fpregs_struct without running a job.
+    task, = [t for t in Path(f'/proc/{pid}/task').iterdir() if (t / 'comm').read_text().strip() == 'Job.worker 0']
+    tid = int(task.name)
+    libc = ctypes.CDLL(None, use_errno=True)
+
+    def ptrace(request, data=None):
+        if libc.ptrace(request, tid, 0, data) == -1:
+            raise OSError(ctypes.get_errno(), 'Cannot inspect Unity job worker')
+
+    ptrace(16)  # PTRACE_ATTACH
+    try:
+        os.waitpid(tid, 0)
+        regs = (ctypes.c_uint64 * 27)()
+        fp = (ctypes.c_uint32 * 128)()
+        ptrace(12, regs)  # PTRACE_GETREGS
+        ptrace(14, fp)    # PTRACE_GETFPREGS
+    finally:
+        ptrace(17)  # PTRACE_DETACH
+    if (regs[15], regs[13]) != (SYS_FUTEX, WAIT_PRIVATE):
+        raise ValueError('Expected a Unity worker asleep in a private futex wait')
+    return dict(futex=regs[14], resume=regs[16], r15=regs[0], r14=regs[1], r13=regs[2], r12=regs[3],
+                r5=regs[4], r3=regs[5], r4=regs[19], fs=regs[21], mxcsr=fp[6])
+
+
+def train(fd, entry, worker, route):
+    trace = Trace(*entry, lambda addr: os.pread(fd, 4096, addr), worker)
     # Reserve two output words so we can stop at the same height as play.
     inputs = [struct.pack('<ff8x', (k & 1) - (k >> 1 & 1), (k >> 2 & 1) - (k >> 3 & 1))
               for k in (ord(c) - 48 for c in route)]
@@ -41,7 +68,8 @@ def train(fd, entry, route):
 
 def lift(out, root, pid):
     entry = [int(v, 16) for v in (root / 'entry').read_text().split()]
-    trace = Trace(*entry, None)
+    worker = job_worker(pid)
+    trace = Trace(*entry, None, worker)
     wasm = out / 'step.wasm'
     routes = [key*TICKS for key in '01245689:'] + [ROUTES['reversal'], ROUTES['pickup']]
     # Graze either side of the rotating trigger. Ordinary random steering
@@ -54,7 +82,7 @@ def lift(out, root, pid):
     with open(f'/proc/{pid}/mem', 'rb') as mem, ProcessPoolExecutor(
             max_workers=6, mp_context=multiprocessing.get_context('fork')) as pool:
         for _ in range(8):
-            jobs = [pool.submit(train, mem.fileno(), entry, route) for route in routes]
+            jobs = [pool.submit(train, mem.fileno(), entry, worker, route) for route in routes]
             while jobs:
                 pages, data, sizes = jobs.pop().result()
                 trace.pages.update(pages)
@@ -112,7 +140,7 @@ def capture(out):
         run('mono', root / 'instrument.exe', root / dll, lib / 'Probe.dll',
             *spec['menu'], spec['begin'], 'InputHandler', '')
         log = out / 'unity.log'
-        cmd = [player, '-batchmode', '-nographics', '-job-worker-count', '0', '-logFile', log]
+        cmd = [player, '-batchmode', '-nographics', '-job-worker-count', '1', '-logFile', log]
         # Select libc's SSE paths instead of machine-dependent AVX memcpy.
         env = dict(HOME=root, XDG_RUNTIME_DIR=root, PATH='/usr/bin:/bin', LD_LIBRARY_PATH=root,
                    GLIBC_TUNABLES='glibc.cpu.hwcaps=-AVX512F,-AVX512VL,-AVX2,-AVX,-ERMS,-SSSE3,-AVX_Fast_Unaligned_Load')
