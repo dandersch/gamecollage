@@ -1,8 +1,10 @@
-"""Trace the OpenGL resources a game submits, without copying their contents."""
+"""Trace OpenGL resource use or explicitly capture draws for WebGL replay."""
 
 import argparse
+import base64
 from collections import Counter, defaultdict
 import filecmp
+import gzip
 import json
 import os
 from pathlib import Path
@@ -59,7 +61,7 @@ def analyze(path, start=0, stop=None, boundary='swap'):
                                     unpack=resource('buffer', unpack) if unpack != '0' else None))
             elif event == 'gap':
                 gaps[args[0]] += 1
-            elif event in ('draw', 'blit', 'read', 'swap'):
+            elif event in ('draw', 'blit', 'read', 'swap', 'clear'):
                 if frame >= start and (stop is None or frame < stop):
                     calls[args.pop(0) if event == 'draw' else event] += 1
                     for token in set(args):
@@ -100,6 +102,66 @@ def analyze(path, start=0, stop=None, boundary='swap'):
                 resources={k: sorted(v) for k, v in sorted(roles.items())}, uploads=uploads)
 
 
+def pack(folder, output, selected):
+    # Build a fresh payload by following draw references. The original
+    # address space also contains comparison pixels and unused shaders.
+    links, blobs = {}, {}
+    frames = []
+    current = None
+
+    def read(ref):
+        offset, size = ref['blob']
+        source.seek(offset)
+        data = source.read(size)
+        if len(data) != size:
+            raise ValueError('Truncated frame payload')
+        return data
+
+    def intern(obj):
+        if isinstance(obj, list):
+            return [intern(v) for v in obj]
+        if isinstance(obj, dict) and 'blob' in obj:
+            return blobs.setdefault(read(obj), len(blobs))
+        return obj
+
+    output.mkdir()
+    with (folder / 'bytes').open('rb') as source, (folder / 'commands').open() as commands:
+        for line in commands:
+            cmd = json.loads(line)
+            op, key = cmd[:2]
+            if op == 'link':
+                links[key] = cmd
+                if current is not None:
+                    installed.discard(key)
+            elif op == 'begin':
+                current = dict(number=key, draws=0, commands=[])
+                installed = set()
+            elif op == 'end':
+                _, target, width, height, reference = cmd
+                pixels = read(reference)
+                if not current['draws'] or len(pixels) != width * height * 4:
+                    raise ValueError('Incomplete frame or no supported draws')
+                (output / f"{current['number']}.rgba").write_bytes(pixels)
+                current.update(target=target, width=width, height=height)
+                frames.append(current)
+                current = None
+            else:
+                if op == 'draw':
+                    current['draws'] += 1
+                    if key and key not in installed:
+                        if key not in links:
+                            raise ValueError(f'No link for program {key}')
+                        current['commands'].append(intern(links[key]))
+                        installed.add(key)
+                current['commands'].append(intern(cmd))
+    if [f['number'] for f in frames] != selected:
+        raise ValueError(f'Expected intervals {selected}, captured {[f["number"] for f in frames]}')
+    payload = dict(frames=frames, blobs=[base64.b64encode(b).decode() for b in blobs])
+    data = gzip.compress(json.dumps(payload, separators=(',', ':')).encode(), compresslevel=6, mtime=0)
+    (output / 'draws.json.gz').write_bytes(data)
+    print(f'tracegpu: {len(frames)} frames, {len(blobs)} unique buffers/images/stages, {len(data)} bytes', file=sys.stderr)
+
+
 def run(args):
     if not args.command:
         raise ValueError('Expected a foreground command')
@@ -111,8 +173,16 @@ def run(args):
         folder = Path(tmp)
         library = folder / 'tracegpu.so'
         trace = folder / 'events'
-        env = dict(os.environ, TRACE_GPU=str(trace))
-        env.pop('TRACE_GPU_MASK', None)
+        env = {k: v for k, v in os.environ.items() if not k.startswith('TRACE_GPU')}
+        env['TRACE_GPU'] = str(trace)
+        if args.mode == 'capture':
+            selected = sorted(set(map(int, args.frames.split(','))))
+            if not selected or selected[0] < 0 or selected[-1] > 2147483647:
+                raise ValueError('Expected nonnegative frame numbers')
+            env.update(TRACE_GPU_FRAMES=','.join(map(str, selected)), TRACE_GPU_COMMANDS=str(folder / 'commands'),
+                       TRACE_GPU_BYTES=str(folder / 'bytes'))
+            if args.boundary == 'read':
+                env['TRACE_GPU_READ'] = '1'
         if probe:
             report = analyze(path)
             if report['gaps'] or any(u['unpack'] for u in report['uploads']):
@@ -130,7 +200,13 @@ def run(args):
         subprocess.run(args.command, env=env, check=True)
         if not trace.exists():
             raise ValueError('No GPU events. Check the graphics API and executable architecture.')
-        if probe:
+        if args.mode == 'capture':
+            report = analyze(trace, boundary=args.boundary)
+            if report['gaps']:
+                raise ValueError(f"Incomplete GPU trace: {report['gaps']}")
+            pack(folder, folder / 'capture', selected)
+            (folder / 'capture').rename(path)
+        elif probe:
             if not filecmp.cmp(trace, path, shallow=False):
                 raise ValueError('GPU event stream changed during probe')
             skipped = report['uploadBytes'] - report['usedUploadBytes']
@@ -145,8 +221,11 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest='mode', required=True)
-    for mode in ('record', 'probe'):
+    for mode in ('record', 'probe', 'capture'):
         p = modes.add_parser(mode)
+        if mode == 'capture':
+            p.add_argument('--frames', required=True, help='zero-based intervals, e.g. 0,30,60')
+            p.add_argument('--boundary', choices=['swap', 'read'], default='swap')
         p.add_argument('--i386', action='store_true', help='build the tracer for a 32-bit x86 executable')
         p.add_argument('trace', type=Path)
         p.add_argument('command', nargs=argparse.REMAINDER)

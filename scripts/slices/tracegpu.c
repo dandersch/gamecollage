@@ -5,6 +5,7 @@
 #include <GL/glx.h>
 #include <EGL/egl.h>
 #include <dlfcn.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +28,8 @@ static void fail(const char *why) {
     _exit(2);
 }
 
+#include "frame.h"
+
 // Only claim a single resource namespace. Ignore startup contexts used
 // purely for capability checks, before the first allocation or draw.
 static void event(const char *name) {
@@ -36,6 +39,7 @@ static void event(const char *name) {
     if (!out) {
         const char *path = getenv("TRACE_GPU");
         if (!path || !(out = fopen(path, "wx"))) fail("expected a new TRACE_GPU file");
+        if (getenv("TRACE_GPU_FRAMES")) frame_init();
         const char *probe = getenv("TRACE_GPU_MASK");
         if (probe && !(mask = fopen(probe, "r"))) fail("cannot read upload mask");
         setvbuf(out, NULL, _IOLBF, 0); // Recorders may use _exit at the cut.
@@ -53,6 +57,8 @@ static void event(const char *name) {
 // name. Keep linked stages even if the game detaches them immediately.
 static void created(const char *kind, GLsizei count, const GLuint *ids) {
     event("new");
+    if (capturing && !strcmp(kind, "texture"))
+        for (int i = 0; i < count; i++) forget_image(ids[i]);
     fprintf(out, " %s", kind);
     for (int i = 0; i < count; i++) fprintf(out, " %u", ids[i]);
     fputc('\n', out);
@@ -109,6 +115,7 @@ static int upload(GLenum target, const void *data, long long bytes) {
     }
     event("upload");
     GLuint id = integer(key);
+    if (capturing) forget_image(id);
     fprintf(out, " %u %lld %u\n", id, bytes, (GLuint)pbo);
     if (!mask) return 1;
     // Only the optional second run changes calls. Preserve storage even
@@ -172,6 +179,7 @@ void glLinkProgram(GLuint id) {
     GLuint stages[n + 1];
     glGetAttachedShaders(id, n, NULL, stages);
     event("link");
+    if (frames) frame_link(id, stages, n);
     fprintf(out, " %u", id);
     for (int i = 0; i < n; i++) fprintf(out, " %u", stages[i]);
     fputc('\n', out);
@@ -232,6 +240,7 @@ static void shader_inputs(GLuint program) {
                 continue;
             }
             glActiveTexture(GL_TEXTURE0 + unit);
+            if (capturing) frame_texture(unit, target);
             use("sample", integer(target));
             use("sampler", integer(GL_SAMPLER_BINDING));
             if (target == GL_TEXTURE_BINDING_BUFFER && integer(target)) {
@@ -278,6 +287,8 @@ static void fixed_inputs(void) {
     glClientActiveTexture(client);
     for (int i = 0; i < integer(GL_MAX_TEXTURE_UNITS); i++) {
         glActiveTexture(GL_TEXTURE0 + i);
+        if (capturing && glIsEnabled(GL_TEXTURE_2D) && integer(GL_TEXTURE_BINDING_2D))
+            frame_texture(i, GL_TEXTURE_BINDING_2D);
         if (glIsEnabled(GL_TEXTURE_CUBE_MAP)) use("sample", integer(GL_TEXTURE_BINDING_CUBE_MAP));
         else if (glIsEnabled(GL_TEXTURE_3D)) use("sample", integer(GL_TEXTURE_BINDING_3D));
         else if (glIsEnabled(GL_TEXTURE_RECTANGLE)) use("sample", integer(GL_TEXTURE_BINDING_RECTANGLE));
@@ -334,27 +345,40 @@ static void draw(const char *fn, int indexed) {
 
 void glDrawArrays(GLenum mode, GLint first, GLsizei count) {
     if (count > 0) draw(__func__, 0);
+    if (capturing && count > 0) frame_draw(mode, count, 0, NULL, first, 1);
     REAL(glDrawArrays)(mode, first, count);
 }
 
 void glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *p) {
     if (count > 0) draw(__func__, 1);
+    if (capturing && count > 0) frame_draw(mode, count, type, p, 0, 1);
     REAL(glDrawElements)(mode, count, type, p);
 }
 
 void glDrawElementsBaseVertex(GLenum mode, GLsizei count, GLenum type, const void *p, GLint base) {
     if (count > 0) draw(__func__, 1);
+    if (capturing && count > 0) frame_draw(mode, count, type, p, base, 1);
     REAL(glDrawElementsBaseVertex)(mode, count, type, p, base);
 }
 
 void glDrawArraysInstanced(GLenum mode, GLint first, GLsizei count, GLsizei instances) {
     if (count > 0 && instances > 0) draw(__func__, 0);
+    if (capturing && count > 0 && instances > 0) frame_draw(mode, count, 0, NULL, first, instances);
     REAL(glDrawArraysInstanced)(mode, first, count, instances);
 }
 
 void glDrawElementsInstanced(GLenum mode, GLsizei count, GLenum type, const void *p, GLsizei instances) {
     if (count > 0 && instances > 0) draw(__func__, 1);
+    if (capturing && count > 0 && instances > 0) frame_draw(mode, count, type, p, 0, instances);
     REAL(glDrawElementsInstanced)(mode, count, type, p, instances);
+}
+
+void glClear(GLbitfield bits) {
+    if (getenv("TRACE_GPU_FRAMES")) {
+        event("clear\n");
+        if (capturing) frame_clear(bits);
+    }
+    REAL(glClear)(bits);
 }
 
 void glBlitFramebuffer(GLint x, GLint y, GLint x1, GLint y1, GLint u, GLint v, GLint u1, GLint v1,
@@ -363,6 +387,7 @@ void glBlitFramebuffer(GLint x, GLint y, GLint x1, GLint y1, GLint u, GLint v, G
     framebuffer(GL_READ_FRAMEBUFFER, mask);
     framebuffer(GL_DRAW_FRAMEBUFFER, mask);
     fputc('\n', out);
+    if (capturing) frame_blit(x, y, x1, y1, u, v, u1, v1, mask, filter);
     REAL(glBlitFramebuffer)(x, y, x1, y1, u, v, u1, v1, mask, filter);
 }
 
@@ -373,16 +398,19 @@ void glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum 
                 format == GL_STENCIL_INDEX ? GL_STENCIL_BUFFER_BIT : GL_COLOR_BUFFER_BIT);
     use("pack", integer(GL_PIXEL_PACK_BUFFER_BINDING));
     fputc('\n', out);
+    if (frames && read_boundary) frame_end(x, y, w, h);
     REAL(glReadPixels)(x, y, w, h, format, type, p);
 }
 
 void glXSwapBuffers(Display *display, GLXDrawable drawable) {
     event("swap\n");
+    if (frames && !read_boundary) frame_end(0, 0, 0, 0);
     REAL(glXSwapBuffers)(display, drawable);
 }
 
 EGLBoolean eglSwapBuffers(EGLDisplay display, EGLSurface surface) {
     event("swap\n");
+    if (frames && !read_boundary) frame_end(0, 0, 0, 0);
     return REAL(eglSwapBuffers)(display, surface);
 }
 
@@ -408,7 +436,7 @@ static Proc wrap(const char *name, Proc real) {
     HOOK(glCreateProgram); HOOK(glCreateShader); HOOK(glLinkProgram);
     HOOK(glDrawArrays); HOOK(glDrawElements); HOOK(glDrawElementsBaseVertex);
     HOOK(glDrawArraysInstanced); HOOK(glDrawElementsInstanced);
-    HOOK(glReadPixels); HOOK(glBlitFramebuffer); HOOK(glXSwapBuffers); HOOK(eglSwapBuffers);
+    HOOK(glClear); HOOK(glReadPixels); HOOK(glBlitFramebuffer); HOOK(glXSwapBuffers); HOOK(eglSwapBuffers);
     if (!strcmp(name, "glGenBuffersARB")) return (Proc)glGenBuffers;
     return real;
 }

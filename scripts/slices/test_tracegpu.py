@@ -1,5 +1,7 @@
 """Exercise the real SDL/EGL dispatch path and the public trace commands."""
 
+import base64
+import gzip
 import json
 import os
 from pathlib import Path
@@ -58,6 +60,20 @@ read source:4
             self.assertEqual(report['used']['buffer'], 2)
             self.assertEqual([u['used'] for u in report['uploads']], [True, False, True, False])
             self.assertEqual(report['usedUploadBytes'], 8)
+
+            capture = Path(tmp) / 'cut'
+            actual = subprocess.check_output([*TOOL, 'capture', '--frames', '0', capture, '--', binary], env=env)
+            self.assertEqual(actual, pixel)
+            self.assertEqual((capture / '0.rgba').read_bytes(), pixel * 64)
+            with gzip.open(capture / 'draws.json.gz') as stream:
+                payload = json.load(stream)
+            blobs = [base64.b64decode(b) for b in payload['blobs']]
+            self.assertEqual({b[0] for b in blobs if len(b) == 4}, {21, 42})
+            self.assertNotIn(pixel * 64, blobs)
+            frame, = payload['frames']
+            draw, = [c for c in frame['commands'] if c[0] == 'draw']
+            self.assertEqual(draw[-1]['a[0]'], [2, 0])
+            self.assertEqual(blobs[draw[5]], b'\0\0\0\0\1\0\0\0\2\0\0\0')
 
 
 TRIANGLE = r'''
