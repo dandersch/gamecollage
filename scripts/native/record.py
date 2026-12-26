@@ -12,12 +12,21 @@ HERE = Path(__file__).resolve().parent
 MEMORY_MB = 384
 
 
-def build_recorder(root, output, arch):
+def build_recorder(root, output, arch, gl=False):
     include = root / 'usr/include'
     target = {'riscv64': 'riscv64-linux-gnu', 'amd64': 'x86_64-linux-gnu'}[arch]
-    subprocess.run([target + '-gcc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra',
-                    '-I', include, '-I', include / target, HERE / 'capture.c',
-                    HERE / 'present.S', '-o', output], check=True)
+    cc = [target + '-gcc', '-O2', '-Wall', '-Wextra', '-I', include, '-I', include / target]
+    graphics = []
+    if gl:
+        if arch != 'amd64':
+            raise ValueError('OpenGL capture requires x86-64')
+        libs = root / 'usr/lib' / target
+        graphics = ['-DCAPTURE_GL', HERE / 'gpu.c', '-L', libs, '-l:libGL.so.1']
+        subprocess.run([*cc, HERE / 'label.c', '-L', libs, f'-Wl,--disable-new-dtags,-rpath,{libs}',
+                        f'-Wl,--dynamic-linker,{libs}/ld-linux-x86-64.so.2', '-l:libSDL2-2.0.so.0',
+                        '-l:libSDL2_ttf-2.0.so.0', '-o', output.with_name('label')], check=True)
+    subprocess.run([*cc, '-shared', '-fPIC', HERE / 'capture.c',
+                    HERE / 'present.S', *graphics, '-o', output], check=True)
 
 
 def observations(root, binary, names):
@@ -26,14 +35,25 @@ def observations(root, binary, names):
     notes = subprocess.check_output(['readelf', '-n', binary], text=True)
     build = re.search(r'Build ID: (\w+)', notes)
     debug = root / 'usr/lib/debug/.build-id' / build[1][:2] / (build[1][2:] + '.debug') if build else None
-    source = ['-S', debug] if debug and debug.is_file() else ['-DS', binary]
-    output = subprocess.check_output(['nm', '--defined-only', *source], text=True)
     symbols = {}
-    for line in output.splitlines():
-        parts = line.split()
-        if len(parts) == 4 and parts[2] in 'BDR':
-            addr, size, _, name = parts
-            symbols[name] = (int(addr, 16), int(size, 16))
+    if debug and debug.is_file():
+        # Local names such as "status" can occur in many compilation units.
+        unit = None
+        for line in subprocess.check_output(['objdump', '-t', debug], text=True).splitlines():
+            fields = line.split()
+            if len(fields) == 6:
+                addr, binding, kind, _, size, name = fields
+                if kind == 'df':
+                    unit = name
+                elif kind == 'O':
+                    key = f'{unit}:{name}' if binding == 'l' else name
+                    symbols[key] = (int(addr, 16), int(size, 16))
+    else:
+        for line in subprocess.check_output(['nm', '--defined-only', '-DS', binary], text=True).splitlines():
+            parts = line.split()
+            if len(parts) == 4 and parts[2] in 'BDR':
+                addr, size, _, name = parts
+                symbols[name] = (int(addr, 16), int(size, 16))
     watches = {}
     for item in names:
         if isinstance(item, str):
@@ -94,7 +114,9 @@ def record(root, recorder, scene, work, arch):
     keys = list(controls)
     approach = masks(scene['approach'], keys)
     watch = observations(root, binary, scene['observe'])
-    header = [len(approach), len(keys), *controls.values(), len(watch),
+    step = scene.get('tickStep', 1)
+    gl = scene.get('opengl')
+    header = [len(approach), step, len(keys), *controls.values(), len(watch),
               *(word for span in watch.values() for word in span)]
     if arch == 'amd64':
         libs = root / 'usr/lib/x86_64-linux-gnu'
@@ -107,38 +129,63 @@ def record(root, recorder, scene, work, arch):
     # Neither launch is a sandbox. Only run trusted binaries and recipes.
     env = {'HOME': '.', 'SDL_VIDEODRIVER': 'dummy', 'SDL_AUDIODRIVER': 'dummy',
            'SDL_RENDER_DRIVER': 'software'}
+    if gl:
+        env.update(HOME=str(work), SDL_VIDEODRIVER='offscreen', LIBGL_ALWAYS_SOFTWARE='1',
+                   GALLIUM_DRIVER='softpipe', MESA_SHADER_CACHE_DISABLE='true', MALLOC_ARENA_MAX='1',
+                   LIBGL_DRIVERS_PATH=str(libs / 'dri'),
+                   __EGL_VENDOR_LIBRARY_FILENAMES=str(root / 'usr/share/glvnd/egl_vendor.d/50_mesa.json'))
     checks = []
     for i, steps in enumerate(scene['train'] + scene['test']):
         route = masks(steps, keys)
         words = header + approach + route
+        for path, lines in scene.get('settings', {}).items():
+            file = (work / path).resolve()
+            if not file.is_relative_to(work):
+                raise ValueError('Settings must be inside the capture directory')
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text('\n'.join(lines) + '\n')
+        (work / 'procedures.txt').unlink(missing_ok=True)
         with (work / 'native.log').open('ab') as log:
             subprocess.run(command, env=dict(env, SNAPSHOT=str(int(i == 0))), cwd=work,
                            input=struct.pack(f'<{len(words)}I', *words), stdout=log,
                            check=True, timeout=90)
         if not i:
             with (work / 'snapshot.bin').open('rb') as f:
-                base, pixels, w, h, ticks, held, classes, upper = struct.unpack('<8Q', f.read(64))
+                base, pixels, w, h, ticks, held, classes, upper, random = struct.unpack('<9Q', f.read(72))
                 regs = struct.unpack('<64Q', f.read(512))
                 syms = {k: [controls[k], *struct.unpack('<qQ', f.read(16))] for k in keys}
+                output, paths = {}, []
+                for file, path, offset in iter(lambda: struct.unpack('<3Q', f.read(24)), (0, 0, 0)):
+                    output[file] = offset
+                    paths.append(path)
                 regions, image = read_image(f, arch)
             state = dict(arch=arch, regions=regions, width=w, height=h, ticks=ticks, held=held, pixels=pixels,
-                         classes=classes, upper=upper, keys=syms,
+                         classes=classes, upper=upper, random=random, keys=syms, tickStep=step, output=output, paths=paths,
                          watch={k: [base + p, *span] for k, (p, *span) in watch.items()})
-        # Keep digests, not a movie, for the comparison. Hash every byte of
-        # the watched objects including internal pointers and padding.
+            if gl:
+                state['gpu'] = json.loads((work / 'gpu.json').read_text())
+                state['procedures'] = {int(p, 16): name for p, name in re.findall(
+                    r'^(0x[0-9a-f]+) (gl\w+)$', (work / 'procedures.txt').read_text(), re.M)}
+        if gl:
+            (work / 'last.bgra').rename(work / f'frame-{i}.bgra')
+        # Keep digests, not a movie. After the initial OpenGL framebuffer
+        # compare the stream of draws and bindings rather than the rasterizer.
         path = work / 'frames.bin'
         frames = []
         length = sum(span[1] for span in watch.values())
-        if path.stat().st_size != (len(route) + 1) * (4 + length + w * h * 4):
-            raise ValueError('Unexpected frame count or resolution change')
         with path.open('rb') as f:
             for j in range(len(route) + 1):
                 clock, = struct.unpack('<I', f.read(4))
                 data = f.read(length)
-                frame = f.read(w * h * 4)
+                size = struct.unpack('<I', f.read(4))[0] if j and gl else w * h * 4
+                frame = f.read(size)
+                if len(frame) != size or not size:
+                    raise ValueError('Missing frame or graphics commands')
                 frames.append([clock, sha256(data).hexdigest(), sha256(frame).hexdigest()])
                 if not i and not j:
                     (work / 'cut.bgra').write_bytes(frame)
+            if f.read(1):
+                raise ValueError('Unexpected frame count or resolution change')
         path.unlink()
         if i and frames[0] != checks[0]['frames'][0]:
             raise ValueError('Native runs disagree at the cut')

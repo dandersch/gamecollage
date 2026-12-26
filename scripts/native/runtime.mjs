@@ -1,6 +1,6 @@
 // Same imports for the build-time comparison and the browser. No filesystem,
 // emulator, game-specific calls or input recording are available at playback.
-export function restore(module, image, state) {
+export function restore(module, image, state, graphics, gl, rasterize) {
   const { width, height } = state;
   const keys = Object.values(state.keys);
   let { ticks, held, pixels, cut } = state, want = 0;
@@ -29,6 +29,10 @@ export function restore(module, image, state) {
   }
   function pointer(p) {
     return Number(view.getBigUint64(touch(p, 8), true));
+  }
+  function data(p, size) {
+    const start = touch(p, size);
+    return bytes.subarray(start, start + size);
   }
   function copy(to, from, length) {
     const src = touch(from, length);
@@ -65,19 +69,91 @@ export function restore(module, image, state) {
   // gap between the coverage map and the first captured mapping.
   const heapBase = 0x100000;
   let heap = state.heap ?? heapBase, limit = state.regions?.[0]?.[2] ?? Infinity;
+  const recycled = structuredClone(state.recycled ?? {});
+  const output = { ...state.output };
+  let motion = state.motion ?? 1;
+  const labels = [...(state.labels ?? [])];
+  function label(font, p, color) {
+    const text = string(p);
+    const known = labels.find(l => l.font === font && l.text === text && l.color === color);
+    if (known) return known;
+    // Only a build-time full lift has access to the native library. The
+    // shipped slice includes the resulting surfaces as ordinary mappings.
+    if (!rasterize) throw Error(`Uncaptured label: ${text}`);
+    const [entry, raw] = rasterize(font, text, color);
+    const start = entry.src;
+    limit = Math.min(limit, start);
+    if (heap > limit || start + raw.length > state.regions[0][2]) throw Error("Label cache exhausted");
+    bytes.set(raw, start);
+    bytes.fill(1, start >>> 12, (start + raw.length + 4095) >>> 12);
+    labels.push(entry);
+    return entry;
+  }
   const lib = {
     memcpy: copy, memmove: copy,
-    calloc(count, size) {
+    malloc(size) {
+      const n = Math.ceil((size + 4) / 16) * 16;
+      if (recycled[n]?.length) return recycled[n].pop();
       const p = heap;
-      heap += Math.ceil(count * size / 16) * 16;
-      if (heap > limit) throw Error("Scene heap exhausted");
+      heap += n + 16;
+      if (size < 0 || heap > limit) throw Error("Scene heap exhausted");
       bytes.fill(1, p >>> 12, (heap + 4095) >>> 12);
-      return p;
+      words[(p + 12) >>> 2] = n;
+      return p + 16;
     },
+    free(p) {
+      // Captured objects still belong to the original allocator.
+      if (p >= heapBase + 16 && p < heap) (recycled[read(p - 4)] ??= []).push(p);
+    },
+    calloc(count, size) {
+      const n = count * size;
+      return lib.memset(lib.malloc(n), 0, n);
+    },
+    realloc(p, size) {
+      if (!p) return lib.malloc(size);
+      if (p < heapBase + 16 || p >= heap) throw Error("Cannot resize a captured allocation");
+      const out = size ? lib.malloc(size) : 0;
+      if (out) copy(out, p, Math.min(read(p - 4), size));
+      lib.free(p);
+      return out;
+    },
+    rand() {
+      // glibc's default 31-word additive generator. Keep the cursor and
+      // the evolving table in guest memory so both survive another cut.
+      const p = touch(state.random, 128) >>> 2;
+      if (words[p] % 5 !== 3 || words[p] >= 155) throw Error("Unsupported rand state");
+      const rear = Math.floor(words[p] / 5), front = (rear + 3) % 31;
+      words[p] = ((rear + 1) % 31) * 5 + 3;
+      return (words[p + 1 + front] += words[p + 1 + rear]) >>> 1;
+    },
+    // Replay output goes to a write-only sink, never to the user's disk.
+    fwrite(p, size, count, file) {
+      touch(p, size * count);
+      output[file] = (output[file] ?? 0) + size * count;
+      return count;
+    },
+    ftell(file) {
+      if (!(file in output)) throw Error("Unknown file");
+      return output[file];
+    },
+    fseek(file, offset, origin) {
+      if (!(file in output) || origin || offset < 0) throw Error("Unsupported seek");
+      output[file] = offset;
+      return 0;
+    },
+    access(p, mode) {
+      if (mode !== 0) throw Error("Unsupported access mode");
+      return state.paths.some(path => lib.strcmp(p, path) === 0) ? 0 : -1;
+    },
+    feof() { return 0; },
     memset(p, value, length) {
       const start = touch(p, length);
       bytes.fill(value, start, start + length);
       return p;
+    },
+    strcat(dst, src) {
+      copy(dst + lib.strlen(dst), src, lib.strlen(src) + 1);
+      return dst;
     },
     strcmp(a, b) {
       for (;; a++, b++) {
@@ -105,11 +181,16 @@ export function restore(module, image, state) {
     },
     __ctype_b_loc() { return state.classes; },
     __ctype_toupper_loc() { return state.upper; },
+    __sprintf_chk(p, flag, size, format, a, b) {
+      return lib.__snprintf_chk(p, size, flag, size, format, a, b);
+    },
+    dcgettext(domain, message) { return message; },
     __snprintf_chk(p, max, flag, size, format, a, b) {
       const fmt = string(format);
       if ((max >>> 0) > (size >>> 0)) throw Error("Invalid printf size");
       let text;
       if (fmt === "%d") text = String(a | 0);
+      else if (/^[^%]*%02d$/.test(fmt)) text = fmt.slice(0, -4) + String(a | 0).padStart(2, "0");
       else if (fmt === "%-11s- %s") text = `${string(a).padEnd(11)}- ${string(b)}`;
       else throw Error(`Unsupported format: ${fmt}`);
       const n = Math.min(max - 1, text.length);
@@ -118,12 +199,18 @@ export function restore(module, image, state) {
       if (max) bytes[p + n] = 0;
       return text.length;
     },
-    SDL_GetTicks() { return ++ticks; },
+    SDL_GetTicks() { return ticks += state.tickStep ?? 1; },
     SDL_Delay(n) { ticks += n; },
     SDL_GetScancodeName(code) {
       const key = keys.find(([c]) => code === c);
       if (!key) throw Error(`Unknown scancode: ${code}`);
       return key[2];
+    },
+    SDL_EventState(type, mode) {
+      if (type !== 0x400) throw Error(`Unsupported event state: ${type}`);
+      const previous = motion;
+      if (mode === 0 || mode === 1) motion = mode;
+      return previous;
     },
     SDL_PollEvent(p) {
       const diff = held ^ want;
@@ -141,20 +228,55 @@ export function restore(module, image, state) {
       copy(pointer(p + 8) + first * 4, colors, count * 4);
       return 0;
     },
+    TTF_RenderUTF8_Blended(font, p, color) { return label(font, p, color >>> 0).src; },
+    TTF_SizeUTF8(font, p, w, h) {
+      const size = label(font, p, 0xffffffff);
+      if (w) words[touch(w, 4) >>> 2] = size.w;
+      if (h) words[touch(h, 4) >>> 2] = size.h;
+      return 0;
+    },
+    SDL_ConvertSurface(src, format) {
+      const entry = labels.find(item => item.src === src);
+      const masks = [0xff, 0xff00, 0xff0000, 0xff000000];
+      if (!entry || masks.some((m, i) => read(format + 20 + i * 4) !== m)) throw Error("Unsupported conversion");
+      return entry.rgba;
+    },
+    SDL_FreeSurface(p) {
+      if (p && !labels.some(item => item.src === p || item.rgba === p)) throw Error("Unknown surface");
+    },
     SDL_LowerBlit: blit,
     SDL_UpdateTexture(texture, rect, src, pitch) {
       if (rect || pitch !== width * 4) throw Error("Expected a full-frame texture");
       pixels = src;
       return 0;
     },
-    // There is no SDL queue, window, text input or GPU target. Presenting
-    // the full texture is the yield point compiled into the Wasm module.
+    // The display call itself is the yield point compiled into the module.
     SDL_PumpEvents() {}, SDL_GetModState() { return 0; }, SDL_IsTextInputActive() { return 0; },
+    SDL_ShowCursor() { return 1; },
+    SDL_SetRelativeMouseMode() { return 0; }, SDL_SetWindowGrab() {}, SDL_WarpMouseInWindow() {},
     SDL_LockSurface() { return 0; }, SDL_UnlockSurface() {},
+    SDL_LockAudio() {}, SDL_UnlockAudio() {},
     SDL_RenderClear() { return 0; }, SDL_RenderCopy() { return 0; }, SDL_SetRenderTarget() { return 0; },
+  };
+  const gpu = state.gpu && graphics(state.gpu, data, gl, lib);
+  const api = {
+    sin: Math.sin, cos: Math.cos, acos: Math.acos, asin: Math.asin, atan2: Math.atan2, pow: Math.pow,
+    fmod: (x, y) => x % y,
+    sincos(x, s, c) {
+      view.setFloat64(touch(s, 8), Math.sin(x), true);
+      view.setFloat64(touch(c, 8), Math.cos(x), true);
+    },
+    sincosf(x, s, c) {
+      view.setFloat32(touch(s, 4), Math.sin(x), true);
+      view.setFloat32(touch(c, 4), Math.cos(x), true);
+    },
+    ...gpu?.api,
   };
   const calls = {};
   for (const { module: ns, name } of WebAssembly.Module.imports(module)) {
+    if (ns === "api" && !Object.hasOwn(api, name)) {
+      api[name] = () => { throw Error(`Unsupported API call: ${name}`); };
+    }
     if (ns !== "lib") continue;
     if (!Object.hasOwn(lib, name)) {
       calls[name] = () => { throw Error(`Unsupported library call: ${name}`); };
@@ -164,7 +286,7 @@ export function restore(module, image, state) {
       calls[name] = state.arch === "amd64" ? (...args) => BigInt(lib[name](...args.map(Number)) ?? 0) : lib[name];
     }
   }
-  const { memory, pc, frame, project, ...regs } = new WebAssembly.Instance(module, { host, lib: calls }).exports;
+  const { memory, pc, frame, project, ...regs } = new WebAssembly.Instance(module, { host, lib: calls, api }).exports;
   if (state.registers) {
     pc.value = state.pc;
     for (const [name, reg] of Object.entries(regs)) reg.value = BigInt(state.registers[name]);
@@ -191,10 +313,11 @@ export function restore(module, image, state) {
   function address([p, , indirect, skip]) {
     return (indirect ? pointer(p) : p) + skip;
   }
-  function sample([name, offset, scale = 1]) {
+  function sample([name, offset, scale = 1, type]) {
     const range = state.watch[name];
     if (offset < 0 || offset + 4 > range[1] || offset % 4 || !scale) throw Error(`Bad metric: ${name}`);
-    return (read(address(range) + offset) | 0) / scale;
+    const p = address(range) + offset;
+    return (type === "f32" ? view.getFloat32(touch(p, 4), true) : read(p) | 0) / scale;
   }
   return {
     get watch() {
@@ -206,23 +329,25 @@ export function restore(module, image, state) {
     coverage: bytes.subarray(0, heapBase),
     get tick() { return cut; },
     get ticks() { return ticks; },
-    get ended() { return !!state.playing && !sample(state.playing); },
+    get ended() { return state.ended ? !!sample(state.ended) : !!state.playing && !sample(state.playing); },
     get metric() { return sample(state.metric); },
     get pixels() {
       if (!pixels) throw Error("No frame submitted");
-      const size = width * height * 4, start = touch(pixels, size);
-      return bytes.subarray(start, start + size);
+      return data(pixels, width * height * 4);
     },
+    get submission() { return gpu && cut > state.cut ? gpu.commands : this.pixels; },
     step(mask) {
       want = mask;
-      pixels = 0;
+      if (!gpu) pixels = 0;
       try { frame(); }
       catch (e) { throw Error(`${e.message} (PC ${hex(pc.value)})`, { cause: e }); }
+      gpu?.present();
       cut++;
     },
     snapshot() {
       // At Present there is no outstanding Wasm stack or host callback.
       // Copy only live mappings, in the same format as the initial cut.
+      if (gl && cut > state.cut) gpu.readback(this.pixels);
       const spans = ranges.slice();
       if (heap > heapBase) spans.push([heapBase, Math.ceil((heap - heapBase) / 4096) * 4096]);
       const image = new Uint8Array(spans.reduce((n, [, size]) => n + 8 + size, 0));
@@ -235,7 +360,8 @@ export function restore(module, image, state) {
         pos += 8 + size;
       }
       const registers = Object.fromEntries(Object.entries(regs).map(([name, reg]) => [name, String(reg.value)]));
-      return { image, state: { ...state, registers, pc: pc.value, cut, ticks, held, pixels, heap } };
+      return { image, state: { ...state, registers, pc: pc.value, cut, ticks, held, pixels, heap, motion,
+        recycled: structuredClone(recycled), output: { ...output }, gpu: gpu?.snapshot() } };
     },
   };
 }

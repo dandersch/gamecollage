@@ -1,10 +1,15 @@
 // Capture the return PC, post-call SP, fixed and callee-saved registers
 // before the C prologue can reuse them. Caller-saved registers start zero.
+#ifdef CAPTURE_GL
+#define PRESENT SDL_GL_SwapWindow
+#else
+#define PRESENT SDL_RenderPresent
+#endif
 .text
-.globl SDL_RenderPresent
-.type SDL_RenderPresent, @function
+.globl PRESENT
+.type PRESENT, @function
 .hidden registers, present
-SDL_RenderPresent:
+PRESENT:
 #ifdef __x86_64__
     mov (%rsp), %rax
     mov %rax, registers+8(%rip)
@@ -28,5 +33,5 @@ SDL_RenderPresent:
     .endr
     tail present
 #endif
-.size SDL_RenderPresent, .-SDL_RenderPresent
+.size PRESENT, .-PRESENT
 .section .note.GNU-stack,"",@progbits

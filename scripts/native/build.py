@@ -4,6 +4,7 @@ import argparse
 from datetime import date
 from hashlib import sha256
 import json
+import mmap
 from pathlib import Path
 import re
 import shutil
@@ -47,11 +48,21 @@ def slice_image(image, tags, text_start, text_end):
     return result, touched, kept, total
 
 
-def compile_slice(program, state, image, work, out):
+def compile_slice(program, state, work, out):
     tags = (work / 'coverage.bin').read_bytes()
     hits, keep = program.closure(tags)
     base = program.data_base
-    packed, touched, pages, total = slice_image(image, tags, base + program.start, base + program.end)
+    # A driver can add hundreds of MiB to a capture. Read only the chosen
+    # ranges here and leave room for independent full replays in Node.
+    with (work / 'data/state.bin').open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        packed, touched, pages, total = slice_image(image, tags, base + program.start, base + program.end)
+    if (work / 'labels.json').exists():
+        state['labels'] = json.loads((work / 'labels.json').read_text())
+        for label in state['labels']:
+            addr, size = label['src'], label['size']
+            pixels = (work / f'{addr}.bitmap').read_bytes()
+            packed.extend(struct.pack('<II', addr, size))
+            packed.extend(pixels.ljust(size, b'\0'))
     data = out / 'data'
     data.mkdir(parents=True, exist_ok=True)
     program.lift(data / 'game.wasm', keep)
@@ -70,38 +81,43 @@ def scene_build(linux, dest, game, scene, arch):
     work, out = dest / 'private' / name, dest / 'scenes' / name
     (work / 'data').mkdir(parents=True)
     plan = dict(game, args=game['args'] + scene['args'], approach=scene['approach'])
-    binary, base, regs, state, image = record(linux / 'root', dest / 'private/capture.so', plan, work, arch)
+    gl = game.get('opengl', False)
+    recorder = work.parent / ('opengl.so' if gl else 'capture.so')
+    if not recorder.exists():
+        build_recorder(linux / 'root', recorder, arch, gl)
+    binary, base, regs, state, image = record(linux / 'root', recorder, plan, work, arch)
     (work / 'snapshot.bin').unlink()
     if arch == 'amd64':
         import amd64 as isa
     else:
         import rv64 as isa
-    program = Program(isa, binary, base, regs, state['regions'])
+    program = Program(isa, binary, base, regs, state['regions'], state.pop('procedures', None))
     state.update(scene=name, game=scene['game'], title=scene['title'], hint=game['hint'] + ' · P pause · R retry',
-                 playing=game.get('playing'), metric=scene['metric'],
+                 playing=game.get('playing'), ended=game.get('ended'), metric=scene['metric'],
                  cut=len(masks(scene['approach'], list(game['keys']))),
                  binary=sha256(binary.read_bytes()).hexdigest())
     (work / 'scene.json').write_text(json.dumps(dict(state, profile=True)))
     (work / 'data/state.bin').write_bytes(image)
+    del image
     program.lift(work / 'data/game.wasm')
     check = ['node', HERE / 'check.mjs']
     subprocess.run([*check, work, work, 'profile', str(len(game['train']))], check=True, timeout=120)
 
     # A full replay adds every missing dependency on each failed probe.
     # Rebuild once and demand a clean rerun, then open the native holdouts.
-    compile_slice(program, state, image, work, out)
+    compile_slice(program, state, work, out)
     subprocess.run([*check, out, work, 'explore'], check=True, timeout=240)
     gaps = work / 'gaps.json'
     if gaps.exists():
         gaps.rename(work / 'repaired.json')
-        compile_slice(program, state, image, work, out)
+        compile_slice(program, state, work, out)
         subprocess.run([*check, out, work, 'explore'], check=True, timeout=240)
         if gaps.exists():
             raise ValueError(f'{name}: incomplete repair, see {gaps}')
     subprocess.run([*check, out, work], check=True, timeout=120)
     subprocess.run(['magick', '-depth', '8', '-size', f'{state["width"]}x{state["height"]}',
                     f'bgra:{work}/cut.bgra', '-alpha', 'off', '-quality', '90', out / 'cover.webp'], check=True)
-    for file in ['index.html', 'play.mjs', 'runtime.mjs']:
+    for file in ['index.html', 'play.mjs', 'runtime.mjs', 'gl.mjs']:
         shutil.copyfile(HERE / file, out / file)
     notices = [f'Game collage: extracted and translated to WebAssembly on {date.today()}.\n'
                'See Source & licenses in the collection for corresponding source and build scripts.']
@@ -125,7 +141,6 @@ def main():
     dest.mkdir(parents=True)
     (dest / 'private').mkdir(mode=0o700)
     arch = (linux / 'arch').read_text().strip()
-    build_recorder(linux / 'root', dest / 'private/capture.so', arch)
     for pair in config['pairs']:
         pair['scenes'] = [scene_build(linux, dest, config['games'][scene['game']], scene, arch)
                           for scene in pair['scenes']]
@@ -137,8 +152,9 @@ def main():
     # Never serve the working directory, guest sysroot or full memory images.
     root = HERE.parents[1]
     with tarfile.open(site / 'native-source.tar', 'w') as archive:
-        for name in ['amd64.py', 'build.py', 'capture.c', 'check.mjs', 'fetch.sh', 'index.html', 'play.mjs',
-                     'lift.py', 'present.S', 'record.py', 'runtime.mjs', 'rv64.py']:
+        for name in ['amd64.py', 'build.py', 'capture.c', 'check.mjs', 'fetch.sh', 'gl.mjs', 'gpu.c',
+                     'index.html', 'label.c', 'play.mjs', 'lift.py', 'present.S', 'record.py', 'runtime.mjs',
+                     'rv64.py', 'verify-gl.mjs']:
             archive.add(HERE / name, f'scripts/native/{name}')
         archive.add(args.recipe, 'scripts/native/scenes.json')
         for name in ['scripts/slices/blocks.mjs', 'scripts/slices/compose.mjs', 'web/bridge.js', 'web/slices',

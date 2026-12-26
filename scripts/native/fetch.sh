@@ -26,13 +26,20 @@ apt=(apt-get -o APT::Architecture="$arch" -o Dir::Etc::sourceparts=-
   -o Acquire::Languages=none -o Acquire::Retries=3)
 "${apt[@]}" update
 games=(chocolate-doom=3.1.0-1 freedoom=0.13.0-2 sopwith=2.8.0-1)
-"${apt[@]}" --download-only --no-install-recommends -y install "${games[@]}"
+sources=("${games[@]}")
 extras=(libsdl2-dev)
-if [[ $arch == amd64 ]]; then extras+=(chocolate-doom-dbgsym=3.1.0-1 sopwith-dbgsym=2.8.0-1); fi
+if [[ $arch == amd64 ]]; then
+  version=1.6.0+git20180603-3
+  games+=(neverball=$version+b1 neverputt=$version+b1 libgl1-mesa-dri libegl1)
+  extras+=(chocolate-doom-dbgsym=3.1.0-1 sopwith-dbgsym=2.8.0-1
+           neverball-dbgsym=$version+b1 neverputt-dbgsym=$version+b1)
+  sources+=(neverball=$version)
+fi
+"${apt[@]}" --download-only --no-install-recommends -y install "${games[@]}"
 (cd apt/cache/archives && "${apt[@]}" download "${extras[@]}")
 # Corresponding source for the download page only; never built or used as
 # an input to the lifter. Keep it separate from the executable installation.
 mkdir -p source
-(cd source && "${apt[@]}" --download-only source "${games[@]}")
+(cd source && "${apt[@]}" --download-only source "${sources[@]}")
 for file in apt/cache/archives/*.deb; do dpkg-deb -x "$file" root; done
 if [[ ! -e root/lib ]]; then ln -s usr/lib root/lib; fi

@@ -1,3 +1,4 @@
+import { graphics } from "./gl.mjs";
 import { restore } from "./runtime.mjs";
 
 // This function and restore also run verbatim in a downloaded HTML file.
@@ -29,17 +30,27 @@ async function play(payload) {
   canvas.height = height;
   const context = canvas.getContext("2d", { alpha: false });
   const frame = context.createImageData(width, height);
+  let gl;
+  if (state.gpu) {
+    const surface = Object.assign(document.createElement("canvas"), { width, height });
+    gl = surface.getContext("webgl2", { alpha: false, antialias: false, preserveDrawingBuffer: true });
+    if (!gl) throw Error("This cut needs WebGL 2");
+  }
   let game, mask = 0, animation, next, timer, saving = false;
 
   function draw() {
-    const src = game.pixels, dst = frame.data;
-    for (let i = 0; i < src.length; i += 4) {
-      dst[i] = src[i + 2];
-      dst[i + 1] = src[i + 1];
-      dst[i + 2] = src[i];
-      dst[i + 3] = 255;
+    if (gl && game.tick > state.cut) {
+      context.drawImage(gl.canvas, 0, 0);
+    } else {
+      const src = game.pixels, dst = frame.data;
+      for (let i = 0; i < src.length; i += 4) {
+        dst[i] = src[i + 2];
+        dst[i + 1] = src[i + 1];
+        dst[i + 2] = src[i];
+        dst[i + 3] = 255;
+      }
+      context.putImageData(frame, 0, 0);
     }
-    context.putImageData(frame, 0, 0);
     window.sceneState = { scene, tick: game.tick, ticks: game.ticks, position: [game.metric],
       atCut: game.tick === state.cut, saving };
   }
@@ -55,7 +66,7 @@ async function play(payload) {
   }
 
   function restart() {
-    game = restore(module, image, state);
+    game = restore(module, image, state, state.gpu && graphics, gl);
     draw();
     wait("Press a game key to play");
     canvas.focus();
@@ -109,6 +120,7 @@ async function play(payload) {
       const file = new Blob([
         '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
         $("style").outerHTML, "<body>", shell, '<script type="module">\n',
+        state.gpu ? graphics.toString() + "\n" : "",
         restore.toString(), "\n", play.toString(), "\nplay(", JSON.stringify(data).replaceAll("<", "\\u003c"),
         ').catch(e => document.querySelector("#prompt").textContent = e.message);<\/script></body></html>',
       ], { type: "text/html" });
@@ -141,7 +153,9 @@ async function play(payload) {
     const down = event.type === "keydown";
     if (down && (event.altKey || event.metaKey || event.ctrlKey || event.repeat)) return;
     const code = event.code || event.key;
-    const key = { ArrowLeft: "J", ArrowRight: "L", Space: " " }[code] ?? code.replace(/^Key/, "").toUpperCase();
+    const arrow = { ArrowLeft: 80, ArrowRight: 79, ArrowUp: 82, ArrowDown: 81 }[code];
+    const key = arrow ? keys.find(k => state.keys[k][0] === arrow)
+      : code === "Space" ? " " : code.replace(/^Key/, "").toUpperCase();
     if (key === "R" && down) return restart();
     if (key === "M" && down) return save();
     if (key === "P" && down && !window.sceneState.stopped) {

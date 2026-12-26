@@ -1,0 +1,363 @@
+// OpenGL compatibility subset used by the desktop cuts. The profiler uses
+// the same state machine without a WebGL context. Every resource read goes
+// through the CPU's page tracker, including client-side vertex arrays.
+export function graphics(initial, data, gl, heap) {
+  const s = structuredClone(initial), enabled = new Set(s.enabled);
+  const textures = new Map(), buffers = new Map(), streams = new Map();
+  const VBO = 34962, EBO = 34963, TEX = 3553, FLOAT = 5126;
+  const attrs = [32884, 32885, 32888, 32886]; // position, normal, UV, color
+  const direct = [2929, 2884, 3042, 32823]; // depth, cull, blend, polygon offset
+  const local = [TEX, 2896, 2903, 2977, 3168, 3169, 34913, 16384, 16385, 16386];
+  const matrices = { 5888: "model", 5889: "projection", 5890: "texture" };
+  const stacks = { model: [], projection: [], texture: [] };
+  const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const commands = new Uint32Array(4096 * 7);
+  let count = 0, submitted = 0;
+  const u = {};
+  s.attributes ??= [];
+  s.material ??= { 4608: [.2, .2, .2, 1], 4609: [.8, .8, .8, 1], 4610: [0, 0, 0, 1],
+    5632: [0, 0, 0, 1], 5633: [0] };
+  s.lights ??= [0, 1, 2].map(i => ({ 4608: [0, 0, 0, 1], 4609: [1, 1, 1, 1],
+    4610: [1, 1, 1, 1], 4611: [0, 0, 1, 0] }));
+
+  function require(ok, message) {
+    if (!ok) throw Error(`Unsupported graphics state: ${message}`);
+  }
+  function floats(p, n) {
+    const a = data(p, n * 4);
+    return Array.from(new Float32Array(a.buffer, a.byteOffset, n));
+  }
+  function multiply(a, b) {
+    const result = new Array(b.length);
+    for (let j = 0; j < b.length; j += 4) for (let i = 0; i < 4; i++) {
+      result[j + i] = Math.fround(a[i] * b[j] + a[i + 4] * b[j + 1] + a[i + 8] * b[j + 2] + a[i + 12] * b[j + 3]);
+    }
+    return result;
+  }
+  function mult(b) {
+    const key = matrices[s.mode];
+    s[key] = multiply(s[key], b);
+  }
+  function enable(cap, on) {
+    if (on) enabled.add(cap);
+    else enabled.delete(cap);
+    if (direct.includes(cap)) {
+      if (on) gl?.enable(cap);
+      else gl?.disable(cap);
+    } else require(local.includes(cap), `capability ${cap}`);
+  }
+
+  if (gl) {
+    const program = gl.createProgram();
+    function shader(type, source) {
+      const part = gl.createShader(type);
+      gl.shaderSource(part, `#version 300 es\nprecision highp float;\n${source}`);
+      gl.compileShader(part);
+      if (!gl.getShaderParameter(part, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(part));
+      gl.attachShader(program, part);
+      gl.deleteShader(part);
+    }
+    shader(gl.VERTEX_SHADER, `
+      layout(location=0) in vec4 position;
+      layout(location=1) in vec3 normal;
+      layout(location=2) in vec2 uv;
+      layout(location=3) in vec4 color;
+      uniform mat4 model, projection, textureMatrix;
+      uniform bool lit, sphere;
+      uniform vec4 diffuse, point;
+      uniform vec2 pointRange;
+      uniform vec3 ambient, specular;
+      uniform float shininess;
+      uniform vec3 direction[3], lightColor[3], highlight[3];
+      out vec4 tint;
+      out vec2 coords;
+      void main() {
+        vec4 eye = model * position;
+        gl_Position = projection * eye;
+        float d = length(eye.xyz);
+        float size = point.x * inversesqrt(max(0.0001, dot(point.yzw, vec3(1.0, d, d*d))));
+        gl_PointSize = clamp(size, pointRange.x, pointRange.y);
+        vec3 n = normalize(transpose(inverse(mat3(model))) * normal);
+        vec2 st = uv;
+        if (sphere) {
+          vec3 r = reflect(normalize(eye.xyz), n);
+          st = r.xy / (2.0 * length(r + vec3(0,0,1))) + 0.5;
+        }
+        coords = (textureMatrix * vec4(st, 0, 1)).xy;
+        tint = color;
+        if (lit) {
+          vec3 rgb = ambient;
+          for (int i = 0; i < 3; i++) {
+            vec3 l = normalize(direction[i]);
+            float lambert = dot(n, l);
+            if (lambert > 0.0) {
+              vec3 h = normalize(l + vec3(0,0,1));
+              float f = shininess == 0.0 ? 1.0 : pow(max(0.0, dot(n, h)), shininess);
+              rgb += diffuse.rgb * lightColor[i] * lambert + specular * highlight[i] * f;
+            }
+          }
+          tint = vec4(clamp(rgb, 0.0, 1.0), diffuse.a);
+        }
+      }`);
+    shader(gl.FRAGMENT_SHADER, `
+      in vec4 tint;
+      in vec2 coords;
+      uniform sampler2D image;
+      uniform bool textured, sprite;
+      out vec4 frag;
+      void main() {
+        frag = tint;
+        if (textured) frag *= texture(image, sprite ? gl_PointCoord : coords);
+      }`);
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+    gl.useProgram(program);
+    for (let i = 0; i < gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS); i++) {
+      const { name, size } = gl.getActiveUniform(program, i);
+      for (let j = 0; j < size; j++) {
+        const key = name.replace("[0]", `[${j}]`);
+        u[key] = gl.getUniformLocation(program, key);
+      }
+    }
+    gl.bindVertexArray(gl.createVertexArray());
+    for (const cap of direct) enable(cap, enabled.has(cap));
+    gl.clearColor(...s.clear);
+    gl.blendFunc(...s.blend);
+    gl.depthFunc(s.depth);
+    gl.depthMask(s.depthMask ?? true);
+    gl.frontFace(s.winding);
+    gl.cullFace(s.face);
+  }
+
+  // Upload on first use. Merely being resident at the cut doesn't make an
+  // object part of the slice. Never dereference a driver-side handle.
+  function invalidate(id) {
+    if (gl && textures.has(id)) gl.deleteTexture(textures.get(id));
+    textures.delete(id);
+  }
+  function texture(id) {
+    if (!textures.has(id)) {
+      const [p, w, h, wrapS, wrapT, min, mag] = s.textures[id];
+      require(p && w && h, "uninitialized texture");
+      const raw = data(p, w * h * 4);
+      const object = gl?.createTexture();
+      textures.set(id, object);
+      if (gl) {
+        gl.bindTexture(TEX, object);
+        gl.texImage2D(TEX, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+        gl.texParameteri(TEX, gl.TEXTURE_WRAP_S, wrapS);
+        gl.texParameteri(TEX, gl.TEXTURE_WRAP_T, wrapT);
+        gl.texParameteri(TEX, gl.TEXTURE_MIN_FILTER, min);
+        gl.texParameteri(TEX, gl.TEXTURE_MAG_FILTER, mag);
+        if (min >= 9984) gl.generateMipmap(TEX);
+      }
+    }
+    gl?.bindTexture(TEX, textures.get(id));
+  }
+  function buffer(target, id) {
+    if (!buffers.has(id)) {
+      const raw = data(...s.buffers[id]);
+      const object = gl?.createBuffer();
+      buffers.set(id, object);
+      gl?.bindBuffer(target, object);
+      gl?.bufferData(target, raw, gl.STATIC_DRAW);
+    } else gl?.bindBuffer(target, buffers.get(id));
+  }
+  function pointer(i, size, type, stride, offset) {
+    s.attributes[i] = [s.vbo, size, type, stride, offset];
+  }
+  function draw(mode, first, n, type) {
+    require(n >= 0 && count + 7 <= commands.length, "draw size");
+    commands.set([mode, first, n, type, s.tex, s.vbo, s.ebo], count);
+    count += 7;
+    const textured = enabled.has(TEX) && !!s.tex;
+    if (textured) texture(s.tex);
+    if (type) buffer(EBO, s.ebo);
+    for (let i = 0; i < attrs.length; ++i) {
+      if (!enabled.has(attrs[i])) {
+        gl?.disableVertexAttribArray(i);
+        continue;
+      }
+      const [vbo, size, kind, stride, offset] = s.attributes[i];
+      if (vbo) buffer(VBO, vbo);
+      else {
+        // Particle systems can point directly into an interleaved CPU array.
+        require(!type && kind === FLOAT && first === 0, "client array format");
+        const raw = data(offset, (n - 1) * (stride || size * 4) + size * 4);
+        if (!streams.has(i)) streams.set(i, gl?.createBuffer());
+        gl?.bindBuffer(VBO, streams.get(i));
+        gl?.bufferData(VBO, raw, gl.STREAM_DRAW);
+      }
+      gl?.enableVertexAttribArray(i);
+      gl?.vertexAttribPointer(i, size, kind, i === 3, stride, vbo ? offset : 0);
+    }
+    if (!gl) return;
+    gl.vertexAttrib4fv(3, s.color);
+    gl.uniformMatrix4fv(u.model, false, s.model);
+    gl.uniformMatrix4fv(u.projection, false, s.projection);
+    gl.uniformMatrix4fv(u.textureMatrix, false, s.texture);
+    gl.uniform1i(u.textured, textured);
+    gl.uniform1i(u.sphere, enabled.has(3168) && enabled.has(3169));
+    gl.uniform1i(u.sprite, enabled.has(34913));
+    gl.uniform4f(u.point, s.pointSize ?? 1, ...(s.attenuation ?? [1, 0, 0]));
+    gl.uniform2f(u.pointRange, s.minPoint ?? 1, s.maxPoint ?? 1024);
+    gl.uniform1i(u.lit, enabled.has(2896));
+    if (enabled.has(2896)) {
+      const m = s.material, color = enabled.has(2903) && s.color;
+      const ambient = s.ambient.slice(0, 3);
+      for (const [i, light] of s.lights.entries()) {
+        const on = enabled.has(16384 + i);
+        gl.uniform3fv(u[`direction[${i}]`], light[4611].slice(0, 3));
+        gl.uniform3fv(u[`lightColor[${i}]`], on ? light[4609].slice(0, 3) : [0, 0, 0]);
+        gl.uniform3fv(u[`highlight[${i}]`], on ? light[4610].slice(0, 3) : [0, 0, 0]);
+        if (on) for (let k = 0; k < 3; ++k) ambient[k] += light[4608][k];
+      }
+      gl.uniform3fv(u.ambient, ambient.map((v, i) => v * (color || m[4608])[i] + m[5632][i]));
+      gl.uniform4fv(u.diffuse, color || m[4609]);
+      gl.uniform3fv(u.specular, m[4610].slice(0, 3));
+      gl.uniform1f(u.shininess, m[5633][0]);
+    }
+    if (type) gl.drawElements(mode, n, type, first);
+    else gl.drawArrays(mode, first, n);
+  }
+
+  const api = {
+    glClear(mask) { gl?.clear(mask); },
+    glClearColor(...rgba) { s.clear = rgba; gl?.clearColor(...rgba); },
+    glEnable(cap) { enable(cap, true); }, glDisable(cap) { enable(cap, false); },
+    glEnableClientState(cap) { require(attrs.includes(cap), cap); enabled.add(cap); },
+    glDisableClientState(cap) { enabled.delete(cap); },
+    glDepthMask(mask) { gl?.depthMask(mask); s.depthMask = !!mask; },
+    glDepthFunc(fn) { gl?.depthFunc(fn); s.depth = fn; },
+    glBlendFunc(src, dst) { gl?.blendFunc(src, dst); s.blend = [src, dst]; },
+    glCullFace(face) { gl?.cullFace(face); s.face = face; },
+    glFrontFace(face) { gl?.frontFace(face); s.winding = face; },
+    glPolygonOffset(factor, units) { gl?.polygonOffset(factor, units); },
+    glMatrixMode(mode) { require(matrices[mode], mode); s.mode = mode; },
+    glPushMatrix() { stacks[matrices[s.mode]].push(s[matrices[s.mode]]); },
+    glPopMatrix() {
+      const key = matrices[s.mode];
+      require(stacks[key].length, "empty matrix stack");
+      s[key] = stacks[key].pop();
+    },
+    glLoadIdentity() { s[matrices[s.mode]] = identity; },
+    glLoadMatrixf(p) { s[matrices[s.mode]] = floats(p, 16); },
+    glMultMatrixf(p) { mult(floats(p, 16)); },
+    glTranslatef(x, y, z) { mult([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1]); },
+    glScalef(x, y, z) { mult([x, 0, 0, 0, 0, y, 0, 0, 0, 0, z, 0, 0, 0, 0, 1]); },
+    glRotatef(angle, x, y, z) {
+      const length = Math.hypot(x, y, z);
+      if (!length || !angle) return;
+      x /= length; y /= length; z /= length;
+      const a = angle * Math.PI / 180, c = Math.cos(a), v = Math.sin(a), t = 1 - c;
+      mult([x*x*t+c, y*x*t+z*v, z*x*t-y*v, 0, x*y*t-z*v, y*y*t+c, z*y*t+x*v, 0,
+        x*z*t+y*v, y*z*t-x*v, z*z*t+c, 0, 0, 0, 0, 1]);
+    },
+    glOrtho(l, r, b, t, n, f) {
+      mult([2/(r-l), 0, 0, 0, 0, 2/(t-b), 0, 0, 0, 0, -2/(f-n), 0,
+        -(r+l)/(r-l), -(t+b)/(t-b), -(f+n)/(f-n), 1]);
+    },
+    glColor4f(...rgba) { s.color = rgba; },
+    glColor4ub(...rgba) { s.color = rgba.map(x => (x & 255) / 255); },
+    glLightModelfv(name, p) { require(name === 2899, name); s.ambient = floats(p, 4); },
+    glLightfv(light, name, p) {
+      const a = floats(p, 4);
+      require(name !== 4611 || a[3] === 0, "positional light");
+      s.lights[light - 16384][name] = name === 4611 ? multiply(s.model, a) : a;
+    },
+    glMaterialfv(face, name, p) {
+      require(face === 1032 && Object.hasOwn(s.material, name), `material ${face}/${name}`);
+      s.material[name] = floats(p, name === 5633 ? 1 : 4);
+    },
+    // Defining a plane is inert until enabled. Enabling one fails above.
+    glClipPlane(id, p) { data(p, 32); },
+    glTexGeni(coord, name, mode) { require(name === 9472 && mode === 9218, "texture generation"); },
+    glTexEnvi(target, name, value) { require(target === 34913 && name === 34914 && value === 1, "texture mode"); },
+    glPointSize(size) { s.pointSize = size; },
+    glPointParameterfARB(name, value) {
+      if (name === 33062) s.minPoint = value;
+      else if (name === 33063) s.maxPoint = value;
+      else require(false, `point parameter ${name}`);
+    },
+    glPointParameterfvARB(name, p) { require(name === 33065, name); s.attenuation = floats(p, 3); },
+    glBindTexture(target, id) { require(target === TEX, target); s.tex = id; },
+    glGenTextures(n, p) {
+      const a = data(p, n * 4), ids = new Uint32Array(a.buffer, a.byteOffset, n);
+      let id = Math.max(0, ...Object.keys(s.textures));
+      for (let i = 0; i < n; i++) {
+        ids[i] = ++id;
+        s.textures[id] = [0, 0, 0, 10497, 10497, 9986, 9729];
+      }
+    },
+    glTexParameteri(target, name, value) {
+      const index = [10242, 10243, 10241, 10240].indexOf(name);
+      require(target === TEX && index >= 0, `texture parameter ${name}`);
+      s.textures[s.tex][index + 3] = value;
+      invalidate(s.tex);
+    },
+    glTexImage2D(target, level, internal, w, h, border, format, type, p) {
+      require(target === TEX && !level && !border && internal === 6408 && format === 6408 && type === 5121,
+        `texture upload ${internal}/${format}/${type}`);
+      // The caller can immediately free the pixels. Put the driver's copy
+      // on the scene heap, where it also survives an offline save.
+      const tex = s.textures[s.tex];
+      heap.free(tex[0]);
+      const size = w * h * 4, base = heap.malloc(size);
+      data(base, size).set(data(p, size));
+      tex.splice(0, 3, base, w, h);
+      invalidate(s.tex);
+    },
+    glDeleteTextures(n, p) {
+      const a = data(p, n * 4);
+      for (const id of new Uint32Array(a.buffer, a.byteOffset, n)) {
+        if (s.tex === id) s.tex = 0;
+        if (!s.textures[id]) continue;
+        heap.free(s.textures[id][0]);
+        invalidate(id);
+        delete s.textures[id];
+      }
+    },
+    glBindBufferARB(target, id) {
+      require(target === VBO || target === EBO, target);
+      if (target === VBO) s.vbo = id;
+      else s.ebo = id;
+    },
+    glBufferSubDataARB(target, offset, size, p) {
+      const id = target === VBO ? s.vbo : s.ebo;
+      const [base, limit] = s.buffers[id];
+      require(offset + size <= limit, "buffer update");
+      const src = data(p, size);
+      data(base + offset, size).set(src);
+      if (buffers.has(id)) {
+        buffer(target, id);
+        gl?.bufferSubData(target, offset, src);
+      }
+    },
+    glVertexPointer(...args) { pointer(0, ...args); },
+    glNormalPointer(...args) { pointer(1, 3, ...args); },
+    glTexCoordPointer(...args) { pointer(2, ...args); },
+    glColorPointer(...args) { pointer(3, ...args); },
+    glDrawElements(mode, n, type, offset) { draw(mode, offset, n, type); },
+    glDrawArrays(mode, first, n) { draw(mode, first, n, 0); },
+  };
+  return {
+    api,
+    present() {
+      require(count > 0 && Object.values(stacks).every(stack => !stack.length), "unbalanced frame");
+      submitted = count;
+      count = 0;
+      if (gl && gl.getError()) throw Error("WebGL rejected a draw");
+    },
+    get commands() { return new Uint8Array(commands.buffer, 0, submitted * 4); },
+    snapshot() { return structuredClone({ ...s, enabled: [...enabled] }); },
+    readback(out) {
+      const { drawingBufferWidth: w, drawingBufferHeight: h } = gl;
+      const rgba = new Uint8Array(w * h * 4);
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const i = ((h - 1 - y) * w + x) * 4, j = (y * w + x) * 4;
+        out[j] = rgba[i + 2]; out[j + 1] = rgba[i + 1]; out[j + 2] = rgba[i]; out[j + 3] = 255;
+      }
+    },
+  };
+}

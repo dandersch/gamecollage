@@ -1,0 +1,80 @@
+{
+  "games": {
+    "Neverball": {
+      "binary": "usr/games/neverball",
+      "packages": ["neverball"],
+      "args": ["-d", "/usr/share/games/neverball", "-l"],
+      "opengl": true,
+      "tickStep": 16,
+      "settings": {
+        ".neverball/neverballrc": ["width 480", "height 320", "shadow 0", "reflection 0", "textures 2", "aniso 0", "sound_volume 0", "music_volume 0", "joystick 0", "vsync 0"]
+      },
+      "keys": { "W": 82, "A": 80, "S": 81, "D": 79, " ": 40 },
+      "hint": "WASD or arrows to tilt",
+      "observe": ["game_server.c:view", "game_server.c:timer", "game_server.c:coins", "game_server.c:status"],
+      "ended": ["game_server.c:status", 0],
+      "train": [
+        [[70, "W"], [25, "D"]],
+        [[118, "WD"]]
+      ],
+      "test": [
+        [[10, "A"], [14, "WS"], [38, "WA"]],
+        [[55, "W"], [26, ""], [14, "S"]]
+      ]
+    },
+    "Neverputt": {
+      "binary": "usr/games/neverputt",
+      "packages": ["neverputt"],
+      "args": ["--data", "/usr/share/games/neverball", "--hole"],
+      "opengl": true,
+      "tickStep": 16,
+      "settings": {
+        ".neverball/neverballrc": ["width 480", "height 320", "shadow 0", "reflection 0", "textures 2", "aniso 0", "sound_volume 0", "music_volume 0", "joystick 0", "vsync 0"]
+      },
+      "keys": { "W": 82, "A": 80, "S": 81, "D": 79, " ": 40 },
+      "hint": "A/D aim · W/S power · Space putt",
+      "observe": ["game.c:view_p", "game.c:view_e", "game.c:view_c", "game.c:view_v", "game.c:view_a", "game.c:view_m", "game.c:state", "hole.c:score_v", "hole.c:stat_v", "hole.c:done"],
+      "ended": ["hole.c:done", 0],
+      "train": [
+        [[2, " "], [166, ""]],
+        [[12, "W"], [6, "A"], [1, " "], [155, ""]]
+      ],
+      "test": [
+        [[6, "D"], [15, "W"], [1, " "], [55, ""]],
+        [[4, "S"], [1, " "], [106, ""]]
+      ]
+    }
+  },
+  "pairs": [
+    {
+      "id": "on-the-money", "title": "On the money",
+      "scenes": [
+        {
+          "id": "bank-turn", "game": "Neverball", "title": "Bank turn",
+          "args": ["map-easy/easy.sol"], "approach": [[6, ""], [1, " "], [114, ""], [45, "WD"], [1, ""]],
+          "goal": "Hold W to collect a coin", "metric": ["game_server.c:coins", 0], "target": 1, "action": "W"
+        },
+        {
+          "id": "the-line", "game": "Neverputt", "title": "The line",
+          "args": ["map-putt/01_easy.sol"], "approach": [[6, ""], [2, " "], [57, ""], [10, "S"]],
+          "goal": "Press Space to putt to the flag", "metric": ["game.c:view_c", 8, 1, "f32"], "target": -9.5, "action": " "
+        }
+      ]
+    },
+    {
+      "id": "downhill", "title": "Downhill",
+      "scenes": [
+        {
+          "id": "the-ramp", "game": "Neverputt", "title": "The ramp",
+          "args": ["map-putt/05_ramp.sol"], "approach": [[6, ""], [2, " "], [57, ""], [10, "S"]],
+          "goal": "Press Space to roll down the ramp", "metric": ["game.c:view_c", 4, 1, "f32"], "target": -1, "action": " "
+        },
+        {
+          "id": "gold-rush", "game": "Neverball", "title": "Gold rush",
+          "args": ["map-easy/coins.sol"], "approach": [[6, ""], [1, " "], [114, ""], [50, "W"]],
+          "goal": "Hold W to cross the coin field", "metric": ["game_server.c:view", 20, 1, "f32"], "target": -10, "action": "W"
+        }
+      ]
+    }
+  ]
+}

@@ -1,7 +1,9 @@
 // A fresh Wasm instance per branch, including branches excluded from profiling.
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { graphics } from "./gl.mjs";
 import { restore } from "./runtime.mjs";
 
 const [dir, evidence, mode = "verify", count] = process.argv.slice(2);
@@ -10,10 +12,29 @@ const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const path = join(evidence, "coverage.bin");
 const coverage = mode === "explore" ? readFileSync(path) : new Uint8Array(0x100000);
 
+// There is a 15 MiB gap below the first x86 mapping. Use the top 4 MiB
+// for pure library results. Never consult native helpers during verification.
+const labels = [...(state.labels ?? [])];
+function rasterize(font, text, color) {
+  const known = labels.find(l => l.font === font && l.text === text && l.color === color);
+  if (known) return [known, readFileSync(join(evidence, `${known.src}.bitmap`))];
+  const last = labels.at(-1);
+  const src = last ? last.src + last.size : 12 << 20;
+  const raw = execFileSync(join(evidence, "..", "label"), [join(evidence, `${font}.font`), String(src), String(color), text]);
+  const entry = { font, text, color, src, rgba: raw.readUInt32LE(), w: raw.readUInt32LE(4), h: raw.readUInt32LE(8),
+    size: Math.ceil((raw.length - 12) / 4096) * 4096 };
+  labels.push(entry);
+  writeFileSync(join(evidence, `${src}.bitmap`), raw.subarray(12));
+  writeFileSync(join(evidence, "labels.json"), JSON.stringify(labels));
+  return [entry, raw.subarray(12)];
+}
+
 async function load(dir) {
   const module = await WebAssembly.compile(readFileSync(join(dir, "data/game.wasm")));
   const image = readFileSync(join(dir, "data/state.bin"));
-  return cut => restore(module, cut?.image ?? image, cut?.state ?? state);
+  const initial = JSON.parse(readFileSync(join(dir, "scene.json")));
+  const learn = initial.profile && initial.gpu && mode !== "verify" && rasterize;
+  return cut => restore(module, cut?.image ?? image, cut?.state ?? initial, graphics, null, learn);
 }
 
 function collect(game) {
@@ -26,7 +47,7 @@ function probe(game, plan) {
   for (const [until, mask] of plan) {
     while (!game.ended && game.ticks < state.ticks + until) {
       game.step(mask);
-      game.pixels; // Include the host's final framebuffer read.
+      game.submission; // Include the host's final framebuffer read.
       frames++;
     }
   }
@@ -79,8 +100,10 @@ if (mode === "explore") {
     for (const [j, [ticks, data, pixels]] of frames.entries()) {
       try {
         if (j) game.step(keys[j - 1]);
-        // Re-cut twice, including while holding inputs. Both the first
-        // visible frame and its continuation must match the original.
+        // On a GPU the new instance doesn't submit a draw until the next
+        // frame. Check the previous command stream before resetting it.
+        if (state.gpu && hash(game.submission) !== pixels) throw Error(j ? "Draw stream differs" : "Frame differs");
+        // Re-cut twice, including while holding inputs.
         if (mode === "verify" && (j === Math.floor(keys.length / 3) || j === Math.floor(2 * keys.length / 3))) {
           const cut = game.snapshot();
           game = fresh({ image: cut.image, state: JSON.parse(JSON.stringify(cut.state)) });
@@ -88,7 +111,7 @@ if (mode === "explore") {
         if (game.tick !== state.cut + j) throw Error(`Wrong frame: ${game.tick}`);
         if (game.ticks !== ticks) throw Error(`Clock: ${game.ticks} instead of ${ticks}`);
         if (hash(Buffer.concat(game.watch)) !== data) throw Error("Game state differs");
-        if (hash(game.pixels) !== pixels) throw Error("Frame differs");
+        if (!state.gpu && hash(game.pixels) !== pixels) throw Error("Frame differs");
       } catch (error) {
         throw Error(`Branch ${i}, frame ${j}: ${error.message}`, { cause: error });
       }
@@ -97,5 +120,5 @@ if (mode === "explore") {
     if (mode === "profile") collect(game);
   }
   if (mode === "profile") writeFileSync(path, coverage);
-  console.log(`Matched ${steps} post-cut frames, game objects and clock (${mode})`);
+  console.log(`Matched ${steps} post-cut ${state.gpu ? "draw streams" : "frames"}, game objects and clock (${mode})`);
 }
