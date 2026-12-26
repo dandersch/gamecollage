@@ -136,7 +136,7 @@ def bundle(args):
     if args.pair:
         other = OUT if args.game == 'kapara' else OUT / 'kapara'
         data = '[' + data + ',' + (other / 'cut.json').read_text() + ']'
-    package(out, data, 'managed.mjs', OUT / 'deps/node_modules/physx-js-webidl/physx-js-webidl.wasm')
+    package(out, data, 'managed.mjs', {'shared': OUT / 'deps/node_modules/physx-js-webidl/physx-js-webidl.wasm'})
 
 
 def package(out, data, entry, wasm):
@@ -147,7 +147,9 @@ def package(out, data, entry, wasm):
     site.mkdir(exist_ok=True)
     page = (SRC / 'index.html').read_text()
     page = page.replace('__BUNDLE__', pack(out / 'play.js'))
-    page = page.replace('__WASM__', pack(wasm))
+    page = page.replace('__WASM__', '\n'.join(
+        f'<script id="wasm-{name}" type="application/octet-stream">{pack(path)}</script>'
+        for name, path in wasm.items()))
     page = page.replace('__CREDITS__', (SRC / 'licenses.txt').read_text())
     page = page.replace('__CUT__', data.replace('<', r'\u003c'))
     (site / 'index.html').write_text(page)

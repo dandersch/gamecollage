@@ -1,12 +1,12 @@
-// Two input axes, eight collider slots, the camera pose and phase counters.
-export const stride = 12, camera = 2 + stride * 8;
+// Two input axes, one slot per body or trigger, camera and phase counters.
+export const stride = 12, cameraWords = 11;
 
 // The only host call is a diagnostic trap for paths outside this slice.
-export function start(module) {
+export function start(module, length) {
   const {memory, io, step, wakes} = new WebAssembly.Instance(module, {host: {
     miss(address) { throw new RangeError(`Uncaptured address 0x${address.toString(16)}`); },
   }}).exports;
-  const state = new Float32Array(memory.buffer, io.value, camera + 11);
+  const state = new Float32Array(memory.buffer, io.value, length);
   let tick = 0;
   function advance(keys) {
     state[0] = (keys & 1) - (keys >> 1 & 1);
@@ -28,7 +28,7 @@ export const fallen = frame => frame[3] < -.1;
 export function compare(module, references) {
   let playable = 0, wakes = 0;
   for (const [name, {keys, states}] of Object.entries(references)) {
-    const advance = start(module);
+    const advance = start(module, states[0].length + 2);
     for (let i = 0; i < keys.length; i++) {
       const frame = advance(keys.charCodeAt(i) - 48);
       const words = new Uint32Array(frame.buffer, frame.byteOffset + 8, frame.length - 2);
@@ -38,7 +38,6 @@ export function compare(module, references) {
         throw Error(`${name} tick ${i}, lane ${lane}: ${frame[lane+2]} vs ${expected[lane]}`);
       }
       playable++;
-      if (fallen(frame)) break;
     }
     if (!advance.wakes.value) throw Error(`${name}: worker never ran`);
     wakes += advance.wakes.value;

@@ -4,6 +4,7 @@ import {runner} from './runner.mjs';
 import {capturedView} from './graphics.mjs';
 import {gpuView} from './gpu.mjs';
 import {litView} from './lighting.mjs';
+import {bowling} from './bowling.mjs';
 
 export async function mount(data, save, restore) {
   const $ = selector => document.querySelector(selector);
@@ -25,7 +26,7 @@ export async function mount(data, save, restore) {
       slot.cut.gpu ? await gpuView(slot.cut) : await capturedView(renderer, slot.cut);
     slot.draw = slot.original;
   }
-  let slot, cut, game, start, racing, running = false, then, elapsed, audio;
+  let slot, cut, game, start, racing, lane, running = false, then, elapsed, audio;
   function sound(index) {
     if (!audio || !running) return;
     const tone = audio.createOscillator(), gain = audio.createGain(), t = audio.currentTime;
@@ -49,7 +50,18 @@ export async function mount(data, save, restore) {
       info.stopped = info.over;
     }
     let hint;
-    if (racing) {
+    if (lane) {
+      info.wakes = game.wakes.value;
+      info.down = state.down ?? 0;
+      $('#number').textContent = `${info.down} / 10`;
+      const next = cut.nudges.findIndex(t => t >= state.tick);
+      for (const [i, beat] of [...$('output').children].entries()) {
+        const key = state.inputs[cut.nudges[i]] ?? (i === next ? state.pending : 0);
+        beat.textContent = key === 1 ? '→' : key === 2 ? '←' : '·';
+        beat.className = i === next ? 'next' : state.tick > cut.nudges[i] ? 'past' : '';
+      }
+      hint = state.over || 'Tap left or right to curve the ball. Five beats, one throw.';
+    } else if (racing) {
       info.score = objects.find(e => e.scripts.GameData).scripts.GameData.score;
       $('#number').textContent = info.score.toFixed(0);
       hint = state.over === 'won' ? 'Course complete!' : state.over ? `Run ended at ${info.score.toFixed(0)}` :
@@ -102,7 +114,7 @@ export async function mount(data, save, restore) {
     pause();
   }
   function showView(original) {
-    if (!original) slot.remix ??= (racing ? runner : view)(renderer, cut.snapshot);
+    if (!original) slot.remix ??= lane ? bowling(renderer, cut.stage) : (racing ? runner : view)(renderer, cut.snapshot);
     slot.draw = original ? slot.original : slot.remix;
     const next = slot.draw.canvas ?? renderer.domElement;
     if (next !== canvas) {
@@ -120,19 +132,25 @@ export async function mount(data, save, restore) {
     slot = next;
     ({cut, game, start} = slot);
     racing = cut.game === 'kapara';
+    lane = cut.game === 'bowling';
     showView(!!slot.original && slot.draw === slot.original);
-    $('main').classList.toggle('runner', racing);
-    $('h1').innerHTML = racing ? 'Kap<em>ara</em>' : "Don't <em>Fall</em>";
-    document.title = (racing ? 'Kapara' : "Don't Fall") + ' · Game collage';
-    canvas.setAttribute('aria-label', racing ? 'Obstacle course' : 'Three-dimensional arena');
-    $('.wave span').textContent = racing ? 'SCORE' : cut.game === 'native' ? 'SECONDS LEFT' : 'WAVE';
+    $('main').classList.toggle('runner', racing || lane);
+    $('main').classList.toggle('bowling', lane);
+    $('h1').innerHTML = lane ? 'Bowling <em>3D</em>' : racing ? 'Kap<em>ara</em>' : "Don't <em>Fall</em>";
+    document.title = $('h1').textContent + ' · Game collage';
+    canvas.setAttribute('aria-label', lane ? 'Bowling alley' : racing ? 'Obstacle course' : 'Three-dimensional arena');
+    $('.wave span').textContent = lane ? 'PINS DOWN' : racing ? 'SCORE' : cut.game === 'native' ? 'SECONDS LEFT' : 'WAVE';
     $('output').hidden = racing;
+    $('output').replaceChildren();
+    if (lane) $('output').append(...cut.nudges.map(() => document.createElement('b')));
     $('#swap').hidden = slots.length === 1;
-    $('#swap span').textContent = racing ? "Don't Fall" : 'Kapara';
-    $('.keys span').textContent = racing ? 'Steer' : 'Turn';
-    $('.keys div:last-child').hidden = racing;
+    $('#swap span').textContent = racing || lane ? "Don't Fall" : cut.game === 'native' ? 'Bowling 3D' : 'Kapara';
+    $('#swap').setAttribute('aria-label', $('#swap span').textContent);
+    $('.keys span').textContent = lane ? 'Curve' : racing ? 'Steer' : 'Turn';
+    $('.keys div:last-child').hidden = racing || lane;
     $('#cuts').replaceChildren();
-    for (const [name, label] of [['snapshot', racing ? 'First gates' : cut.game === 'native' ? 'Native · Second hit' : 'First clash'],
+    $('#cuts').hidden = (lane && !cut.saved) || !!window.Clip;
+    for (const [name, label] of [['snapshot', lane ? 'Release' : racing ? 'First gates' : cut.game === 'native' ? 'Native · Second hit' : 'First clash'],
       ['extra', racing ? 'Slalom' : cut.game === 'native' ? 'Wave 2' : 'Power play'], ['saved', 'Saved']]) {
       if (!cut[name]) continue;
       const button = document.createElement('button');
@@ -164,8 +182,12 @@ export async function mount(data, save, restore) {
   // Steering taps can be shorter than one rendered frame at 100 Hz.
   function input(id, bit) {
     if (running) advance();
-    if (bit) { resume(); held.set(id, bit); }
-    else held.delete(id);
+    if (bit) {
+      resume();
+      held.set(id, bit);
+      // Even a tap shorter than one physics step counts for the next beat.
+      if (lane && game.state.tick <= cut.nudges.at(-1)) game.state.pending = bit;
+    } else held.delete(id);
     mask();
   }
   function frame() {
@@ -208,7 +230,7 @@ export async function mount(data, save, restore) {
   window.addEventListener('keydown', event => {
     if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return;
     const code = keyCode(event), bit = masks[code];
-    if (bit && (!racing || bit <= 2)) input(code, bit);
+    if (bit && (!(racing || lane) || bit <= 2)) input(code, bit);
     else if (code === 'F1' && slots.length > 1) $('#swap').click();
     else if (code === 'Space') running ? pause() : resume();
     else if (code === 'KeyR') select(start);

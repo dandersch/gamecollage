@@ -21,6 +21,13 @@
   .runner .keys span {color:white;text-shadow:0 1px 3px #171331,0 0 6px #171331}
   .runner .keys button {background:#211837c9}
   .runner .keys button.down {background:#76f5ff}
+  .bowling .wave,.bowling p {color:white;background:#15112fe8;border-radius:14px;padding:8px 16px;width:fit-content}
+  .bowling output {display:flex;gap:5px;justify-content:center;top:max(108px,17%);pointer-events:none}
+  .bowling output b {background:#191532d9;color:#aaa2cc;border:1px solid #ffffff42;border-radius:9px;width:34px;line-height:30px;font-size:19px}
+  .bowling output .next {background:#76f5ff;color:#171331;text-shadow:none}
+  .bowling output .past {background:#382954;color:#ffce77}
+  .bowling #cuts[hidden] + .keys {margin-left:auto}
+  .bowling canvas {width:100%}
   button {justify-content:center;border:1px solid #ffffff38;background:#211837c9;color:inherit;border-radius:12px;min-height:42px;padding:0 15px;font:inherit;cursor:pointer;touch-action:none}
   button:hover:not(:disabled), button:focus-visible {background:#443164;border-color:#ffcf94}
   button:disabled {opacity:.5;cursor:default}
@@ -74,6 +81,8 @@
     .runner section {bottom:max(79px,calc(64px + env(safe-area-inset-bottom)))}
     .runner #play {min-width:140px}
     .runner p {margin-bottom:9px}
+    .bowling output {top:142px}
+    .bowling:has(#cuts:not([hidden])) section {bottom:max(143px,calc(128px + env(safe-area-inset-bottom)))}
     .original section {bottom:54%}
     #swap {padding:0 9px}
   }
@@ -87,10 +96,20 @@
     canvas {top:0;height:100%;width:80%}
     .original canvas {width:100%}
     .runner .wave {top:64px}
+    .bowling .wave {top:10px}
+    .bowling output {top:80px}
     section,.runner section {right:3%;width:25%;top:50%;bottom:auto;transform:translateY(-50%)}
+    .bowling:has(#cuts:not([hidden])) section {bottom:auto}
     #play {min-height:40px;min-width:130px;font-size:15px} p {margin-bottom:12px}
     .keys {position:absolute;bottom:0;width:100%;justify-content:space-between;pointer-events:none}
     .keys button {width:44px;min-height:44px;pointer-events:auto}
+  }
+  @media(max-width:700px) {
+    .bowling #swap {position:absolute;top:52px;min-height:34px}
+  }
+  @media(max-width:360px) {
+    .bowling #swap span {display:none}
+    .bowling h1 {font-size:21px}
   }
 </style>
 <body>
@@ -138,7 +157,7 @@
 </template>
 <script id="data" type="application/json">__CUT__</script>
 <script id="bundle" type="application/octet-stream">__BUNDLE__</script>
-<script id="wasm" type="application/octet-stream">__WASM__</script>
+__WASM__
 <script id="credits" type="text/plain">__CREDITS__</script>
 <script id="boot" type="module">
   const $ = selector => document.querySelector(selector);
@@ -154,19 +173,20 @@
     const head = [...document.head.querySelectorAll('meta[charset],meta[name=viewport],title,link[rel=icon],#theme')].map(e => e.outerHTML);
     const data = $('#data').cloneNode(false);
     data.textContent = JSON.stringify(cut).replaceAll('<', '\\u003c');
+    const wasm = $('#wasm-shared') ?? $('#wasm-' + cut.game);
     const html = ['<!doctype html><html lang="en">', ...head, '<body>', $('#ui').outerHTML, data.outerHTML,
-      ...['#bundle','#wasm','#credits','#boot'].map(id => $(id).outerHTML)];
+      $('#bundle').outerHTML, wasm.outerHTML, $('#credits').outerHTML, $('#boot').outerHTML];
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob(html, {type:'text/html'}));
     link.download = `${cut.game}-${cut.saved.tick}.html`;
     link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 10000);
   }
   try {
-    const [code, wasm] = await Promise.all([unpack('#bundle'), unpack('#wasm')]);
+    const code = await unpack('#bundle');
     const url = URL.createObjectURL(new Blob([code], {type:'text/javascript'}));
     const {play} = await import(url);
     URL.revokeObjectURL(url);
-    await play(JSON.parse($('#data').textContent), new Uint8Array(wasm), save);
+    await play(JSON.parse($('#data').textContent), name => unpack('#wasm-' + name), save);
   } catch (error) {
     window.Clip?.fail(error.message);
     $('p').textContent = 'Cannot open this cut: ' + error.message;

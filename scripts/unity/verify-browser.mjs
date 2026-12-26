@@ -142,10 +142,14 @@ function arena() {
 }
 
 function native(offset = 0) {
-  const refs = JSON.parse(readFileSync(process.argv[3] ?? new URL('../../.cache/unity/native/references.json', import.meta.url)));
+  const scene = state().scene;
+  const lane = scene === 'bowling';
+  const refs = JSON.parse(readFileSync(process.argv[3] ?? new URL(`../../.cache/unity/${scene}/references.json`, import.meta.url)));
+  const routes = lane ? ['10000', '10001', '10002'] : ['wave'];
+  if (lane) assert.equal(Object.keys(refs).length, 3 ** JSON.parse(read('bowling.json')).nudges.length);
   let steps = 0, handoffs = 0;
   for (const [name, {keys, states}] of Object.entries(refs)) {
-    if (offset && name !== 'wave') continue;
+    if (offset && !routes.includes(name)) continue;
     const {rows, wakes} = JSON.parse(browser('eval', `(() => {
       const game = openCut(), rows = [], previous = game.wakes.value;
       for (const c of '${keys.slice(offset)}') {
@@ -156,16 +160,27 @@ function native(offset = 0) {
       }
       return {rows, wakes:game.wakes.value - previous};
     })()`));
-    const fall = states.findIndex(words => new Float32Array(new Uint32Array(words).buffer)[1] < -.1);
-    const end = fall < 0 ? states.length : fall + 1;
-    assert.deepEqual(rows, states.slice(offset, end), name);
+    assert.equal(rows.length, states.length - offset, name);
+    rows.forEach((row, i) => assert.deepEqual(row, states[offset+i], `${name} tick ${offset+i}`));
     assert.ok(wakes > 0, `${name}: worker never ran`);
     handoffs += wakes;
     steps += rows.length;
   }
   assert.ok(steps > 0);
   console.log(`native Unity from ${offset}: ${steps} exact browser steps, ${handoffs} completed worker handoffs`);
-  if (offset) {
+  if (lane) {
+    if (offset) {
+      assert.equal(steps, routes.length * (refs['10000'].keys.length - offset));
+      return;
+    }
+    // Queue a short tap, then save after the first steering window. The
+    // reopened cut must reproduce three different endings from that prefix.
+    browser('press', 'd');
+    browser('wait', '--fn', 'sceneState.tick >= 21');
+    browser('press', 'Space');
+    assert.ok(state().tick < refs['10001'].keys.indexOf('1', 20));
+    assert.equal(browser('get', 'text', 'output b:first-child').trim(), '→');
+  } else if (offset) {
     const branch = key => JSON.parse(browser('eval', `(() => {
       const game = openCut();
       for (let i = 0; i < 30; i++) game.step(${key});
@@ -231,7 +246,7 @@ try {
   browser('set', 'viewport', '1024', '640', '2');
   browser('wait', '--fn', '!!window.sceneState');
   const first = state().scene;
-  const check = {'dont-fall':arena, kapara:runner, native};
+  const check = {'dont-fall':arena, kapara:runner, native, bowling:native};
   check[first]();
   const paused = state();
   assert.equal(paused.running, false);
@@ -253,9 +268,10 @@ try {
   browser('open', save.href);
   browser('wait', '--fn', '!!window.sceneState');
   assert.deepEqual(state(), {...paused, atCut: true});
+  assert.equal(browser('eval', 'document.querySelectorAll("script[id^=wasm-]").length').trim(), '1');
   assert.equal(browser('is', 'visible', '#swap').trim(), 'false');
   assert.equal(browser('is', 'visible', '#look'), graphics);
-  if (first === 'native') {
+  if (first === 'native' || first === 'bowling') {
     native(paused.tick);
   } else if (first === 'kapara') {
     assert.ok(paused.tick < 652, 'save before the two native input paths split');
