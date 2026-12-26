@@ -1,4 +1,4 @@
-"""Compile a running RV64 executable into a playable, self-contained browser scene."""
+"""Compile a running Linux executable into a playable, self-contained browser scene."""
 
 import argparse
 from datetime import date
@@ -13,7 +13,6 @@ import tarfile
 
 from lift import PAGE, Program
 from record import HERE, build_recorder, masks, record
-import rv64
 
 
 def slice_image(image, tags, text_start, text_end):
@@ -73,7 +72,11 @@ def scene_build(linux, dest, game, scene, arch):
     plan = dict(game, args=game['args'] + scene['args'], approach=scene['approach'])
     binary, base, regs, state, image = record(linux / 'root', dest / 'private/capture.so', plan, work, arch)
     (work / 'snapshot.bin').unlink()
-    program = Program(rv64, binary, base, regs, state['regions'])
+    if arch == 'amd64':
+        import amd64 as isa
+    else:
+        import rv64 as isa
+    program = Program(isa, binary, base, regs, state['regions'])
     state.update(scene=name, game=scene['game'], title=scene['title'], hint=game['hint'] + ' · P pause · R retry',
                  playing=game.get('playing'), metric=scene['metric'],
                  cut=len(masks(scene['approach'], list(game['keys']))),
@@ -134,7 +137,7 @@ def main():
     # Never serve the working directory, guest sysroot or full memory images.
     root = HERE.parents[1]
     with tarfile.open(site / 'native-source.tar', 'w') as archive:
-        for name in ['build.py', 'capture.c', 'check.mjs', 'fetch.sh', 'index.html', 'play.mjs',
+        for name in ['amd64.py', 'build.py', 'capture.c', 'check.mjs', 'fetch.sh', 'index.html', 'play.mjs',
                      'lift.py', 'present.S', 'record.py', 'runtime.mjs', 'rv64.py']:
             archive.add(HERE / name, f'scripts/native/{name}')
         archive.add(args.recipe, 'scripts/native/scenes.json')

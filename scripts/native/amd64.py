@@ -1,0 +1,452 @@
+"""Lower System V x86-64 instructions to Wasm. iced-x86 is build-time only."""
+
+import subprocess
+
+from iced_x86 import (ConditionCode as CC, Decoder, FlowControl as Flow, MemorySizeExt,
+                      Mnemonic as M, OpKind as Kind, Register as R, RegisterExt as Reg,
+                      RflagsBits as Flag)
+
+from lift import PAGE, imports, relocations, section
+
+
+ALIGN = 1
+ABI = '(param i64 i64 i64 i64 i64 i64 i64) (result i64)'
+LOCALS = '(local $a i64) (local $b i64) (local $r i64)'
+ZERO = '(v128.const i64x2 0 0)'
+LOAD = {1: 'i64.load8_u', 2: 'i64.load16_u', 4: 'i64.load32_u', 8: 'i64.load', 16: 'v128.load'}
+STORE = {1: 'i64.store8', 2: 'i64.store16', 4: 'i64.store32', 8: 'i64.store', 16: 'v128.store'}
+ALU = {M.ADD: 'add', M.ADC: 'add', M.SUB: 'sub', M.SBB: 'sub', M.CMP: 'sub', M.NEG: 'sub',
+       M.AND: 'and', M.TEST: 'and', M.OR: 'or', M.XOR: 'xor', M.IMUL: 'mul',
+       M.SHL: 'shl', M.SHR: 'shr_u', M.SAR: 'shr_s'}
+VECTORS = {M.PXOR: 'v128.xor', M.XORPS: 'v128.xor', M.PAND: 'v128.and', M.ANDPS: 'v128.and',
+           M.POR: 'v128.or', M.ORPS: 'v128.or', M.PADDD: 'i32x4.add', M.PADDQ: 'i64x2.add',
+           M.PADDB: 'i8x16.add', M.PSUBD: 'i32x4.sub', M.PCMPGTD: 'i32x4.gt_s',
+           M.PCMPGTW: 'i16x8.gt_s', M.PCMPEQD: 'i32x4.eq', M.PACKUSWB: 'i8x16.narrow_i16x8_u'}
+UNPACK = {M.PUNPCKLBW: 1, M.PUNPCKLWD: 2, M.PUNPCKLDQ: 4, M.PUNPCKLQDQ: 8,
+          M.PUNPCKHBW: -1, M.PUNPCKHWD: -2, M.PUNPCKHDQ: -4, M.PUNPCKHQDQ: -8}
+SHIFTS = {M.PSRAD: 'i32x4.shr_s', M.PSRLQ: 'i64x2.shr_u', M.PSRLW: 'i16x8.shr_u',
+          M.PSLLQ: 'i64x2.shl', M.PSLLD: 'i32x4.shl'}
+FLOAT = {M.ADDSS: 'f32.add', M.MULSS: 'f32.mul', M.SUBSS: 'f32.sub', M.DIVSS: 'f32.div',
+         M.ADDSD: 'f64.add', M.MULSD: 'f64.mul', M.SUBSD: 'f64.sub', M.DIVSD: 'f64.div'}
+
+
+def decode(binary):
+    text = subprocess.check_output(['objdump', '-d', '-j', '.plt', '-j', '.plt.got', binary], text=True)
+    if 'file format elf64-x86-64' not in text:
+        raise ValueError('Expected an x86-64 executable')
+    relative = relocations(binary)
+    start, data = section(binary, '.text')
+    code, exits, references = {}, {}, {}
+    for i in Decoder(64, data, ip=start):
+        pc = i.ip
+        code[pc] = i
+        if i.flow_control != Flow.NEXT:
+            exits[pc] = [i.near_branch_target] if i.op0_kind == Kind.NEAR_BRANCH64 else []
+            if i.flow_control in (Flow.CALL, Flow.INDIRECT_CALL, Flow.CONDITIONAL_BRANCH):
+                exits[pc].append(i.next_ip)
+        if i.is_ip_rel_memory_operand:
+            addr = i.ip_rel_memory_address
+            references[pc] = addr if i.mnemonic == M.LEA else relative.get(addr, 0)
+    return code, start + len(data), imports(text), exits, references
+
+
+def live_flags(program):
+    # Most arithmetic flags are overwritten before anyone reads them. Work
+    # backwards through the graph, including loops and split comparison blocks.
+    live, writes = {}, {}
+    changed = True
+    while changed:
+        changed = False
+        for entry in reversed(program.blocks):
+            needed = 0
+            for target in program.edges[entry]:
+                needed |= live.get(target, 0)
+            for pc in reversed(program.blocks[entry]):
+                i = program.code[pc]
+                if i.flow_control == Flow.INDIRECT_BRANCH:
+                    needed |= Flag.ZF | Flag.CF | Flag.OF | Flag.SF
+                writes[pc] = needed & i.rflags_modified
+                needed = i.rflags_read | (needed & ~i.rflags_modified)
+            if needed != live.get(entry, 0):
+                live[entry] = needed
+                changed = True
+    return writes
+
+
+def prelude(program, used):
+    program.flags = live_flags(program)
+    # present.S stores the return address and caller's RSP in slots 1, 2.
+    # XMM registers and flags are volatile across the SDL call. They never
+    # have to cross a JS boundary, even when saving a moment offline.
+    for i in range(16):
+        init = program.regs[2] if i == 4 else program.regs[i] if i in (3, 5, 12, 13, 14, 15) else 0
+        yield f'(global $r{i} (export "r{i}") (mut i64) (i64.const {init}))'
+        yield f'(global $v{i} (mut v128) {ZERO})'
+    for name in 'czso':
+        yield f'(global ${name} (mut i32) (i32.const 0))'
+
+    # Compare the full pointer before narrowing it. Emit a few affine
+    # windows (usually mappings, heap, stack), largest first for hot loads.
+    yield '(func $project (export "project") (param $p i64) (result i32)'
+    for lo, hi, dst in sorted(program.regions, key=lambda r: r[0] - r[1]):
+        yield f'''(if (i64.lt_u (i64.sub (local.get $p) (i64.const {lo})) (i64.const {hi-lo}))
+          (then (return (i32.add (i32.wrap_i64 (local.get $p)) (i32.const {(dst-lo) & 0xffffffff})))))'''
+    yield f'''(if (i64.ge_u (local.get $p) (i64.const {program.regions[0][2]})) (then unreachable))
+        (i32.wrap_i64 (local.get $p)))
+      (func $ptr (param $p i64) (param $limit i32) (result i32)
+        (call $addr (call $project (local.get $p)) (local.get $limit)))
+      (func $jump (param $p i64)
+        (if (i64.ge_u (i64.sub (local.get $p) (i64.const {program.base + program.start}))
+                      (i64.const {program.end - program.start})) (then unreachable))
+        (global.set $pc (i32.wrap_i64 (local.get $p))))
+      (func $push (param $x i64)
+        (global.set $r4 (i64.sub (global.get $r4) (i64.const 8)))
+        (i64.store (call $ptr (global.get $r4) (i32.const 4088)) (local.get $x)))
+      (func $pop (result i64)
+        (i64.load (call $ptr (global.get $r4) (i32.const 4088)))
+        (global.set $r4 (i64.add (global.get $r4) (i64.const 8))))'''
+    # Integer arguments: RDI, RSI, RDX, RCX, R8, R9, then the stack.
+    params = ' '.join(f'(global.get $r{i})' for i in (7, 6, 2, 1, 8, 9))
+    for target in used:
+        yield f'(func $b{target} (call $jump (call $pop))'
+        name = program.imports[target]
+        if name != 'SDL_RenderPresent':
+            extra = '(i64.load (call $ptr (global.get $r4) (i32.const 4088)))' if name == '__snprintf_chk' else '(i64.const 0)'
+            yield f'(global.set $r0 (call $api{target} {params} {extra})) (return_call $run)'
+        yield ')'
+
+
+def narrow(size, value):
+    if size == 8:
+        return value
+    if size == 4:
+        return f'(i64.extend_i32_u (i32.wrap_i64 {value}))'
+    return f'(i64.and {value} (i64.const {(1 << (8 * size)) - 1}))'
+
+
+def signed(size, value):
+    return value if size == 8 else f'(i64.extend{size * 8}_s {value})'
+
+
+def reg(r):
+    if Reg.is_xmm(r):
+        return f'(global.get $v{Reg.number(r)})'
+    if not Reg.is_gpr(r):
+        raise NotImplementedError
+    value = f'(global.get $r{Reg.number(Reg.full_register(r))})'
+    if R.AH <= r <= R.BH:
+        value = f'(i64.shr_u {value} (i64.const 8))'
+    return narrow(Reg.size(r), value)
+
+
+def put(r, value):
+    if Reg.is_xmm(r):
+        return f'(global.set $v{Reg.number(r)} {value})'
+    if not Reg.is_gpr(r):
+        raise NotImplementedError
+    full, size = Reg.full_register(r), Reg.size(r)
+    # 32-bit writes clear the high half. Smaller writes preserve all other bits.
+    value = narrow(size, value)
+    if size < 4:
+        mask = (1 << (8 * size)) - 1
+        if R.AH <= r <= R.BH:
+            value, mask = f'(i64.shl {value} (i64.const 8))', mask << 8
+        value = f'(i64.or (i64.and {reg(full)} (i64.const {~mask})) {value})'
+    return f'(global.set $r{Reg.number(full)} {value})'
+
+
+def address(p, i):
+    if i.is_ip_rel_memory_operand:
+        return f'(i64.const {p.base + i.ip_rel_memory_address})'
+    disp = i.memory_displacement
+    if i.memory_segment == R.FS:
+        disp += p.regs[16]
+    elif i.memory_segment == R.GS:
+        raise NotImplementedError
+    terms = []
+    if i.memory_base:
+        terms.append(reg(i.memory_base))
+    if i.memory_index:
+        index = reg(i.memory_index)
+        if i.memory_index_scale != 1:
+            index = f'(i64.mul {index} (i64.const {i.memory_index_scale}))'
+        terms.append(index)
+    if disp or not terms:
+        terms.append(f'(i64.const {disp})')
+    result = terms[0]
+    for term in terms[1:]:
+        result = f'(i64.add {result} {term})'
+    return result
+
+
+def width(i, n):
+    return Reg.size(i.op_register(n)) if i.op_kind(n) == Kind.REGISTER else MemorySizeExt.size(i.memory_size)
+
+
+def operand(p, i, n):
+    kind = i.op_kind(n)
+    if kind == Kind.REGISTER:
+        return reg(i.op_register(n))
+    if kind == Kind.MEMORY:
+        size = width(i, n)
+        return f'({LOAD[size]} (call $ptr {address(p, i)} (i32.const {PAGE - size})))'
+    if Kind.IMMEDIATE8 <= kind <= Kind.IMMEDIATE32TO64:
+        return f'(i64.const {i.immediate(n)})'
+    raise NotImplementedError
+
+
+def write(p, i, value):
+    if i.op0_kind == Kind.REGISTER:
+        return put(i.op0_register, value)
+    size = width(i, 0)
+    return f'({STORE[size]} (call $ptr {address(p, i)} (i32.const {PAGE - size})) {value})'
+
+
+def condition(code):
+    # Each adjacent pair is a condition and its inverse.
+    test = {CC.O: '(global.get $o)', CC.B: '(global.get $c)', CC.E: '(global.get $z)',
+            CC.BE: '(i32.or (global.get $c) (global.get $z))', CC.S: '(global.get $s)',
+            CC.L: '(i32.xor (global.get $s) (global.get $o))',
+            CC.LE: '(i32.or (global.get $z) (i32.xor (global.get $s) (global.get $o)))'}
+    positive = code if code % 2 else code - 1
+    if positive not in test:
+        raise NotImplementedError
+    return test[code] if code == positive else f'(i32.eqz {test[positive]})'
+
+
+def arithmetic(p, i):
+    op, size, flags = i.mnemonic, width(i, 0), p.flags[i.ip]
+    if op == M.NEG:
+        left, right = '(i64.const 0)', operand(p, i, 0)
+    else:
+        left, right = (operand(p, i, k) for k in (i.op_count - 2, i.op_count - 1))
+    shift = op in (M.SHL, M.SAR, M.SHR)
+    if shift:
+        right = f'(i64.and {right} (i64.const {63 if size == 8 else 31}))'
+        if op == M.SAR:
+            left = signed(size, left)
+    if flags:
+        left, right = narrow(size, left) if op != M.SAR else left, narrow(size, right)
+        code = [f'(local.set $a {left})', f'(local.set $b {right})']
+        left, right = '(local.get $a)', '(local.get $b)'
+    else:
+        code = []
+    result = f'(i64.{ALU[op]} {left} {right})'
+    if op in (M.ADC, M.SBB):
+        result = f'(i64.{ALU[op]} {result} (i64.extend_i32_u (global.get $c)))'
+    if flags:
+        code.append(f'(local.set $r {narrow(size, result)})')
+        result = '(local.get $r)'
+        if shift:
+            code.append('(if (i64.ne (local.get $b) (i64.const 0)) (then')
+        if flags & Flag.ZF:
+            code.append('(global.set $z (i64.eqz (local.get $r)))')
+        if flags & Flag.SF:
+            code.append(f'(global.set $s (i64.lt_s {signed(size, result)} (i64.const 0)))')
+        if flags & (Flag.CF | Flag.OF):
+            if shift or op == M.IMUL:
+                raise NotImplementedError
+            carry = overflow = '(i32.const 0)'
+            if ALU[op] in ('add', 'sub'):
+                sub = ALU[op] == 'sub'
+                x, y = (left, right) if sub else (result, left)
+                carry = f'(i64.lt_u {x} {y})'
+                if op in (M.ADC, M.SBB):
+                    carry = f'(i32.or {carry} (i32.and (global.get $c) (i64.eq {x} {y})))'
+                signs = f'(i64.xor {left} {right})'
+                if not sub:
+                    signs = f'(i64.xor {signs} (i64.const -1))'
+                bits = f'(i64.and {signs} (i64.xor {left} {result}))'
+                overflow = f'(i64.lt_s {signed(size, bits)} (i64.const 0))'
+            if flags & Flag.CF:
+                code.append(f'(global.set $c {carry})')
+            if flags & Flag.OF:
+                code.append(f'(global.set $o {overflow})')
+        if shift:
+            code.append('))')
+    if op not in (M.CMP, M.TEST):
+        code.append(write(p, i, result))
+    elif not flags:
+        code.append(f'(drop {result})')
+    return ' '.join(code)
+
+
+def divide(p, i):
+    size, sign = width(i, 0), i.mnemonic == M.IDIV
+    kind = 's' if sign else 'u'
+    divisor = operand(p, i, 0)
+    if sign:
+        divisor = signed(size, divisor)
+    if size == 4:
+        dividend = f'(i64.or (i64.shl {reg(R.RDX)} (i64.const 32)) {reg(R.EAX)})'
+        check = ''
+    elif size == 8:
+        dividend = reg(R.RAX)
+        high = f'(i64.shr_s {dividend} (i64.const 63))' if sign else '(i64.const 0)'
+        # A genuine double-width dividend cannot be narrowed safely.
+        check = f'(if (i64.ne {reg(R.RDX)} {high}) (then unreachable))'
+    else:
+        raise NotImplementedError
+    ax, dx = (R.EAX, R.EDX) if size == 4 else (R.RAX, R.RDX)
+    quotient = '(local.get $r)'
+    extended = (signed if sign else narrow)(size, quotient)
+    return f'''{check} (local.set $a {dividend}) (local.set $b {divisor})
+        (local.set $r (i64.div_{kind} (local.get $a) (local.get $b)))
+        (if (i64.ne {quotient} {extended}) (then unreachable))
+        {put(ax, quotient)} {put(dx, f'(i64.rem_{kind} (local.get $a) (local.get $b))')}'''
+
+
+def shuffle(a, b, indices):
+    return f'(i8x16.shuffle {" ".join(map(str, indices))} {a} {b})'
+
+
+def vector(p, i):
+    op = i.mnemonic
+    b = operand(p, i, 1)
+    if op in (M.MOVAPS, M.MOVUPS, M.MOVDQA, M.MOVDQU, M.MOVAPD):
+        return write(p, i, b)
+    if op in (M.MOVD, M.MOVQ, M.MOVSS, M.MOVSD):
+        size = 4 if op in (M.MOVD, M.MOVSS) else 8
+        src, dst = Reg.is_xmm(i.op1_register), Reg.is_xmm(i.op0_register)
+        if src:
+            b = f'(i64x2.extract_lane 0 {b})'
+        if dst:
+            old = reg(i.op0_register) if src and op in (M.MOVSS, M.MOVSD) else ZERO
+            b = f'(i32x4.replace_lane 0 {old} (i32.wrap_i64 {b}))' if size == 4 else f'(i64x2.replace_lane 0 {old} {b})'
+        return write(p, i, b)
+    if op == M.PEXTRW:
+        return write(p, i, f'(i64.extend_i32_u (i16x8.extract_lane_u {i.immediate8 & 7} {b}))')
+    if op in (M.CVTTSS2SI, M.CVTTSD2SI):
+        t = 'f32' if op == M.CVTTSS2SI else 'f64'
+        b = scalar(i, b, t)
+        return write(p, i, f'(i64.trunc_{t}_s {b})')
+    a = reg(i.op0_register)
+    if op in VECTORS:
+        result = f'({VECTORS[op]} {a} {b})'
+    elif op in (M.PANDN, M.ANDNPS):
+        result = f'(v128.andnot {b} {a})'
+    elif op in UNPACK:
+        lane = abs(UNPACK[op])
+        start = 0 if UNPACK[op] > 0 else 8
+        result = shuffle(a, b, (j + k + x for j in range(start, start + 8, lane) for k in (0, 16) for x in range(lane)))
+    elif op == M.PMULUDQ:
+        # Multiply the low dword of each qword, not adjacent lanes.
+        mask = '(v128.const i64x2 4294967295 4294967295)'
+        result = f'(i64x2.mul (v128.and {a} {mask}) (v128.and {b} {mask}))'
+    elif op in (M.PSHUFD, M.SHUFPS):
+        lanes = [(i.immediate8 >> (2 * n)) & 3 for n in range(4)]
+        if op == M.SHUFPS:
+            lanes[2:] = [lane + 4 for lane in lanes[2:]]
+        else:
+            a, b = b, ZERO
+        result = shuffle(a, b, (lane * 4 + k for lane in lanes for k in range(4)))
+    elif op == M.PSRLDQ:
+        result = shuffle(a, ZERO, (min(16, n + i.immediate8) for n in range(16)))
+    elif op in SHIFTS and i.op1_kind == Kind.IMMEDIATE8:
+        result = f'({SHIFTS[op]} {a} (i32.const {i.immediate8}))'
+    elif op in FLOAT or op in (M.CVTSI2SS, M.CVTSI2SD, M.CVTSS2SD, M.CVTSD2SS, M.COMISS, M.COMISD):
+        t = FLOAT[op][:3] if op in FLOAT else ('f32' if op in (M.CVTSI2SS, M.CVTSD2SS, M.COMISS) else 'f64')
+        lanes = 'f32x4' if t == 'f32' else 'f64x2'
+        x = f'({lanes}.extract_lane 0 {a})'
+        if op in (M.CVTSI2SS, M.CVTSI2SD):
+            value = f'({t}.convert_i64_s {signed(width(i, 1), b)})'
+        elif op == M.CVTSS2SD:
+            value = f'(f64.promote_f32 {scalar(i, b, "f32")})'
+        elif op == M.CVTSD2SS:
+            value = f'(f32.demote_f64 {scalar(i, b, "f64")})'
+        elif op in (M.COMISS, M.COMISD):
+            y = scalar(i, b, t)
+            return f'''(global.set $z (i32.eqz (i32.or ({t}.lt {x} {y}) ({t}.gt {x} {y}))))
+                (global.set $c (i32.eqz ({t}.ge {x} {y}))) (global.set $s (i32.const 0)) (global.set $o (i32.const 0))'''
+        else:
+            value = f'({FLOAT[op]} {x} {scalar(i, b, t)})'
+        result = f'({lanes}.replace_lane 0 {a} {value})'
+    else:
+        raise NotImplementedError
+    return write(p, i, result)
+
+
+def scalar(i, value, t):
+    if Reg.is_xmm(i.op1_register):
+        return f'(f32x4.extract_lane 0 {value})' if t == 'f32' else f'(f64x2.extract_lane 0 {value})'
+    return f'(f32.reinterpret_i32 (i32.wrap_i64 {value}))' if t == 'f32' else f'(f64.reinterpret_i64 {value})'
+
+
+def instruction(p, i):
+    op = i.mnemonic
+    if op in (M.NOP, M.ENDBR64):
+        return ''
+    if op == M.RET and i.op_count == 0:
+        return '(call $jump (call $pop)) (return_call $run)'
+    if op in (M.CALL, M.JMP):
+        push = f'(call $push (i64.const {p.base + i.next_ip}))' if op == M.CALL else ''
+        if i.op0_kind == Kind.NEAR_BRANCH64:
+            return f'{push} (return_call $b{i.near_branch_target})'
+        return f'(call $jump {operand(p, i, 0)}) {push} (return_call $run)'
+    if i.condition_code:
+        test = condition(i.condition_code)
+        if i.is_jcc_short_or_near:
+            return f'(if {test} (then (return_call $b{i.near_branch_target})))'
+        if i.op_count == 1:  # setcc
+            return write(p, i, f'(i64.extend_i32_u {test})')
+        return write(p, i, f'(select {operand(p, i, 1)} {operand(p, i, 0)} {test})')
+    if op == M.PUSH:
+        return f'(call $push {operand(p, i, 0)})'
+    if op == M.POP and i.op0_kind == Kind.REGISTER:
+        return put(i.op0_register, '(call $pop)')
+    if op == M.LEA:
+        return put(i.op0_register, address(p, i))
+    if op in (M.MOV, M.MOVZX, M.MOVSX, M.MOVSXD):
+        value = operand(p, i, 1)
+        if op in (M.MOVSX, M.MOVSXD):
+            value = signed(width(i, 1), value)
+        return write(p, i, value)
+    if op in (M.CDQ, M.CQO):
+        value = signed(4 if op == M.CDQ else 8, reg(R.RAX))
+        return put(R.EDX if op == M.CDQ else R.RDX, f'(i64.shr_s {value} (i64.const 63))')
+    if op in (M.CWDE, M.CDQE):
+        return put(R.EAX if op == M.CWDE else R.RAX, signed(2 if op == M.CWDE else 4, reg(R.RAX)))
+    if op in ALU and (op != M.IMUL or i.op_count >= 2):
+        return arithmetic(p, i)
+    if op == M.MUL and width(i, 0) == 8 and not p.flags[i.ip]:
+        return f'''(local.set $b {operand(p, i, 0)})
+            (global.set $r2 (call $high (global.get $r0) (local.get $b)))
+            (global.set $r0 (i64.mul (global.get $r0) (local.get $b)))'''
+    if op in (M.DIV, M.IDIV):
+        return divide(p, i)
+    if op == M.NOT:
+        return write(p, i, f'(i64.xor {operand(p, i, 0)} (i64.const -1))')
+    if op == M.BT and i.op0_kind == Kind.REGISTER:
+        bit = f'(i64.and {operand(p, i, 1)} (i64.const {8 * width(i, 0) - 1}))'
+        return f'(global.set $c (i32.and (i32.wrap_i64 (i64.shr_u {operand(p, i, 0)} {bit})) (i32.const 1)))'
+    if op in (M.ROL, M.ROR) and not p.flags[i.ip] and i.op1_kind == Kind.IMMEDIATE8:
+        bits = 8 * width(i, 0)
+        count = (i.immediate8 if op == M.ROL else -i.immediate8) % bits
+        a = operand(p, i, 0)
+        return write(p, i, f'(i64.or (i64.shl {a} (i64.const {count})) (i64.shr_u {a} (i64.const {bits-count})))')
+    if i.is_string_instruction and i.has_rep_prefix and op in (M.MOVSQ, M.MOVSD, M.STOSQ):
+        # The System V ABI requires the direction flag clear at calls. An
+        # explicit STD elsewhere in the code is an unsupported instruction.
+        size = 4 if op == M.MOVSD else 8
+        src = f'({LOAD[size]} (call $ptr (global.get $r6) (i32.const {PAGE-size})))'
+        advance = f'(global.set $r6 (i64.add (global.get $r6) (i64.const {size})))'
+        if op == M.STOSQ:
+            src, advance = '(global.get $r0)', ''
+        return f'''(block (loop (br_if 1 (i64.eqz (global.get $r1)))
+            ({STORE[size]} (call $ptr (global.get $r7) (i32.const {PAGE-size})) {src}) {advance}
+            (global.set $r7 (i64.add (global.get $r7) (i64.const {size})))
+            (global.set $r1 (i64.sub (global.get $r1) (i64.const 1))) (br 0)))'''
+    if Reg.is_xmm(i.op0_register) or Reg.is_xmm(i.op1_register):
+        return vector(p, i)
+    raise NotImplementedError
+
+
+def block(program, entry, keep):
+    for pc in program.blocks[entry]:
+        i = program.code[pc]
+        try:
+            yield instruction(program, i)
+        except NotImplementedError:
+            yield f'(call $unsupported (i32.const {pc})) unreachable'
+    if i.flow_control in (Flow.NEXT, Flow.CONDITIONAL_BRANCH):
+        yield f'(return_call $b{i.next_ip})' if i.next_ip in keep else 'unreachable'

@@ -1,6 +1,6 @@
 # From a Linux executable to a playable moment
 
-The input is a pair of **stripped RISC-V Linux binaries**, Debian's Chocolate
+The input is a pair of **stripped Linux binaries**, Debian's Chocolate
 Doom 3.1.0-1 running Freedoom 0.13.0-2 and SDL Sopwith 2.8.0-1. The output
 is a static site with two collages. The browser gets translated code and a
 small memory image for each scene. It never boots Linux, runs a CPU emulator,
@@ -8,9 +8,22 @@ downloads the level pack or replays inputs to get to the starting frame.
 
 ## Build and play
 
-Tested on Debian 13 x86-64 with Python 3.13, Node 26, QEMU 10, WABT 1.0.36
+Tested on Debian 13 x86-64 with Python 3.13, Node 26, WABT 1.0.36
 and ImageMagick 7 (`magick`). Use Node 22.12 or newer with Wasm tail calls.
 Use a new output directory. On one CPU the build takes several minutes.
+For the **x86-64 desktop** builds:
+
+```sh
+sudo apt-get install gcc libc6-dev binutils wabt debian-archive-keyring \
+  ca-certificates python3 python3-venv imagemagick
+python3 -m venv .cache/lifter
+.cache/lifter/bin/pip install iced-x86==1.21.0
+bash scripts/native/fetch.sh .cache/linux-amd64 amd64
+.cache/lifter/bin/python -B scripts/native/build.py --linux .cache/linux-amd64 .cache/cuts
+python3 -m http.server 8080 --bind 127.0.0.1 --directory .cache/cuts/site
+```
+
+Alternatively, run the same recipe on **RISC-V** builds with QEMU 10:
 
 ```sh
 sudo apt-get install gcc-riscv64-linux-gnu libc6-dev-riscv64-cross \
@@ -21,9 +34,9 @@ python3 -B scripts/native/build.py .cache/cuts
 python3 -m http.server 8080 --bind 127.0.0.1 --directory .cache/cuts/site
 ```
 
-Run the last three commands as an ordinary user. The fetch script uses a
+Run everything after `apt-get` as an ordinary user. The fetch script uses a
 separate apt cache, verifies Debian's signed package index and unpacks the
-RV64 packages without installing them on the host. The C compiler builds
+target packages without installing them on the host. The C compiler builds
 only the recorder. Game source downloads are for attribution and the
 optional **Source & licenses** archive, never inputs to the translation.
 
@@ -41,15 +54,18 @@ forward doesn't discover new dependencies or shrink the slice again.
 
 ## What the compiler observes
 
-1. `record.py` launches the unmodified executable under QEMU user mode for
-   each input branch. An SDL interposer supplies deterministic time and
+1. `record.py` launches the unmodified executable natively on x86-64 or
+   under QEMU user mode on RV64 for each input branch. An SDL interposer supplies deterministic time and
    keyboard events. At the chosen `SDL_RenderPresent`, `present.S` captures
    the return PC and the registers that must survive a call. `capture.c`
    snapshots readable mappings, omitting other libraries' executable pages
-   and the initial process environment. The guest address space fits in
-   384 MiB so the translated code can keep existing pointers.
-2. `rv64.py` reads the main executable's instructions, relocations, imports,
-   unwind ranges and jump tables. It translates basic blocks into Wasm
+   and the initial process environment. On x86-64 the snapshot preserves
+   the original randomized 64-bit pointers. Wasm translates an address only
+   when dereferencing it, packing distant mappings into 384 MiB of linear
+   memory. The RV64 process runs directly within that range.
+2. `lift.py` and the selected backend (`amd64.py` or `rv64.py`) read the
+   main executable's instructions, relocations, imports, unwind ranges
+   and jump tables. They translate basic blocks into Wasm
    functions. Direct branches become tail calls. Indirect calls and returns
    use a table. Present returns to the host with the PC ready to continue.
    Only the game binary is translated. `runtime.mjs` supplies the required
@@ -81,8 +97,11 @@ the first playable frame. `train` and `test` begin **after** it. The browser
 gets the state at that frame, not the approach. `keys` maps controls to SDL
 scancodes. J/L also accept the left/right arrows.
 
-Telemetry is recipe-specific. `observe` names exported data symbols or
-`[pointerSymbol, byteOffset, byteCount]` ranges in live objects. `metric`
+Telemetry is recipe-specific. `observe` names data symbols or
+`[symbol, byteOffset, byteCount, kind]` ranges. Use `"object"` for fields
+inside the named object or `"pointer"` to dereference the symbol first.
+The x86-64 examples use matching Debian debug packages to locate these
+fields. They exclude address-dependent links from the comparison. `metric`
 selects a signed 32-bit value by `[observation, byteOffset, optionalScale]`.
 `target` is the checkpoint, `action` drives the browser test and `playing`
 reads zero at the end of a run. These offsets belong to the pinned binaries.
@@ -103,17 +122,17 @@ and repeated switching without reloading the scenes.
 
 ## Scope and safety
 
-Use only trusted programs, packages and recipes. QEMU user mode isn't a
-sandbox. Serve **only `site/`**. Process memory can contain unrelated data,
+Use only trusted programs, packages and recipes. Both capture paths run
+native programs without a sandbox. Serve **only `site/`**. Process memory can contain unrelated data,
 including in a retained page. Inspect any new title before sharing a build.
 The source download includes the recipe and build scripts. Generated sites
 and saved HTML contain game code and data. Preserve the license notices and
 provide corresponding source if redistributing GPL-covered games.
 
-The tested path is single-threaded RV64 Linux, a subset of the ISA and
-library ABI, keyboard input, software rendering to a full 32-bit SDL2
+The tested path is single-threaded x86-64 or RV64 Linux, a subset of each
+instruction set and library ABI, keyboard input, software rendering to a full 32-bit SDL2
 texture and no audio. The two original games still run their own simulation
-and renderer. This doesn't handle arbitrary RV64 binaries, x86, Windows,
+and renderer. This doesn't handle arbitrary Linux binaries, Windows,
 game code in shared libraries, GPU commands, late file reads or networking.
 The cut is a conservative approximation. An unseen input can still require
 an omitted page, indirect target or library call. The player stops that
