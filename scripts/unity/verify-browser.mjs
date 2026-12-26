@@ -142,7 +142,8 @@ function arena() {
 }
 
 function runner() {
-  if (JSON.parse(read('../../.cache/unity/kapara/cut.json')).graphics) {
+  const cut = JSON.parse(read('../../.cache/unity/kapara/cut.json'));
+  if (cut.graphics || cut.gpu) {
     const before = state();
     browser('click', '#look');
     assert.equal(browser('get', 'text', '#look').trim(), 'Original');

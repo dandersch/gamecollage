@@ -5,6 +5,7 @@ import {restore} from './runtime.mjs';
 import {view} from './view.mjs';
 import {runner} from './runner.mjs';
 import {capturedView} from './graphics.mjs';
+import {gpuView} from './gpu.mjs';
 
 export async function play(data, wasmBinary, save) {
   const $ = selector => document.querySelector(selector);
@@ -19,11 +20,11 @@ export async function play(data, wasmBinary, save) {
     $('#stars').append(star);
   }
   const physics = createPhysics(await PhysX({wasmBinary, locateFile: name => name}));
-  const canvas = $('canvas');
+  let canvas = $('canvas');
   const renderer = new WebGLRenderer({canvas, alpha:true, antialias:true});
   const slots = [data].flat().map(cut => ({cut, start:cut.saved ?? cut.snapshot}));
-  for (const slot of slots) if (slot.cut.graphics) {
-    slot.original = await capturedView(renderer, slot.cut);
+  for (const slot of slots) if (slot.cut.graphics || slot.cut.gpu) {
+    slot.original = slot.cut.gpu ? await gpuView(slot.cut) : await capturedView(renderer, slot.cut);
     slot.draw = slot.original;
   }
   let slot, cut, game, start, racing, running = false, then, elapsed, audio;
@@ -69,7 +70,7 @@ export async function play(data, wasmBinary, save) {
     window.sceneState = info;
     const dpr = Math.min(devicePixelRatio, 1.6);
     const w = canvas.clientWidth, h = canvas.clientHeight;
-    if (canvas.width !== Math.floor(w*dpr) || canvas.height !== Math.floor(h*dpr))
+    if (!slot.draw.canvas && (canvas.width !== Math.floor(w*dpr) || canvas.height !== Math.floor(h*dpr)))
       renderer.setSize(w*dpr, h*dpr, false);
     slot.draw(state, w/h);
   }
@@ -93,6 +94,12 @@ export async function play(data, wasmBinary, save) {
   function showView(original) {
     if (!original) slot.remix ??= (racing ? runner : view)(renderer, cut.snapshot);
     slot.draw = original ? slot.original : slot.remix;
+    const next = slot.draw.canvas ?? renderer.domElement;
+    if (next !== canvas) {
+      next.setAttribute('aria-label', canvas.getAttribute('aria-label'));
+      canvas.replaceWith(next);
+      canvas = next;
+    }
     $('main').classList.toggle('original', original);
     $('#look').hidden = !slot.original;
     $('#look').textContent = original ? 'Remix' : 'Original';
@@ -202,7 +209,7 @@ export async function play(data, wasmBinary, save) {
   window.openCut = (snapshot = start) => {
     const test = restore({...cut, snapshot}, physics);
     if (slot.original) test.render = (w, h) => {
-      renderer.setSize(w, h, false);
+      if (!slot.draw.canvas) renderer.setSize(w, h, false);
       slot.draw(test.state, w/h);
       const image = canvas.toDataURL();
       refresh();

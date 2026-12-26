@@ -40,6 +40,63 @@ def snapshot(path, roots):
     return state
 
 
+def live_frame(path, snapshot):
+    """Turn the first camera's draws into material batches, not a list of poses."""
+    with gzip.open(path) as stream:
+        data = json.load(stream)
+    frame, = data['frames']
+    entities = [e for e in snapshot['entities'].values() if e['surface'] >= 0 and not e['prefab']]
+    camera, = [e for e in snapshot['entities'].values() if e['fov']]
+    commands, pending, batches = [], [], []
+    seen, materials = set(), set()
+    # Unity's forward path uses the same depth mesh for all four cascades.
+    # Each light viewport must see even surfaces outside it at capture time.
+    depth_mesh = None
+    for cmd in frame['commands']:
+        op = cmd[0]
+        if op == 'target':
+            target = cmd[1]
+        if op == 'state':
+            viewport = tuple(cmd[1])
+        pending.append(cmd)
+        if op not in ('draw', 'clear', 'blit'):
+            continue
+        if op == 'draw':
+            u = cmd[7]
+            batch = None
+            if 'hlslcc_mtx4x4unity_WorldToObject[0]' in u:
+                pose = u['hlslcc_mtx4x4unity_ObjectToWorld[0]']
+                matches = [e for e in entities if math.dist(pose[12:15], [e['position'][a] for a in 'xyz']) < .001]
+                if len(matches) != 1:
+                    raise ValueError(f'Ambiguous GPU pose at {pose[12:15]}')
+                batch = matches[0]['surface']
+                if 'unity_LightShadowBias' in u:
+                    depth_mesh = depth_mesh or cmd[2:7]
+                    if depth_mesh != cmd[2:7]:
+                        raise ValueError('Expected one shared depth mesh')
+                    if u['unity_LightShadowBias'][1]:
+                        batch = 'casters'
+                else:
+                    materials.add(batch)
+                key = target, viewport, batch
+                if key in seen:
+                    # Front-to-back sorting puts the shadow-receiving variant
+                    # first. Preserve resource definitions, not repeated binds.
+                    commands.extend(c for c in pending if c[0] == 'link' or (c[0] == 'texture' and c[5]))
+                    pending.clear()
+                    continue
+                seen.add(key)
+            batches.append(batch)
+        commands.extend(pending)
+        pending.clear()
+    if not materials or materials != {e['surface'] for e in entities}:
+        raise ValueError('Missing forward material at the cut')
+    frame.update(commands=commands + pending, draws=len(batches))
+    data.update(camera=camera['id'], batches=batches)
+    print(f'{len(entities)} renderers, {len(batches)} draw templates')
+    return base64.b64encode(gzip.compress(json.dumps(data, separators=(',', ':')).encode(), mtime=0)).decode()
+
+
 def slice_game(args):
     recipe, spec, out = args.recipe, args.spec, args.out
     roots = set()
@@ -59,7 +116,9 @@ def slice_game(args):
     clock = callbacks.index(spec['fixed']) if 'fixed' in spec else 0
     cut = dict(game=args.game, snapshot=first, extra=extra, methods=methods,
                update=update, order=dict(before=callbacks[clock:], after=callbacks[:clock]))
-    if any(e.get('surface', -1) >= 0 for e in first['entities'].values()):
+    if args.gpu:
+        cut['gpu'] = live_frame(out / 'draws.json.gz', first)
+    elif any(e.get('surface', -1) >= 0 for e in first['entities'].values()):
         world, *rows = map(json.loads, (out / 'graphics.jsonl').read_text().splitlines())
         world['meshes'] = [row for row in rows if 'vertices' in row]
         world['surfaces'] = [row for row in rows if 'atlas' in row]

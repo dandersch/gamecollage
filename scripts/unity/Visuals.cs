@@ -30,19 +30,23 @@ static class Visuals {
     static readonly Vector3[] directions = { Vector3.right, Vector3.left, Vector3.up,
         Vector3.down, Vector3.forward, Vector3.back };
 
-    public static int SurfaceId(GameObject go) {
+    public static int SurfaceId(GameObject go, bool gpu) {
         var renderer = go.GetComponent<MeshRenderer>();
         if (!renderer || !renderer.enabled) return -1;
         var mesh = go.GetComponent<MeshFilter>().sharedMesh;
         var material = renderer.sharedMaterial;
-        if (!mesh.isReadable || mesh.subMeshCount != 1 || material.mainTexture || material.shader.name != "Standard")
+        if (mesh.subMeshCount != 1 || (!gpu && (!mesh.isReadable || material.mainTexture || material.shader.name != "Standard")))
             throw new NotSupportedException("Expected a readable, untextured Standard mesh: " + go.name);
         if (!meshes.Contains(mesh)) {
-            var faces = Array.ConvertAll(mesh.normals, n => Array.FindIndex(directions, d => d == n));
-            if (faces.Length != mesh.vertexCount || Array.IndexOf(faces, -1) >= 0)
-                throw new NotSupportedException("Expected axis-aligned normals: " + mesh.name);
             meshes.Add(mesh);
-            geometry.Add(new Geometry { vertices = mesh.vertices, triangles = mesh.triangles, faces = faces });
+            // GPU capture needs only the mesh/material identity. The draw
+            // supplies the geometry even if the CPU copy has been discarded.
+            if (!gpu) {
+                var faces = Array.ConvertAll(mesh.normals, n => Array.FindIndex(directions, d => d == n));
+                if (faces.Length != mesh.vertexCount || Array.IndexOf(faces, -1) >= 0)
+                    throw new NotSupportedException("Expected axis-aligned normals: " + mesh.name);
+                geometry.Add(new Geometry { vertices = mesh.vertices, triangles = mesh.triangles, faces = faces });
+            }
         }
         int index = meshes.IndexOf(mesh);
         for (int i = 0; i < materials.Count; i++)

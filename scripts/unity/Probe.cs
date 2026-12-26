@@ -51,7 +51,8 @@ public static class Probe {
     static readonly int cut = int.Parse(Env("CUT_FRAME"));
     static readonly int extra = int.Parse(Env("CUT_EXTRA"));
     static readonly string route = Env("CUT_INPUT");
-    static readonly bool graphics = Env("CUT_GRAPHICS") == "1";
+    static readonly bool gpu = Env("CUT_GRAPHICS") == "2";
+    static readonly bool graphics = gpu || Env("CUT_GRAPHICS") == "1";
     static readonly HashSet<string> cameras = new HashSet<string>((Env("CUT_CAMERAS") ?? "").Split(','));
     static readonly HashSet<string> types = new HashSet<string>(Env("CUT_TYPES").Split(','));
     static int last = -1, frame = -1;
@@ -122,7 +123,7 @@ public static class Probe {
                 active = go.activeSelf, prefab = !go.scene.IsValid(), parent = Reference(t.parent, pending) };
             var camera = go.GetComponent<Camera>();
             if (camera) e.fov = camera.fieldOfView;
-            if (graphics) e.surface = Visuals.SurfaceId(go);
+            if (graphics) e.surface = Visuals.SurfaceId(go, gpu);
             var body = go.GetComponent<Rigidbody>();
             if (body) {
                 e.mass = body.mass; e.drag = body.drag; e.angularDrag = body.angularDrag;
@@ -197,7 +198,7 @@ public static class Probe {
                 wake = scene.tick + Mathf.FloorToInt(duration / Time.deltaTime) + 1 - (Time.frameCount - entry.Value) }));
         }
         File.WriteAllLines(Path.Combine(dir, frame == cut ? "scene.jsonl" : "extra.jsonl"), lines.ToArray());
-        if (graphics && frame == cut && extra > 0) Visuals.Capture(dir);
+        if (graphics && !gpu && frame == cut && extra > 0) Visuals.Capture(dir);
     }
 
     // A single FixedUpdate is the clock, even if Unity runs several per render.

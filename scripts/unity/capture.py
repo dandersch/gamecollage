@@ -16,6 +16,7 @@ CECIL = next(Path('/usr/lib/mono/gac/Mono.Cecil').glob('0.11*/Mono.Cecil.dll'))
 def options(archive=False):
     parser = argparse.ArgumentParser()
     parser.add_argument('--game', choices=['dont-fall', 'kapara'], default='dont-fall')
+    parser.add_argument('--gpu', action='store_true', help='use a desktop draw capture at the cut')
     if archive:
         parser.add_argument('archive', nargs='?', type=Path)
         parser.add_argument('--graphics', action='store_true', help='sample materials and reference cameras with OpenGL')
@@ -32,7 +33,8 @@ def run(*cmd, **kwargs):
     subprocess.run(cmd, check=True, **kwargs)
 
 
-def capture(recipe, archive, out, graphics):
+def capture(recipe, archive, out, graphics, gpu=False):
+    graphics = graphics or gpu
     if graphics and 'cameras' not in recipe:
         raise ValueError('This game has no graphics capture recipe')
     if not archive.exists():
@@ -76,10 +78,16 @@ def capture(recipe, archive, out, graphics):
                 for attempt in range(3 if graphics else 1):
                     directory = Path(home) / str(attempt)
                     directory.mkdir(mode=0o700)
-                    run(*display, 'timeout', '-k', '2', '60' if graphics else '20', player, '-batchmode', *flags, '-logFile', log,
+                    tracer = []
+                    if gpu and extra:
+                        if cameras[:1] != [0]:
+                            raise ValueError('GPU capture needs the cut camera first')
+                        tracer = ['python3', SRC.parent / 'slices/tracegpu.py', 'capture', '--boundary', 'read',
+                                  '--frames', '0', '--i386', directory / 'gpu', '--']
+                    run(*display, 'timeout', '-k', '2', '60' if graphics else '20', *tracer, player, '-batchmode', *flags, '-logFile', log,
                         cwd=root, stdout=subprocess.DEVNULL,
                         env=dict(HOME=directory, XDG_RUNTIME_DIR=directory, PATH='/usr/bin:/bin', CUT_DIR=directory, CUT_TYPES=types,
-                                 CUT_GRAPHICS=str(int(graphics)), CUT_CAMERAS=','.join(map(str, cameras)),
+                                 CUT_GRAPHICS='2' if gpu else str(int(graphics)), CUT_CAMERAS=','.join(map(str, cameras)),
                                  CUT_FRAME=str(recipe['frame']), CUT_SEED=str(recipe['seed']), CUT_INPUT=keys,
                                  CUT_EXTRA=str(extra), CUT_OBSERVE=recipe.get('observe', '')))
                     scene = (directory / 'scene.jsonl').read_bytes()
@@ -96,7 +104,9 @@ def capture(recipe, archive, out, graphics):
                 first = scene
                 if extra:
                     shutil.copyfile(directory / 'extra.jsonl', out / 'extra.jsonl')
-                    if graphics:
+                    if gpu:
+                        shutil.copyfile(directory / 'gpu/draws.json.gz', out / 'draws.json.gz')
+                    elif graphics:
                         shutil.copyfile(directory / 'graphics.jsonl', out / 'graphics.jsonl')
                 for tick in cameras:
                     shutil.copyfile(directory / f'camera-{tick}.png', out / f'{name}-{tick}.png')
@@ -108,4 +118,4 @@ def capture(recipe, archive, out, graphics):
 if __name__ == '__main__':
     args = options(archive=True)
     args.out.mkdir(parents=True, exist_ok=True)
-    capture(args.spec, args.archive or args.out / ('linux' + Path(args.spec['url']).suffix), args.out, args.graphics)
+    capture(args.spec, args.archive or args.out / ('linux' + Path(args.spec['url']).suffix), args.out, args.graphics, args.gpu)
