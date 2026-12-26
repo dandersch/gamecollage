@@ -81,41 +81,55 @@ Open `.cache/unity/native/site/index.html`. Keep the build private: it
 contains translated parts of the Unity player, other libraries and live
 process data. The game's MIT license doesn't cover the Unity engine.
 
-1. [The probe](../scripts/unity/Native.cs) lets the first collision warm
-   Mono's compiled callbacks. It drains the forces queued by the last
-   normal Update, then stops the process at a known simulation boundary.
-   Its entry point takes two axes, calls the game's steering and enemy
-   updates, advances Unity physics and reads the resulting poses.
-2. [The compiler](../scripts/native/sparse.py) runs that call in Unicorn,
+1. [The probe](../scripts/unity/Native.cs) runs through a collision and
+   collects the first power-up so Mono compiles both paths. It reloads the
+   seeded scene, then keeps the time, script and 3D physics phases of
+   Unity's `PlayerLoop`. Unity retains their order, coroutine queues and
+   the condition that determines how many fixed steps to run.
+2. [The checkpoint](../scripts/unity/checkpoint.c) intercepts the first
+   time update of frame 186. It checks the recursive call site in the
+   pinned player, recovers the dispatcher and root from the live process,
+   restores the time callback and stops. Each lifted frame supplies two
+   axes, advances a private clock by 20 ms and invokes the root once.
+   Unity runs physics before the game's Update queues the next forces.
+3. [The compiler](../scripts/native/sparse.py) runs that call in Unicorn,
    fetching pages on demand. It translates executed x86-64 blocks across
    Mono JIT memory, `UnityPlayer.so` and supporting libraries into one Wasm
    module. It retains the initial bytes read by those paths. The sole
    import, `host.miss`, reports missing addresses. No CIL interpreter,
    Unity API emulation or separate physics library runs in the browser.
-3. [The builder](../scripts/unity/native.py) starts with nine constant
-   inputs and a reversal that exercises a rare array copy. It then probes
-   3,000 routes ranging from short taps to long turns.
+4. [The builder](../scripts/unity/native.py) starts with nine constant
+   inputs, a reversal that exercises a rare array copy and a pickup.
+   It probes 3,000 routes ranging from short taps to long turns and sweeps
+   21 reversal timings around the pickup to test grazing contacts.
    For each missing address it runs one failing input sequence against the
    original checkpoint, expands the slice and repeats the check.
 
-For comparison, seven fresh desktop players run Unity's regular frame loop
-with the same seeded start and injected axes. They never call the custom
-step function. The switch, pivot and brake routes stay out of training.
-Chromium matched all 20 float bit patterns (position, velocity and rotation
-of both bodies) on all 1,019 ticks through each fall or the time limit.
-The enemy state differed on four of 31 extra ticks **after** a fall. The
-reference traces stay outside the HTML.
+For comparison, eight fresh desktop players run the default loop without
+the warmup, phase filter or clock shim. The switch, pivot and brake routes
+stay out of training. The checker compares 41 words per playable frame:
+three bodies' positions, velocities and rotations, the steering direction,
+Unity's frame counter, FixedUpdate, Update and LateUpdate counts, and the
+power-up's presence, position and rotation about Y. It stops at the first
+fall or the time limit. Only inputs go to the browser during verification.
 
-In a separate check, Chromium also matched all 6,824 playable ticks from
-48 randomized desktop runs. Another 1,000 fresh steering sequences ran
-for 137,446 ticks in Node without missing addresses or nonfinite poses.
-That stress test checked coverage only, not agreement with Unity.
+Chromium matched all 1,172 playable frames in those eight runs. With
+48 further randomized desktop runs and 20 nearby pickup approaches, the
+total was **10,705 exact frames across 76 runs**. An offline save at frame
+125 reproduced the remaining 25 frames, including the pickup on frame 147.
+Another 1,000 steering sequences completed 138,007 frames in Node with no
+missing addresses or nonfinite poses. That last check tested coverage only.
 
-The entry point, choice of callbacks, camera and end conditions are still
-game-specific. This cut uses a single simulation thread and a procedural
-view. It excludes the full player loop, later waves, original rendering
-and audio. Unseen paths can still stop the cut or read data the training
-runs missed. This is a test of one warmed call, not a general Unity loader.
+The playable cut runs at 50 Hz. In a separate timing experiment, cycling
+Unity's capture interval through 10, 30, 20 and 40 ms produced 96 frames
+with 120 physics steps. Wasm matched the desktop player on all 96 frames,
+including 24 with zero fixed steps and 48 with two.
+
+This is a single-threaded simulation slice of one Linux Unity version.
+The menu hook, input axes, object observations, camera and end conditions
+are game-specific. The procedural view excludes Unity's rendering and
+audio. New JIT compilation, later waves and unobserved branches can still
+stop the cut or read data the training runs missed.
 
 ## What crosses the engine boundary in the managed cuts
 

@@ -7,9 +7,9 @@ return without reloading.
 ## Extract a moment from a Unity release
 
 [Lift Don't Fall's native simulation](docs/unity.md#lift-the-native-simulation).
-Keep the blue ball on the island for three seconds. The browser runs the
-game's compiled steering, enemy AI and Unity's own physics in WebAssembly.
-This experiment uses a game-specific entry point and procedural graphics.
+Keep the blue ball on the island for three seconds. Unity's native frame
+loop runs in WebAssembly and schedules the game's scripts, coroutines and
+3D physics. The cut uses game-specific controls and procedural graphics.
 
 [Play Kapara and Don't Fall in one offline HTML file](docs/unity.md). Start
 mid-slalom, press **F1** to jump into an arena duel, then return to the
