@@ -1,6 +1,6 @@
 // Compile one interval into a seekable list of WebGL operations. Bindings
 // are resolved in order: the same desktop name can acquire new contents.
-export function replay(gl, frame, blobs, linkProgram) {
+export function replay(gl, frame, blobs, linkProgram, batches = new Map()) {
   gl.getExtension('EXT_color_buffer_float');
   const ops = [], draws = [], cleanup = [];
   const textures = new Map(), samplers = new Map(), buffers = new Map(), programs = new Map();
@@ -157,12 +157,12 @@ export function replay(gl, frame, blobs, linkProgram) {
   // SwiftShader loses depth precision when clipping very long triangles
   // across the eye. Clip the original vertex shader's outputs in double
   // precision before perspective division, including all smooth varyings.
-  function clip(p, indices, count) {
+  function clip(p, indices, count, scratch) {
     const ids = indices === null ? null : new Uint32Array(blobs[indices].buffer);
     const vertices = ids ? ids.reduce((n, v) => Math.max(n, v + 1), 0) : count;
     const stride = p.layout.reduce((n, [width]) => n + width, 0);
     const data = new Float32Array(stride * vertices);
-    const tf = gl.createBuffer();
+    const tf = scratch.tf ??= own('Buffer');
     gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, tf);
     gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, data.byteLength, gl.STREAM_READ);
     gl.enable(gl.RASTERIZER_DISCARD);
@@ -171,7 +171,7 @@ export function replay(gl, frame, blobs, linkProgram) {
     gl.endTransformFeedback();
     gl.disable(gl.RASTERIZER_DISCARD);
     gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER, 0, data);
-    gl.deleteBuffer(tf);
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null);
     if (!data.some((v, i) => i % stride === 3 && v < 0)) return null;
     const output = [];
     for (let i = 0; i + 2 < count; i += 3) {
@@ -199,10 +199,10 @@ export function replay(gl, frame, blobs, linkProgram) {
       p.relay = shader([[gl.VERTEX_SHADER, `${declarations}\nvoid main(){${assignments}}`],
         p.stages.find(([type]) => type === gl.FRAGMENT_SHADER)]);
     }
-    const vao = own('VertexArray');
+    const vao = scratch.vao ??= own('VertexArray');
     gl.bindVertexArray(vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, own('Buffer'));
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(output), gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, scratch.buffer ??= own('Buffer'));
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(output), gl.STREAM_DRAW);
     let offset = 0;
     p.layout.forEach(([width], i) => {
       gl.enableVertexAttribArray(i);
@@ -211,7 +211,9 @@ export function replay(gl, frame, blobs, linkProgram) {
     });
     return { vao, count: output.length / stride };
   }
-  function draw(needsClip, id, mode, count, instances, indices, attributes, values) {
+  function draw(command) {
+    const [, id, mode, count, instances, indices, attributes, captured] = command;
+    const batch = batches.get(command), needsClip = large.has(command);
     if (!id && !programs.has(0)) program(0);
     const p = programs.get(id);
     const vao = own('VertexArray'), constants = [];
@@ -226,7 +228,7 @@ export function replay(gl, frame, blobs, linkProgram) {
       }
     }
     if (indices !== null) buffer(gl.ELEMENT_ARRAY_BUFFER, indices);
-    function bind({ handle, uniforms }) {
+    function bind({ handle, uniforms }, values) {
       gl.useProgram(handle);
       for (const { name, loc, type } of uniforms) {
         const v = values[name];
@@ -244,19 +246,23 @@ export function replay(gl, frame, blobs, linkProgram) {
         }
       }
     }
+    const scratch = {};
     let clipped;
-    ops.push(() => {
-      bind(p);
+    function submit(values) {
+      bind(p, values);
       gl.bindVertexArray(vao);
       for (const [i, v] of constants) gl.vertexAttrib4fv(i, v);
-      if (needsClip && p.layout && clipped === undefined) clipped = clip(p, indices, count);
+      if (needsClip && p.layout && (batch || clipped === undefined)) clipped = clip(p, indices, count, scratch);
       if (clipped) {
-        bind(p.relay);
+        bind(p.relay, values);
         gl.bindVertexArray(clipped.vao);
         gl.drawArrays(mode, 0, clipped.count);
       } else if (indices === null) gl.drawArraysInstanced(mode, 0, count, instances);
       else gl.drawElementsInstanced(mode, count, gl.UNSIGNED_INT, 0, instances);
-    });
+    }
+    // A captured draw is also a template: live culling may produce zero,
+    // one or many submissions without rebuilding any driver resources.
+    ops.push(batch ? () => batch(submit) : () => submit(captured));
     draws.push({ end: ops.length, target: current, program: id });
   }
   function clear(bits, rgba, [depth], stencil) {
@@ -336,7 +342,7 @@ export function replay(gl, frame, blobs, linkProgram) {
         case 'link': program(...args); break;
         case 'texture': texture(...args); break;
         case 'target': target(...args); break;
-        case 'draw': draw(large.has(command), ...args); break;
+        case 'draw': draw(command); break;
         case 'clear': ops.push(() => clear(...args)); break;
         case 'state': ops.push(() => state(...args)); break;
         case 'blit': blit(...args); break;
