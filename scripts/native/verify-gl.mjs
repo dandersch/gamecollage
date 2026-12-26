@@ -48,10 +48,11 @@ try {
       for (let j = 0; j < actual.length; j++) {
         if (j % 4 !== 3) error += Math.abs(actual[j] - reference[j]);
       }
-      // Filtering, mip generation and triangle edges differ between drivers.
+      // Allow filtering and edge differences, but catch the glossy rail
+      // getting darkened by the texture (2.7 levels across the image).
       const mean = error / (actual.length / 4 * 3);
       console.log(`${id} branch ${i}: mean absolute RGB error ${mean.toFixed(3)} / 255`);
-      if (mean > 3) throw Error("WebGL frame differs from the native reference");
+      if (mean > 1) throw Error("WebGL frame differs from the native reference");
       checked++;
     }
   }

@@ -118,6 +118,7 @@ void gpu_snapshot(void) {
     fprintf(f, "],\"depth\":%d,\"blend\":[%d,%d],\"face\":%d,\"winding\":%d,",
             integer(GL_DEPTH_FUNC), integer(GL_BLEND_SRC), integer(GL_BLEND_DST),
             integer(GL_CULL_FACE_MODE), integer(GL_FRONT_FACE));
+    fprintf(f, "\"separateSpecular\":%d,", integer(GL_LIGHT_MODEL_COLOR_CONTROL) == GL_SEPARATE_SPECULAR_COLOR);
     GLfloat a[16];
     glGetFloatv(GL_MODELVIEW_MATRIX, a); vector(f, "model", a, 16);
     glGetFloatv(GL_PROJECTION_MATRIX, a); vector(f, "projection", a, 16);

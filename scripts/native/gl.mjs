@@ -63,13 +63,14 @@ export function graphics(initial, data, gl, heap) {
       layout(location=2) in vec2 uv;
       layout(location=3) in vec4 color;
       uniform mat4 model, projection, textureMatrix;
-      uniform bool lit, sphere;
+      uniform bool lit, sphere, separateSpecular;
       uniform vec4 diffuse, point;
       uniform vec2 pointRange;
       uniform vec3 ambient, specular;
       uniform float shininess;
       uniform vec3 direction[3], lightColor[3], highlight[3];
       out vec4 tint;
+      out vec3 shine;
       out vec2 coords;
       void main() {
         vec4 eye = model * position;
@@ -85,6 +86,7 @@ export function graphics(initial, data, gl, heap) {
         }
         coords = (textureMatrix * vec4(st, 0, 1)).xy;
         tint = color;
+        shine = vec3(0);
         if (lit) {
           vec3 rgb = ambient;
           for (int i = 0; i < 3; i++) {
@@ -93,14 +95,19 @@ export function graphics(initial, data, gl, heap) {
             if (lambert > 0.0) {
               vec3 h = normalize(l + vec3(0,0,1));
               float f = shininess == 0.0 ? 1.0 : pow(max(0.0, dot(n, h)), shininess);
-              rgb += diffuse.rgb * lightColor[i] * lambert + specular * highlight[i] * f;
+              rgb += diffuse.rgb * lightColor[i] * lambert;
+              shine += specular * highlight[i] * f;
             }
           }
+          // In separate mode, the texture modulates only the primary color.
+          if (!separateSpecular) { rgb += shine; shine = vec3(0); }
+          shine = clamp(shine, 0.0, 1.0);
           tint = vec4(clamp(rgb, 0.0, 1.0), diffuse.a);
         }
       }`);
     shader(gl.FRAGMENT_SHADER, `
       in vec4 tint;
+      in vec3 shine;
       in vec2 coords;
       uniform sampler2D image;
       uniform bool textured, sprite;
@@ -108,6 +115,7 @@ export function graphics(initial, data, gl, heap) {
       void main() {
         frag = tint;
         if (textured) frag *= texture(image, sprite ? gl_PointCoord : coords);
+        frag.rgb += shine;
       }`);
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
@@ -119,6 +127,7 @@ export function graphics(initial, data, gl, heap) {
         u[key] = gl.getUniformLocation(program, key);
       }
     }
+    gl.uniform1i(u.separateSpecular, s.separateSpecular);
     gl.bindVertexArray(gl.createVertexArray());
     for (const cap of direct) enable(cap, enabled.has(cap));
     gl.clearColor(...s.clear);
