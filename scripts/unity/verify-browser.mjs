@@ -75,6 +75,9 @@ try {
   for (const name of Object.keys(routes)) compare(name);
   compare(extra.route, extra.offset);
 
+  browser('keydown', 'w');
+  browser('wait', '--fn', 'sceneState.position.z > 0.1');
+  browser('keyup', 'w');
   browser('click', '#cuts button:nth-child(2)');
   browser('click', '#play');
   browser('wait', '--fn', 'sceneState.wave === 2');

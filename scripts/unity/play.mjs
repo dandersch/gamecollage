@@ -111,17 +111,22 @@ export async function play(cut, wasmBinary, save) {
     };
     button.onlostpointercapture = event => { held.delete(event.pointerId); mask(); };
   }
+  function keyCode({code, key}) {
+    if (code) return code;
+    if (key === ' ') return 'Space';
+    return key.length === 1 ? 'Key' + key.toUpperCase() : key;
+  }
   window.addEventListener('keydown', event => {
     if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return;
-    const bit = masks[event.code];
-    if (bit) { resume(); held.set(event.code, bit); mask(); }
-    else if (event.code === 'Space') running ? pause() : resume();
-    else if (event.code === 'KeyR') select(start);
-    else if (event.code === 'KeyM') $('#save').click();
+    const code = keyCode(event), bit = masks[code];
+    if (bit) { resume(); held.set(code, bit); mask(); }
+    else if (code === 'Space') running ? pause() : resume();
+    else if (code === 'KeyR') select(start);
+    else if (code === 'KeyM') $('#save').click();
     else return;
     event.preventDefault();
   });
-  window.addEventListener('keyup', event => { held.delete(event.code); mask(); });
+  window.addEventListener('keyup', event => { held.delete(keyCode(event)); mask(); });
   window.addEventListener('blur', pause);
   window.addEventListener('resize', refresh);
   select(starts.at(cut.saved ? -1 : 0));
