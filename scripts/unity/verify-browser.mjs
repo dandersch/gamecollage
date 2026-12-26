@@ -142,41 +142,64 @@ function arena() {
 }
 
 function native(offset = 0) {
-  const refs = JSON.parse(read('../../.cache/unity/native/references.json'));
-  let steps = 0;
+  const refs = JSON.parse(readFileSync(process.argv[3] ?? new URL('../../.cache/unity/native/references.json', import.meta.url)));
+  let steps = 0, handoffs = 0;
   for (const [name, {keys, states}] of Object.entries(refs)) {
-    if (offset && name !== 'reverse') continue;
-    const rows = JSON.parse(browser('eval', `(() => {
-      const game = openCut(), rows = [];
+    if (offset && name !== 'wave') continue;
+    const {rows, wakes} = JSON.parse(browser('eval', `(() => {
+      const game = openCut(), rows = [], previous = game.wakes.value;
       for (const c of '${keys.slice(offset)}') {
         const frame = game.step(c.charCodeAt(0) - 48);
         if (!frame) throw Error(game.state.over);
         rows.push([...new Uint32Array(frame.buffer, frame.byteOffset + 8, frame.length - 2)]);
         if (game.state.over) break;
       }
-      return rows;
+      return {rows, wakes:game.wakes.value - previous};
     })()`));
     const fall = states.findIndex(words => new Float32Array(new Uint32Array(words).buffer)[1] < -.1);
     const end = fall < 0 ? states.length : fall + 1;
     assert.deepEqual(rows, states.slice(offset, end), name);
+    assert.ok(wakes > 0, `${name}: worker never ran`);
+    handoffs += wakes;
     steps += rows.length;
   }
-  console.log(`native Unity from ${offset}: ${steps} exact browser steps`);
+  assert.ok(steps > 0);
+  console.log(`native Unity from ${offset}: ${steps} exact browser steps, ${handoffs} completed worker handoffs`);
   if (offset) {
     const branch = key => JSON.parse(browser('eval', `(() => {
       const game = openCut();
       for (let i = 0; i < 30; i++) game.step(${key});
-      return game.state.entities.player.position;
+      return game.state.entities[0].position;
     })()`));
     const forward = branch(5);
     assert.deepEqual(forward, branch(5));
     assert.notDeepEqual(forward, branch(10));
   } else {
-    // A nonzero input history catches restores that only advance the clock.
-    browser('keydown', 's');
-    browser('wait', '--fn', 'sceneState.tick >= 20');
+    const before = state();
+    const image = () => browser('eval', 'openCut().render(320,200)');
+    const lit = image();
+    browser('click', '#look');
+    assert.equal(browser('get', 'text', '#look').trim(), 'Unity light');
+    assert.notEqual(image(), lit);
+    browser('click', '#look');
+    assert.equal(image(), lit);
+    assert.deepEqual(state(), before);
+    // Restoring the second wave requires the worker and the spawn history.
+    browser('click', '#cuts button:nth-child(2)');
+    assert.ok(state().wakes > 0);
+    const wave = JSON.parse(browser('eval', `(() => {
+      const game = openCut(), player = game.state.entities[0];
+      const rivals = Object.values(game.state.entities).filter(e => e.active && !e.controlled &&
+        Math.abs(e.radius - player.radius) < .01).length;
+      const initial = player.radius;
+      while (!game.state.over) game.step(4);
+      return {rivals, enlarged:player.radius > 2*initial, tick:game.state.tick};
+    })()`));
+    assert.deepEqual(wave, {rivals:2, enlarged:true, tick:refs.giant.keys.length});
+    browser('click', '#play');
+    browser('wait', '--fn', 'sceneState.tick >= 250');
     browser('press', 'Space');
-    browser('keyup', 's');
+    assert.ok(state().tick <= refs.wave.keys.length - 30);
   }
 }
 
