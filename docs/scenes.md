@@ -68,6 +68,12 @@ Use **,** and **.** to step a frame at a time. **Play from here** replaces
 the future with your new inputs. **Save moment** leaves the timeline intact
 and exports the selected frame, even if the original run ended in a loss.
 
+To edit a pair, pause each game at the frame you want, then choose **Save
+moment → Save both games**. The active game opens first. Press **F1** in the
+download to start the other game at its own selected frame. If one game
+has ended, rewind it first. You can also save just the current game with
+**M** and leave out the other module entirely.
+
 The timeline records each observation locally and takes a sparse memory
 checkpoint every 45 frames. Dragging previews the observation. Playing or
 saving restores the nearest checkpoint and runs the intervening steps

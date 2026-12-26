@@ -164,6 +164,7 @@ export async function mount(data, save, restore) {
     held.clear(); mask(); refresh();
   }
   function select(snapshot) {
+    $('#export').hidePopover();
     if (game) game.dispose();
     slot.start = start = snapshot;
     slot.game = game = restore({...cut, snapshot}, sound.bind(null, slot));
@@ -187,6 +188,7 @@ export async function mount(data, save, restore) {
   }
   function switchTo(next) {
     // Park the live PhysX scene, including its warm contact caches.
+    $('#export').hidePopover();
     slot = next;
     ({cut, game, start} = slot);
     racing = cut.game === 'kapara';
@@ -234,6 +236,7 @@ export async function mount(data, save, restore) {
   }
   function resume(watch = false) {
     if (running || game.repairing) return;
+    $('#export').hidePopover();
     if (game.state.over) select(start);
     // Restoring the selected frame must not consume play time.
     game.materialize?.();
@@ -301,6 +304,7 @@ export async function mount(data, save, restore) {
   $('#watch').onclick = () => resume(true);
   $('#takeover').onclick = () => { game.watching = false; refresh(); };
   function seek(tick) {
+    $('#export').hidePopover();
     game.seek(tick);
     refresh();
   }
@@ -310,9 +314,33 @@ export async function mount(data, save, restore) {
   $('#next').onclick = () => seek(game.state.tick + 1);
   $('#pause').onclick = pause;
   $('#retry').onclick = () => select(start);
-  $('#save').onclick = async () => {
+  async function capture({cut, game, start}) {
+    // The second game may not have been opened yet. Snapshot its selected
+    // starting point without disturbing the current view or either timeline.
+    game ??= restore({...cut, snapshot:start});
+    return {...cut, saved:game.freeze ? await game.freeze() : game.state};
+  }
+  async function download(both) {
+    if ($('#save').disabled) return;
+    $('#export').hidePopover();
     pause();
-    save({...cut, saved:game.freeze ? await game.freeze() : game.state});
+    if (both) save(await Promise.all([slot, slots.find(s => s !== slot)].map(capture)));
+    else save(await capture(slot));
+  }
+  $('#single').onclick = () => download(false);
+  $('#pair').onclick = () => download(true);
+  $('#save').onclick = () => {
+    if (slots.length === 1 || !game.freeze || window.Clip) return download(false);
+    pause();
+    const other = slots.find(s => s !== slot);
+    const current = `${$('h1').textContent} · ${game.state.tick}`;
+    const name = $('#swap span').textContent;
+    $('#single small').textContent = `${$('h1').textContent} · Frame ${game.state.tick}`;
+    $('#pair').disabled = !!other.game?.state.over || !!other.game?.repairing;
+    $('#pair small').textContent = other.game?.state.over ? `Rewind ${name} first` :
+      other.game?.repairing ? `Waiting for ${name} to rebuild` :
+      `${current}  /  ${name} · ${other.game?.state.tick ?? other.start.tick}`;
+    $('#export').showPopover({source:$('#save')});
   };
   if (window.Clip) {
     window.saveMoment = () => $('#save').click();
@@ -341,7 +369,7 @@ export async function mount(data, save, restore) {
     else if (code === 'F1' && slots.length > 1) $('#swap').click();
     else if (code === 'Space' || (squash && code === 'KeyP')) running ? pause() : resume();
     else if (code === 'KeyR') select(start);
-    else if (code === 'KeyM') $('#save').click();
+    else if (code === 'KeyM') download(false);
     else return;
     event.preventDefault();
   });

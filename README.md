@@ -9,15 +9,16 @@ return without reloading.
 [Choose a frame in a compiled Linux game](docs/scenes.md) and export one
 or two moments as a single offline HTML file. Jump into a 30-second Godot
 encounter, switch to a Unity duel and return to the same jump. Both games
-run translated machine code, including their own physics workers. **M**
-saves a playable checkpoint of just the active game.
+run translated machine code, including their own physics workers. Rewind
+each timeline independently and choose **Save moment → Save both games**
+to export both starts. **M** saves just the active game.
 
 ## Extract a moment from a Unity release
 
 [Pair Bowling 3D with Don't Fall](docs/unity.md#pair-two-native-unity-versions).
 Steer at any point in a throw, press **F1** to switch from Unity 6 to Unity
 2022, then return to the same throw. Both Linux games run their own lifted
-frame loop and physics. Saving a moment keeps only the active game.
+frame loop and physics.
 
 [Lift Don't Fall's native simulation](docs/unity.md#lift-the-native-simulation).
 Keep the marked ball on the island for seven seconds or start in wave two.

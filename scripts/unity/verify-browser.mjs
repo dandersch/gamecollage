@@ -360,7 +360,8 @@ function runner() {
 }
 
 const save = new URL(`../../.cache/unity/verify-${process.pid}.html`, import.meta.url);
-let first;
+const pair = new URL(`pair-${process.pid}.html`, save);
+let first, other;
 try {
   browser('open', process.argv[2] ?? new URL('../../.cache/unity/site/index.html', import.meta.url).href);
   browser('set', 'viewport', '1024', '640', '2');
@@ -375,7 +376,7 @@ try {
     browser('press', 'F1');
     assert.notEqual(state().scene, first);
     check[state().scene]();
-    const other = state();
+    other = state();
     browser('click', '#swap');
     assert.deepEqual(state(), paused);
     browser('press', 'F1');
@@ -383,7 +384,22 @@ try {
     browser('press', 'F1');
   }
   const graphics = browser('is', 'visible', '#look');
-  browser('download', '#save', fileURLToPath(save));
+  if (other && ['native', 'bowling', 'squash'].includes(first)) {
+    browser('click', '#save');
+    browser('download', '#pair', fileURLToPath(pair));
+    browser('set', 'offline', 'on');
+    browser('open', pair.href);
+    browser('wait', '--fn', '!!window.sceneState');
+    assert.deepEqual(state(), {...paused, atCut:true});
+    browser('press', 'F1');
+    assert.deepEqual(state(), {...other, atCut:true});
+    check[other.scene](other.tick);
+    browser('press', 'F1');
+    assert.deepEqual(state(), {...paused, atCut:true});
+    console.log(`offline pair: ${first} at ${paused.tick}, ${other.scene} at ${other.tick}`);
+    browser('click', '#save');
+    browser('download', '#single', fileURLToPath(save));
+  } else browser('download', '#save', fileURLToPath(save));
   browser('set', 'offline', 'on');
   browser('open', save.href);
   browser('wait', '--fn', '!!window.sceneState');
@@ -407,6 +423,7 @@ try {
   }
   console.log(`offline ${first} at tick ${paused.tick}: divergent branches`);
 } finally {
+  rmSync(pair, {force:true});
   rmSync(save, {force:true});
   browser('close');
 }
