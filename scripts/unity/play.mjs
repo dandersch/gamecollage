@@ -1,13 +1,10 @@
-import PhysX from 'physx-js-webidl';
 import {WebGLRenderer} from 'three';
-import {createPhysics} from './physics.mjs';
-import {restore} from './runtime.mjs';
 import {view} from './view.mjs';
 import {runner} from './runner.mjs';
 import {capturedView} from './graphics.mjs';
 import {gpuView} from './gpu.mjs';
 
-export async function play(data, wasmBinary, save) {
+export async function mount(data, save, restore) {
   const $ = selector => document.querySelector(selector);
   const keys = [...document.querySelectorAll('[data-bit]')];
   const masks = {KeyD:1, KeyA:2, KeyW:4, KeyS:8, ArrowRight:1, ArrowLeft:2, ArrowUp:4, ArrowDown:8};
@@ -19,7 +16,6 @@ export async function play(data, wasmBinary, save) {
     star.setAttribute('opacity', .25 + i%5*.13);
     $('#stars').append(star);
   }
-  const physics = createPhysics(await PhysX({wasmBinary, locateFile: name => name}));
   let canvas = $('canvas');
   const renderer = new WebGLRenderer({canvas, alpha:true, antialias:true});
   const slots = [data].flat().map(cut => ({cut, start:cut.saved ?? cut.snapshot}));
@@ -56,6 +52,9 @@ export async function play(data, wasmBinary, save) {
       $('#number').textContent = info.score.toFixed(0);
       hint = state.over === 'won' ? 'Course complete!' : state.over ? `Run ended at ${info.score.toFixed(0)}` :
         start === cut.extra ? 'Drift left, then tap right at the bend.' : 'Tap left or right to slip through the gaps.';
+    } else if (cut.game === 'native') {
+      $('#number').textContent = ((cut.ticks - state.tick) * state.dt).toFixed(2);
+      hint = state.over || 'Keep the blue ball on the island for three seconds.';
     } else {
       const fields = player.scripts.PlayerController;
       info.wave = state.entities[fields.spawnManager].scripts.SpawnManager.WaveNumber;
@@ -95,7 +94,7 @@ export async function play(data, wasmBinary, save) {
   function select(snapshot) {
     if (game) game.dispose();
     slot.start = start = snapshot;
-    slot.game = game = restore({...cut, snapshot}, physics, sound);
+    slot.game = game = restore({...cut, snapshot}, sound);
     for (const button of $('#cuts').children) button.setAttribute('aria-pressed', cut[button.dataset.start] === start);
     pause();
   }
@@ -122,14 +121,14 @@ export async function play(data, wasmBinary, save) {
     $('h1').innerHTML = racing ? 'Kap<em>ara</em>' : "Don't <em>Fall</em>";
     document.title = (racing ? 'Kapara' : "Don't Fall") + ' · Game collage';
     canvas.setAttribute('aria-label', racing ? 'Obstacle course' : 'Three-dimensional arena');
-    $('.wave span').textContent = racing ? 'SCORE' : 'WAVE';
+    $('.wave span').textContent = racing ? 'SCORE' : cut.game === 'native' ? 'SECONDS LEFT' : 'WAVE';
     $('output').hidden = racing;
     $('#swap').hidden = slots.length === 1;
     $('#swap span').textContent = racing ? "Don't Fall" : 'Kapara';
     $('.keys span').textContent = racing ? 'Steer' : 'Turn';
     $('.keys div:last-child').hidden = racing;
     $('#cuts').replaceChildren();
-    for (const [name, label] of [['snapshot', racing ? 'First gates' : 'First clash'],
+    for (const [name, label] of [['snapshot', racing ? 'First gates' : cut.game === 'native' ? 'Native · Second hit' : 'First clash'],
       ['extra', racing ? 'Slalom' : 'Power play'], ['saved', 'Saved']]) {
       if (!cut[name]) continue;
       const button = document.createElement('button');
@@ -225,7 +224,7 @@ export async function play(data, wasmBinary, save) {
   requestAnimationFrame(frame);
   // Same solver and module as play, in a separate scene for reference checks.
   window.openCut = (snapshot = start) => {
-    const test = restore({...cut, snapshot}, physics);
+    const test = restore({...cut, snapshot});
     if (slot.original) test.render = (w, h) => {
       if (!slot.draw.canvas) renderer.setSize(w, h, false);
       slot.draw(test.state, w/h);

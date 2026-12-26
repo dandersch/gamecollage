@@ -136,8 +136,8 @@ export function view(renderer, initial) {
         arrow.position.set(x, y + radius + .7, -z); arrow.visible = !state.over;
       }
     }
-    const stations = objects.find(e => e.scripts.ShootingBall).scripts.ShootingBall;
-    const index = stations.rayStation.findIndex(id => entities[id].active);
+    const stations = objects.find(e => e.scripts.ShootingBall)?.scripts.ShootingBall;
+    const index = stations?.rayStation.findIndex(id => entities[id].active) ?? -1;
     warning.visible = index >= 0;
     if (warning.visible) {
       const e = entities[stations.shootingBall[index]];

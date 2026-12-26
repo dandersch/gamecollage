@@ -136,14 +136,18 @@ def bundle(args):
     if args.pair:
         other = OUT if args.game == 'kapara' else OUT / 'kapara'
         data = '[' + data + ',' + (other / 'cut.json').read_text() + ']'
+    package(out, data, 'managed.mjs', OUT / 'deps/node_modules/physx-js-webidl/physx-js-webidl.wasm')
+
+
+def package(out, data, entry, wasm):
     deps = OUT / 'deps/node_modules'
-    run(deps / '.bin/esbuild', SRC / 'play.mjs', '--bundle', '--format=esm', '--minify',
+    run(deps / '.bin/esbuild', SRC / entry, '--bundle', '--format=esm', '--minify',
         f'--outfile={out}/play.js', env=dict(os.environ, NODE_PATH=str(deps)))
     site = out / 'site'
     site.mkdir(exist_ok=True)
     page = (SRC / 'index.html').read_text()
     page = page.replace('__BUNDLE__', pack(out / 'play.js'))
-    page = page.replace('__WASM__', pack(deps / 'physx-js-webidl/physx-js-webidl.wasm'))
+    page = page.replace('__WASM__', pack(wasm))
     page = page.replace('__CREDITS__', (SRC / 'licenses.txt').read_text())
     page = page.replace('__CUT__', data.replace('<', r'\u003c'))
     (site / 'index.html').write_text(page)

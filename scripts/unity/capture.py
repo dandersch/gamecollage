@@ -33,24 +33,28 @@ def run(*cmd, **kwargs):
     subprocess.run(cmd, check=True, **kwargs)
 
 
-def capture(recipe, archive, out, graphics, gpu=False):
-    graphics = graphics or gpu
-    if graphics and 'cameras' not in recipe:
-        raise ValueError('This game has no graphics capture recipe')
+def unpack(recipe, archive, root):
     if not archive.exists():
         run('curl', '-fL', recipe['url'], '-o', archive)
     if hashlib.sha256(archive.read_bytes()).hexdigest() != recipe['sha256']:
         raise ValueError(f'Wrong player archive: {archive}')
+    if zipfile.is_zipfile(archive):
+        with zipfile.ZipFile(archive) as game:
+            game.extractall(root)
+    else:
+        run('unar', '-quiet', '-no-directory', '-output-directory', root, archive)
+    player = root / recipe['player']
+    player.chmod(0o700)
+    return player, root / (player.stem + '_Data/Managed')
+
+
+def capture(recipe, archive, out, graphics, gpu=False):
+    graphics = graphics or gpu
+    if graphics and 'cameras' not in recipe:
+        raise ValueError('This game has no graphics capture recipe')
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         root = Path(tmp)
-        if zipfile.is_zipfile(archive):
-            with zipfile.ZipFile(archive) as game:
-                game.extractall(root)
-        else:
-            run('unar', '-quiet', '-no-directory', '-output-directory', root, archive)
-        player = root / recipe['player']
-        player.chmod(0o700)
-        lib = root / (player.stem + '_Data/Managed')
+        player, lib = unpack(recipe, archive, root)
         dll = 'Assembly-CSharp.dll'
         shutil.move(lib / dll, out / dll)
         types = ','.join(recipe['scripts'])

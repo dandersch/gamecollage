@@ -1,5 +1,5 @@
-// The page only gets input masks. Compare the independent PhysX simulation
-// here, outside the browser; native traces never go into the offline file.
+// The page only gets input masks. Compare the simulation here, outside
+// the browser; native traces never go into the offline file.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {readFileSync, rmSync} from 'node:fs';
@@ -141,6 +141,44 @@ function arena() {
   browser('press', 'Space');
 }
 
+function native(offset = 0) {
+  const refs = JSON.parse(read('../../.cache/unity/native/references.json'));
+  let steps = 0;
+  for (const [name, {keys, states}] of Object.entries(refs)) {
+    if (offset && name !== 'reverse') continue;
+    const rows = JSON.parse(browser('eval', `(() => {
+      const game = openCut(), rows = [];
+      for (const c of '${keys.slice(offset)}') {
+        const frame = game.step(c.charCodeAt(0) - 48);
+        rows.push([...new Uint32Array(frame.buffer, frame.byteOffset + 8, 20)]);
+        if (game.state.over) break;
+      }
+      return rows;
+    })()`));
+    const fall = states.findIndex(words => new Float32Array(new Uint32Array(words).buffer)[1] < -.1);
+    const end = fall < 0 ? states.length : fall + 1;
+    assert.deepEqual(rows, states.slice(offset, end), name);
+    steps += rows.length;
+  }
+  console.log(`native Unity from ${offset}: ${steps} exact browser steps`);
+  if (offset) {
+    const branch = key => JSON.parse(browser('eval', `(() => {
+      const game = openCut();
+      for (let i = 0; i < 30; i++) game.step(${key});
+      return game.state.entities.player.position;
+    })()`));
+    const forward = branch(5);
+    assert.deepEqual(forward, branch(5));
+    assert.notDeepEqual(forward, branch(10));
+  } else {
+    // A nonzero input history catches restores that only advance the clock.
+    browser('keydown', 's');
+    browser('wait', '--fn', 'sceneState.tick >= 20');
+    browser('press', 'Space');
+    browser('keyup', 's');
+  }
+}
+
 function runner() {
   const cut = JSON.parse(read('../../.cache/unity/kapara/cut.json'));
   if (cut.graphics || cut.gpu) {
@@ -169,7 +207,7 @@ try {
   browser('set', 'viewport', '1024', '640', '2');
   browser('wait', '--fn', '!!window.sceneState');
   const first = state().scene;
-  const check = {'dont-fall':arena, kapara:runner};
+  const check = {'dont-fall':arena, kapara:runner, native};
   check[first]();
   const paused = state();
   assert.equal(paused.running, false);
@@ -193,7 +231,9 @@ try {
   assert.deepEqual(state(), {...paused, atCut: true});
   assert.equal(browser('is', 'visible', '#swap').trim(), 'false');
   assert.equal(browser('is', 'visible', '#look'), graphics);
-  if (first === 'kapara') {
+  if (first === 'native') {
+    native(paused.tick);
+  } else if (first === 'kapara') {
     assert.ok(paused.tick < 652, 'save before the two native input paths split');
     for (const name of ['finish','drift']) compareRun(name, paused.tick, 'saved');
   } else {
