@@ -50,7 +50,7 @@ def slice_image(image, tags, text_start, text_end):
 
 def compile_slice(program, state, work, out, sound_root):
     tags = (work / 'coverage.bin').read_bytes()
-    hits, keep = program.closure(tags)
+    hits, keep = program.closure(tags, set(json.loads((work / 'traps.json').read_text())))
     base = program.data_base
     # A driver can add hundreds of MiB to a capture. Read only the chosen
     # ranges here and leave room for independent full replays in Node.

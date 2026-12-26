@@ -48,7 +48,7 @@ def decode(binary):
     # objdump resolves PC-relative address materialization. A load can
     # instead reference a GOT slot relocated by the Linux dynamic loader.
     relative = relocations(binary)
-    references, exits, code = {}, {}, {}
+    references, exits, code, calls = {}, {}, {}, set()
     for line in text.split('Disassembly of section .text:')[1].splitlines():
         match = re.match(r'\s*([0-9a-f]+):\s+([0-9a-f]+)\s+(\S+)(?:\s+(\S+))?', line)
         if not match:
@@ -63,12 +63,14 @@ def decode(binary):
         elif op in ('jal', 'jalr'):
             exits[pc] = [int(args[1], 16)] if op == 'jal' else []
             if args[0] != 'x0':
+                if op == 'jal':
+                    calls.add(pc)
                 exits[pc].append(after)
         ref = re.search(r'# ([0-9a-f]+) ', line)
         if ref and op in ('addi', 'ld'):
             p = int(ref[1], 16)
             references[pc] = relative.get(p, 0) if op == 'ld' else p
-    return code, after, imports(text), exits, references
+    return code, after, imports(text), exits, references, calls
 
 
 def value(operand):

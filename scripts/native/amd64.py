@@ -83,18 +83,20 @@ def decode(binary):
         raise ValueError('Expected an x86-64 executable')
     relative = relocations(binary)
     start, data = section(binary, '.text')
-    code, exits, references = {}, {}, {}
+    code, exits, references, calls = {}, {}, {}, set()
     for i in Decoder(64, data, ip=start):
         pc = i.ip
         code[pc] = i
         if i.flow_control != Flow.NEXT:
             exits[pc] = [i.near_branch_target] if i.op0_kind == Kind.NEAR_BRANCH64 else []
+            if i.flow_control == Flow.CALL and exits[pc]:
+                calls.add(pc)
             if i.flow_control in (Flow.CALL, Flow.INDIRECT_CALL, Flow.CONDITIONAL_BRANCH):
                 exits[pc].append(i.next_ip)
         if i.is_ip_rel_memory_operand:
             addr = i.ip_rel_memory_address
             references[pc] = addr if i.mnemonic == M.LEA else relative.get(addr, 0)
-    return code, start + len(data), imports(text), exits, references
+    return code, start + len(data), imports(text), exits, references, calls
 
 
 def live_flags(program):

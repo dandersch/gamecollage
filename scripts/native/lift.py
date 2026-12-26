@@ -41,7 +41,7 @@ class Program:
         for lo, hi, dst in regions:
             if lo <= base < hi:
                 self.data_base = dst + base - lo
-        code, self.end, self.imports, exits, references = isa.decode(binary)
+        code, self.end, self.imports, exits, references, calls = isa.decode(binary)
         self.code, self.start = code, min(code)
         # Give resolved extension functions table slots just beyond .text.
         # They can be reached indirectly without any entry in the ELF PLT.
@@ -77,17 +77,23 @@ class Program:
         # Exits list all known successors, including call continuations. A
         # split at a callback or branch target adds a fall-through edge too.
         self.blocks, self.edges = {}, {}
+        self.calls, self.branches = {}, {}
         entry = None
         for pc in code:
             if entry is None or pc in entries:
                 if entry is not None:
                     self.edges[entry].append(pc)
+                    self.branches[entry] = [pc]
                 entry = pc
                 self.blocks[entry], self.edges[entry] = [], []
             self.blocks[entry].append(pc)
             self.edges[entry].extend(callbacks.get(pc, ()))
             if pc in exits:
                 self.edges[entry].extend(exits[pc])
+                if pc in calls:
+                    self.calls[entry] = exits[pc]
+                elif exits[pc]:
+                    self.branches[entry] = exits[pc]
                 entry = None
         # A recipe may put the host boundary inside the engine. Stop following
         # that function's callees, but preserve its address for function pointers.
@@ -96,12 +102,27 @@ class Program:
             if entry not in self.blocks:
                 raise ValueError(f'Cannot replace a non-entry address: {entry:#x}')
             del self.blocks[entry], self.edges[entry]
+            self.calls.pop(entry, None)
+            self.branches.pop(entry, None)
             self.imports[entry] = name
             self.stubs.append(entry)
         if regs[1] - base not in self.blocks or COVER + len(self.blocks) > 0x100000:
             raise ValueError('Invalid resume point or too many blocks')
 
-    def closure(self, tags):
+    def closure(self, tags, traps):
+        # An unavailable host call always throws. Propagate that fact back
+        # through direct calls (callee AND continuation must return) and
+        # branches (either arm may return). A return or unresolved jump is
+        # never evidence of a trap. Address-taken callbacks are not branches.
+        blocked = {pc for pc, name in self.imports.items() if name in traps}
+        while True:
+            count = len(blocked)
+            blocked.update(pc for pc, (target, after) in self.calls.items()
+                           if target in blocked or after in blocked)
+            blocked.update(pc for pc, targets in self.branches.items()
+                           if all(t in blocked for t in targets))
+            if len(blocked) == count:
+                break
         pending = [pc for i, pc in enumerate(self.blocks) if tags[COVER + i]]
         hits, keep = len(pending), set()
         while pending:
@@ -109,7 +130,12 @@ class Program:
             if pc in keep or pc not in self.blocks:
                 continue
             keep.add(pc)
-            pending.extend(self.edges[pc])
+            # Keep the call itself, its diagnostics and any callbacks. Only
+            # the return edge (last) is impossible. Other entries still win.
+            edges = self.edges[pc]
+            if pc in self.calls and self.calls[pc][0] in blocked:
+                edges = edges[:-1]
+            pending.extend(edges)
         return hits, keep
 
     def lift(self, path, keep=None):

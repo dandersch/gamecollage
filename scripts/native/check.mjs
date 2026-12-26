@@ -11,6 +11,7 @@ const state = JSON.parse(readFileSync(join(dir, "scene.json")));
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const path = join(evidence, "coverage.bin");
 const coverage = mode === "explore" ? readFileSync(path) : new Uint8Array(0x100000);
+const traps = mode === "profile" ? new Set() : null;
 
 // There is a 15 MiB gap below the first x86 mapping. Use the top 4 MiB
 // for pure library results. Never consult native helpers during verification.
@@ -42,7 +43,7 @@ async function load(dir) {
     writeFileSync(join(evidence, "effects.json"), JSON.stringify([...effects]));
   }
   return cut => restore(module, cut?.image ?? image, cut?.state ?? initial,
-    { graphics, sound, rasterize: learn && initial.gpu && rasterize });
+    { graphics, sound, traps, rasterize: learn && initial.gpu && rasterize });
 }
 
 function collect(game) {
@@ -128,7 +129,10 @@ if (mode === "explore") {
     steps += keys.length;
     if (mode === "profile") collect(game);
   }
-  if (mode === "profile") writeFileSync(path, coverage);
+  if (mode === "profile") {
+    writeFileSync(path, coverage);
+    writeFileSync(join(evidence, "traps.json"), JSON.stringify([...traps]));
+  }
   const output = (state.gpu ? "draw streams" : "frames") + (state.openal ? ", OpenAL commands" : "");
   console.log(`Matched ${steps} post-cut ${output}, game objects and clock (${mode})`);
 }

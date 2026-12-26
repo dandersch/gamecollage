@@ -1,10 +1,52 @@
+from importlib.util import find_spec
 from io import BytesIO
+from pathlib import Path
 import struct
+import subprocess
+from tempfile import TemporaryDirectory
 import unittest
 
 from build import slice_image
-from lift import PAGE
+from lift import COVER, PAGE, Program
 from record import read_image
+
+
+class CodeSliceTest(unittest.TestCase):
+    @unittest.skipUnless(find_spec('iced_x86'), 'requires the x86-64 build tools')
+    def test_remove_only_impossible_returns(self):
+        import amd64
+        # Only entry was observed. One branch in maybe can return, but
+        # neither arm of never can if both external calls are unavailable.
+        with TemporaryDirectory() as folder:
+            binary = Path(folder) / 'calls.so'
+            subprocess.run(['x86_64-linux-gnu-gcc', '-shared', '-nostdlib', '-x', 'assembler', '-', '-o', binary],
+                           check=True, text=True, input='''
+                entry: call maybe
+                next:  lea callback(%rip), %rdi
+                       call never
+                after: ret
+                maybe: test %edi, %edi
+                       jz failed
+                       ret
+                never: test %esi, %esi
+                       jz failed
+                       call first@PLT
+                       ret
+                failed: call second@PLT
+                        ret
+                callback: ret
+            ''')
+            symbols = subprocess.check_output(['nm', '--defined-only', binary], text=True)
+            pc = {name: int(addr, 16) for addr, kind, name in map(str.split, symbols.splitlines()) if kind == 't'}
+            program = Program(amd64, binary, 0, [0, pc['entry']], [])
+        tags = bytearray(COVER + len(program.blocks))
+        tags[COVER + list(program.blocks).index(pc['entry'])] = 1
+        _, kept = program.closure(tags, {'first', 'second'})
+        self.assertNotIn(pc['after'], kept)
+        for name in ['next', 'never', 'failed', 'callback']:
+            self.assertIn(pc[name], kept)
+        _, kept = program.closure(tags, {'second'})
+        self.assertIn(pc['after'], kept)
 
 
 class MemoryImageTest(unittest.TestCase):

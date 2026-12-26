@@ -2,7 +2,7 @@ import { mixer } from "./openal.mjs";
 
 // Same imports for the build-time comparison and the browser. No filesystem,
 // emulator, game-specific calls or input recording are available at playback.
-export function restore(module, image, state, { graphics, gl, rasterize, sound, audio }) {
+export function restore(module, image, state, { graphics, gl, rasterize, sound, audio, traps }) {
   const { width, height } = state;
   const keys = Object.values(state.keys);
   let { ticks, held, pixels, cut } = state, want = 0;
@@ -329,10 +329,12 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound, 
   const calls = {};
   for (const { module: ns, name } of WebAssembly.Module.imports(module)) {
     if (ns === "api" && !Object.hasOwn(api, name)) {
+      traps?.add(name);
       api[name] = () => { throw Error(`Unsupported API call: ${name}`); };
     }
     if (ns !== "lib") continue;
     if (!Object.hasOwn(lib, name)) {
+      traps?.add(name);
       calls[name] = () => { throw Error(`Unsupported library call: ${name}`); };
     } else {
       // Wasm exposes i64 as BigInt. All recorded user addresses fit in
