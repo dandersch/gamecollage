@@ -55,6 +55,11 @@ ARGUMENTS = {
     'glBufferSubDataARB': 'ippp', 'glBufferDataARB': 'ippi', 'glEnableClientState': 'i',
     'glDisableClientState': 'i', 'glVertexPointer': 'iiip', 'glTexCoordPointer': 'iiip',
     'glNormalPointer': 'iip', 'glColorPointer': 'iiip', 'glDrawElements': 'iiip', 'glDrawArrays': 'iii',
+    'glDepthRange': 'dd', 'glUseProgram': 'i', 'glActiveTexture': 'i',
+    'glBindBuffer': 'ii', 'glBufferSubData': 'ippp', 'glVertexAttribPointer': 'iiiiip',
+    'glEnableVertexAttribArray': 'i', 'glDisableVertexAttribArray': 'i',
+    'glVertexAttrib4f': 'iffff', 'glVertexAttrib4fv': 'ip',
+    'glUniform1i': 'ii', 'glUniform4fv': 'iip', 'glUniformMatrix3fv': 'iiip', 'glUniformMatrix4fv': 'iiip',
 }
 DOUBLES = {'sin', 'cos', 'acos', 'asin', 'atan2', 'pow', 'fmod'}
 SINGLES = {'sinf', 'cosf', 'logf', 'sqrtf', 'fmodf'}
