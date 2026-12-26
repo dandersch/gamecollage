@@ -6,12 +6,16 @@ return without reloading.
 
 ## Cut across engines
 
-[Choose a frame in a compiled Linux game](docs/scenes.md) and export one
-or two moments as a single offline HTML file. Jump into a 30-second Godot
-encounter, switch to a Unity duel and return to the same jump. Both games
-run translated machine code, including their own physics workers. Rewind
-each timeline independently and choose **Save moment → Save both games**
-to export both starts. **M** saves just the active game.
+[Record two installed games](docs/scenes.md#record-your-own-clips) from a
+browser. Play a Godot firefight and a Unity duel on the desktop CPU, trim
+each timeline and choose **Build both**. The compiler checks both clips
+against the recorded frames and packs them into one offline HTML file.
+
+Open the file, **Watch run** and steer to take over. **F1** switches games
+without losing your place. Both games run translated machine code, including
+their own physics workers. You can also [choose a frame or interval from
+the command line](docs/scenes.md#build-and-recut). Support is limited to
+specific Linux players and a subset of Godot 4 packs.
 
 ## Extract a moment from a Unity release
 

@@ -1,33 +1,95 @@
 # Start playing at a frame you choose
 
-`scripts/scene.py` builds a private offline HTML file from one or two
-compiled Linux games. Every cut names an installation, a recorded route
-and the number of completed frames at which to take control. For example,
-`score 1524` starts 25.4 seconds into the rooftop encounter, mid-jump.
+Record your own run with `scripts/studio.py` or select an existing route
+with `scripts/scene.py`. Both produce a private offline HTML file. The
+desktop player runs during capture only. In the download, WebAssembly
+runs the game and its worker, WebGL 2 draws it and Web Audio plays sounds.
 
 | Input | Example route and frame | What is happening |
 | --- | --- | --- |
 | [Squash the Creeps PCK](https://godotengine.github.io/godot-demo-projects/3d/squash_the_creeps/index.pck), Godot 4.7.1 | `score 104` | A bot is approaching. Jump immediately. |
+| [FPS](https://github.com/KenneyNL/Starter-Kit-FPS), Godot | `tour 210` | Two weapons, four drones and a 30-second route between floating islands. |
+| [Racing](https://github.com/KenneyNL/Starter-Kit-Racing), Godot | `demo 76` | Steer into the first turn. |
+| [3D Platformer](https://github.com/KenneyNL/Starter-Kit-3D-Platformer), Godot | `demo 8` | Jump toward the first coin. |
 | [Don't Fall v1.1](https://github.com/MohammadGhaderi0/Don-t-fall/releases/tag/v1.1), Unity 2022 | `wave 240` | Two new rivals have spawned. Roll forward to grow. |
 | [Bowling 3D v1.0.0](https://github.com/for5en/unity-bowling-3d/releases/tag/v1.0.0), Unity 6 | `straight 40` | The ball is moving. Tap left or right to curve it. |
 
-These are **three pinned builds**, not a universal importer. Use the
+These examples use pinned builds. Use the
 directory containing the Linux executable and `UnityPlayer.so` for Unity.
 For Godot, use the exported `.pck` file. The builder checks an adjacent
 `Godot_v4.7.1-stable_linux.x86_64` if present, otherwise it downloads the
 official engine. Both capture paths validate hashes before running a copy.
 They need neither project source nor an editor.
 
-## Build and recut
+## Set up the desktop
 
 Use x86-64 Linux with Python 3.10+, uv, npm, Node.js 26 and a recent
 Chromium with WebGL 2 and Wasm tail calls. The process must be able to
 trace its own child and read `/proc/<pid>/mem`. Run only trusted players.
-Mono, Xvfb and Mesa are needed only for Unity. From the repository root:
+Unity needs Mono, Xvfb and Mesa. Unfamiliar Godot packs also need Xvfb.
+From the repository root:
 
 ```sh
 sudo apt-get install gcc libc6-dev curl wabt mono-mcs libmono-cecil-private-cil xvfb xauth libgl1 libgl1-mesa-dri
 npm install --prefix .cache/unity/deps --ignore-scripts three@0.180.0 esbuild@0.25.12
+```
+
+The three Kenney kits ship as projects. To reproduce the examples, first
+make a compiled fixture with the pinned Godot editor. Replace `blaster`
+with `racing` or `platformer` for the other kits. The exporter records the
+local pack digest under `.cache/godot4/` and discards the project. Only
+the PCK and Linux engine are used for extraction.
+
+```sh
+uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -B scripts/godot/export.py blaster
+```
+
+## Record your own clips
+
+```sh
+uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/studio.py \
+  --source .cache/godot4/blaster.pck --source /games/island --compile --port 8080
+```
+
+Open `http://127.0.0.1:8080/` in one tab. Use a private connection. This
+is a single-author tool: other tabs can replace your recording, start
+expensive builds and download the last result.
+
+1. Choose **Record**, play, then pause with **P** in Godot or **Space**
+   in Unity. Scrub to a frame and resume to replace everything after it.
+2. Select **Trim**. The playhead sets the start, or the entire take if at
+   the end. Scrub and choose **Set in** and **Set out** to adjust it.
+3. Choose **Trim next game**, record and trim again, then **Build both**.
+   The desktop replays each lead-in, traces the marked interval, checks
+   the recorded observations and trains alternate inputs. Once both builds
+   pass, choose **Download HTML**. Reloading recovers the job, not the
+   editable timelines. The next build replaces the download.
+
+For one game, omit the second `--source`. To include a previously built
+second game, pass its build directory with `--pair` instead. Bowling is
+available this way but cannot yet be recorded: its pins settle differently
+on fresh launches. `--quick` reduces the Godot training corpus. Without
+`--compile` the recorder only saves input files.
+
+**Save inputs** downloads a small JSON file containing the buttons and
+mouse deltas from frame zero through the out point, the selection and a
+digest of the selected observations. **Load inputs** on a fresh recording
+replays the file on the desktop and verifies the digest when present.
+Recordings are specific to the game build. Save one per game before
+closing the tab.
+
+To check a download, give the [offline verifier](../scripts/native/verify-take.mjs)
+its corresponding recording files in source order. It uses `agent-browser`
+to open the HTML with networking disabled, switch games and compare every
+selected input and the digest of the resulting observations. For example:
+
+```sh
+node scripts/native/verify-take.mjs collage-15-95-26-103.html blaster-15-95.json native-26-103.json
+```
+
+## Build and recut
+
+```sh
 uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/scene.py \
   --cut /games/squash/index.pck score 1524 \
   --cut /games/island wave 240 -o .cache/encounter.html
@@ -39,6 +101,19 @@ directory instead of the installation to choose another frame in seconds.
 The keys in `references.json` are the available routes. Frame zero is the
 opening; the last valid start is one step before the route ends. Omit the
 second `--cut` to export a single game.
+
+`score 1524` starts 25.4 seconds into the rooftop run. To **extract only
+an interval**, supply the installation and `START:END` instead. The
+desktop runs the first `START` inputs before capture. The downloaded
+game runs for at most `END - START` frames. For a recording, `marked`
+uses its saved range and checks its digest. A different range has no
+recorded digest to compare.
+
+```sh
+uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/scene.py \
+  --cut .cache/godot4/blaster.pck tour 1680:1800 \
+  --cut /games/island native-26-103.json marked -o .cache/finale.html
+```
 
 The [selector](../scripts/native/moment.mjs) compares the chosen route
 word for word against native observations. At the requested frame it
@@ -58,6 +133,9 @@ and the solver state without replaying the inputs that led there.
 
 - In **Sky Stomp**, move with **WASD** or the arrows and jump with **Space**.
   Land on the red bots. A side hit ends the run. **P** pauses and resumes.
+- In **Sky Raid**, drag to aim, fire with **F** or a click, switch with
+  **Q** and jump with **Space**. Choose **Mouse look** to lock the cursor.
+  **P** pauses all Godot cuts. Racing and Platformer use **WASD** or arrows.
 - In **Don't Fall**, turn with **A/D** and roll with **W/S**. In **Bowling
   3D**, use **A/D** to steer. **Space** pauses or resumes either Unity game.
 
@@ -77,12 +155,35 @@ has ended, rewind it first. You can also save just the current game with
 The timeline records each observation locally and takes a sparse memory
 checkpoint every 45 frames. Dragging previews the observation. Playing or
 saving restores the nearest checkpoint and runs the intervening steps
-silently. The exported checkpoint stands on its own. No timeline or user
-input log goes into the download.
+silently. Saving a moment does not include your timeline. **Trim → Save**
+includes the selected inputs for watching and branching. Trimming offline
+keeps the existing Wasm module and assets. Only desktop extraction retraces
+the smaller interval.
+
+## Try another 3D pack
+
+For a pack you trust, pass `--trust-pck` with its exact SHA-256 digest.
+This **executes game code as your user**. A digest pins the input. It
+doesn't make an unknown game safe. Use a disposable environment. Wrap the
+studio in Xvfb for mouse capture. `scene.py` sets it up automatically.
+
+```sh
+xvfb-run -a uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/studio.py \
+  --source /games/example.pck --trust-pck "$TRUSTED_SHA256" --compile
+```
+
+The [shared observer](../scripts/godot/world.gd) used by Racing and
+Platformer expects a playable main scene, 60 Hz physics, a perspective
+camera and exactly one character or rigid body. It discovers the actions
+bound to WASD, arrows, Space and Shift, plus first-person mouse movement.
+It reads meshes, GridMaps, basic materials, camera and object transforms,
+a numeric label and Ogg sounds. Dynamic poses and audio channels must fit
+in one 4 KiB observation. Menus, custom shaders, skinning, streaming and
+changing scene graphs can require a different observer or renderer.
 
 ## What runs in the Godot cut
 
-The [observer](../scripts/godot/observe.gd) loads the pack's configured
+The [rooftop observer](../scripts/godot/observe.gd) loads the pack's configured
 scene in the headless player, seeds the run, discovers the input map and
 tracks live character bodies. It supplies frustum enter/exit signals that
 the headless renderer would otherwise omit. The game's own scripts handle
@@ -90,22 +191,48 @@ movement, enemy spawns, collisions, scoring, animation and removal. The
 rooftop, robots and sounds are new. The view follows the observed camera,
 body transforms and animated pivots.
 
-At physics tick 70, a [preload shim](../scripts/godot/checkpoint.c) finds
+The [FPS observer](../scripts/godot/blaster.gd) instead recovers the
+pack's geometry, sky, weapons, effects and eleven Vorbis clips. The game
+still decides hits, damage and enemy removal. Its WebGL lighting is an
+approximation. The Unity island uses simplified geometry, measured
+lighting and synthesized cues triggered by the game.
+
+A [preload shim](../scripts/godot/checkpoint.c) finds
 `Main::iteration` on the live stack, intercepts the clock and stops the
 player. A condition signal turns into a worker handoff only after the
 producer releases the queue lock. The [same compiler](../scripts/native/sparse.py)
 as the [Unity cuts](unity.md#lift-the-native-simulation) then translates the
 engine, script interpreter, Jolt physics and worker paths into Wasm. The two
-threads take turns in one memory. A 60 Hz frame covers two physics steps.
+threads take turns in one memory. A 60 Hz frame covers two physics steps
+on the rooftop and one in the other Godot examples.
 
 The [builder](../scripts/godot/build.py) probes alternate inputs against
 the original memory pages, traces missing paths on x86 and retains the
 initial bytes those runs read. It compares the stripped module with the
 full-page survey. Separate controls compare observations with emulated
-x86 and a 1,800-frame continuation on the resumed desktop CPU. These
+x86 and the chosen run on the resumed desktop CPU. These
 checks do not prove every input is covered. A new path can still hit a
 missing block or depend on an unobserved byte. Capture, input mapping,
 visibility and rendering still need engine or game knowledge.
+
+## Stress-test a finished slice
+
+Run the survey on a private build directory containing `cut.json` and
+`step.wasm`, before packing or sharing a cut:
+
+```sh
+python3 scripts/native/survey.py BUILD --save-miss first.json
+```
+
+The survey tries 240 input sequences by default. Some start at the opening;
+others follow the recorded run before branching for up to 240 frames. Use
+`--seed` to try a different set. A normal loss ends a sample successfully.
+An uncaptured address counts as a miss and makes the command exit with
+status 1. A clean run only establishes coverage for those samples, not
+agreement with the desktop game.
+
+`--save-miss` writes the earliest failing sequence to a new file for
+**Load inputs** in the studio. Omit it for a cut missing its lead-in.
 
 ## Repair a new input while you play
 
@@ -124,6 +251,12 @@ and checks the expanded module against the old and new observations.
 The browser can pause or switch games during the rebuild. Its clock stops
 until it can replay through the failed frame. A downloaded HTML includes
 completed repairs but cannot request more.
+
+If an offline file still has the inputs back to the original opening,
+**Save missed move** captures the failed input too. Load it in the desktop
+recorder. The last two seconds are selected for rebuilding; extend the
+recording to continue past the miss. A restored memory snapshot or a cut
+with a discarded lead-in cannot reconstruct the earlier inputs.
 
 With `agent-browser` installed, try `node scripts/native/verify-repair.mjs
 http://127.0.0.1:8080/ .cache/godot4/live` on a fresh on-demand capture.
