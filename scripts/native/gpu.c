@@ -1,5 +1,5 @@
-// Observe an SDL2 OpenGL compatibility context at the same instant as the
-// CPU. Give texture and buffer contents page-aligned backing in the captured
+// Observe an SDL2 OpenGL context at the same instant as the CPU. Give
+// shaders, textures and buffers page-aligned backing in the captured
 // process so normal memory profiling also slices graphics resources.
 #define _GNU_SOURCE
 #define GL_GLEXT_PROTOTYPES
@@ -14,8 +14,9 @@
 #include <unistd.h>
 
 #define REAL(name) ((typeof(&name))dlsym(RTLD_NEXT, #name))
-static GLuint textures[4096], buffers[4096];
-static unsigned ntex, nbuf;
+#define UNITS 16
+static GLuint textures[4096], buffers[4096], programs[4096];
+static unsigned ntex, nbuf, nprog, units = 1;
 
 static void require(int ok, const char *why) {
     if (!ok) {
@@ -74,10 +75,24 @@ void glGenBuffers(GLsizei n, GLuint *ids) {
     remember(buffers, &nbuf, n, ids);
 }
 
+void glLinkProgram(GLuint program) {
+    REAL(glLinkProgram)(program);
+    remember(programs, &nprog, 1, &program);
+}
+
+void glActiveTexture(GLenum unit) {
+    REAL(glActiveTexture)(unit);
+    require(unit >= GL_TEXTURE0 && unit < GL_TEXTURE0 + UNITS, "too many texture units");
+    if (unit - GL_TEXTURE0 >= units) units = unit - GL_TEXTURE0 + 1;
+}
+
 void *SDL_GL_GetProcAddress(const char *name) {
     void *p = REAL(SDL_GL_GetProcAddress)(name);
     if (!p) return NULL;
     if (!strcmp(name, "glGenBuffersARB") || !strcmp(name, "glGenBuffers")) p = glGenBuffers;
+    if (!strcmp(name, "glGenTextures")) p = glGenTextures;
+    if (!strcmp(name, "glLinkProgram")) p = glLinkProgram;
+    if (!strcmp(name, "glActiveTexture")) p = glActiveTexture;
     FILE *f = fopen("procedures.txt", "a");
     require(f != NULL, "cannot record procedure addresses");
     fprintf(f, "%p %s\n", p, name);
@@ -91,64 +106,190 @@ static GLint integer(GLenum name) {
     return value;
 }
 
-static void vector(FILE *f, const char *name, const GLfloat *v, int n) {
-    fprintf(f, "\"%s\":[", name);
+static void values(FILE *f, const GLfloat *v, int n) {
+    fputc('[', f);
     for (int i = 0; i < n; i++) fprintf(f, "%s%.9g", i ? "," : "", v[i]);
-    fprintf(f, "],");
+    fputc(']', f);
+}
+
+static void vector(FILE *f, const char *name, GLenum key, int n) {
+    GLfloat a[16];
+    glGetFloatv(key, a);
+    fprintf(f, "\"%s\":", name);
+    values(f, a, n);
+    fputc(',', f);
+}
+
+// Shader source is driver data too. It becomes a dependency only when the
+// lifted code uses the program. Re-link by attribute index and uniform name:
+// desktop uniform locations are opaque and can differ in the browser.
+static void program(FILE *f, GLuint id) {
+    GLuint shaders[2];
+    GLint n, size;
+    GLenum type;
+    char name[1024];
+    glGetProgramiv(id, GL_ATTACHED_SHADERS, &n);
+    require(n == 2, "expected attached vertex and fragment shaders");
+    glGetAttachedShaders(id, 2, NULL, shaders);
+    fprintf(f, "\"%u\":{\"stages\":[", id);
+    for (int i = 0; i < n; ++i) {
+        GLint stage;
+        glGetShaderiv(shaders[i], GL_SHADER_TYPE, &stage);
+        glGetShaderiv(shaders[i], GL_SHADER_SOURCE_LENGTH, &size);
+        require(size > 1 && (stage == GL_VERTEX_SHADER || stage == GL_FRAGMENT_SHADER), "unsupported shader");
+        char *source = backing(size);
+        glGetShaderSource(shaders[i], size, NULL, source);
+        fprintf(f, "%s[%d,%lu,%d]", i ? "," : "", stage, (uintptr_t)source, size - 1);
+    }
+    fprintf(f, "],\"inputs\":{");
+    glGetProgramiv(id, GL_ACTIVE_ATTRIBUTES, &n);
+    for (int i = 0; i < n; ++i) {
+        glGetActiveAttrib(id, i, sizeof name, NULL, &size, &type, name);
+        GLint loc = glGetAttribLocation(id, name);
+        require(loc >= 0 && size == 1, "unsupported attribute");
+        fprintf(f, "%s\"%s\":%d", i ? "," : "", name, loc);
+    }
+    fprintf(f, "},\"uniforms\":{");
+    glGetProgramiv(id, GL_ACTIVE_UNIFORMS, &n);
+    for (int i = 0; i < n; ++i) {
+        glGetActiveUniform(id, i, sizeof name, NULL, &size, &type, name);
+        GLint loc = glGetUniformLocation(id, name);
+        require(loc >= 0 && size == 1, "unsupported uniform array or block");
+        fprintf(f, "%s\"%d\":[\"%s\",%u,", i ? "," : "", loc, name, type);
+        if (type == GL_INT || type == GL_SAMPLER_2D || type == GL_SAMPLER_CUBE) {
+            GLint v;
+            glGetUniformiv(id, loc, &v);
+            fprintf(f, "[%d]", v);
+        } else {
+            GLfloat a[16];
+            require(type == GL_FLOAT_MAT4 || type == GL_FLOAT_MAT3 || type == GL_FLOAT_VEC4, "uniform type");
+            glGetUniformfv(id, loc, a);
+            values(f, a, type == GL_FLOAT_MAT4 ? 16 : type == GL_FLOAT_MAT3 ? 9 : 4);
+        }
+        fputc(']', f);
+    }
+    fprintf(f, "}}");
+}
+
+static void bindings(GLuint unit, GLint *pair) {
+    glGetIntegeri_v(GL_TEXTURE_BINDING_2D, unit, pair);
+    glGetIntegeri_v(GL_TEXTURE_BINDING_CUBE_MAP, unit, pair + 1);
+}
+
+static void pipeline(FILE *f) {
+    fprintf(f, "\"program\":%d,\"vao\":%d,\"unit\":%d,\"units\":[", integer(GL_CURRENT_PROGRAM),
+            integer(GL_VERTEX_ARRAY_BINDING), integer(GL_ACTIVE_TEXTURE) - GL_TEXTURE0);
+    for (unsigned i = 0; i < units; ++i) {
+        GLint pair[2];
+        bindings(i, pair);
+        fprintf(f, "%s[%d,%d]", i ? "," : "", pair[0], pair[1]);
+    }
+    fprintf(f, "],\"inputs\":[");
+    GLint count = integer(GL_MAX_VERTEX_ATTRIBS);
+    for (int i = 0; i < count; ++i) {
+        GLint enabled, vbo, size, type, stride, normalized;
+        void *offset;
+        GLfloat value[4];
+        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &enabled);
+        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &vbo);
+        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_SIZE, &size);
+        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_TYPE, &type);
+        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &stride);
+        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &normalized);
+        glGetVertexAttribPointerv(i, GL_VERTEX_ATTRIB_ARRAY_POINTER, &offset);
+        glGetVertexAttribfv(i, GL_CURRENT_VERTEX_ATTRIB, value);
+        fprintf(f, "%s{\"enabled\":%d,\"pointer\":[%d,%d,%d,%d,%lu,%d],\"value\":",
+                i ? "," : "", enabled, vbo, size, type, stride, (uintptr_t)offset, normalized);
+        values(f, value, 4);
+        fputc('}', f);
+    }
+    fprintf(f, "],\"programs\":{");
+    const char *sep = "";
+    for (unsigned i = 0; i < nprog; ++i) if (glIsProgram(programs[i])) {
+        fputs(sep, f);
+        program(f, programs[i]);
+        sep = ",";
+    }
+    fprintf(f, "},");
+    require(glGetError() == GL_NO_ERROR, "invalid core pipeline state");
 }
 
 void gpu_snapshot(void) {
     FILE *f = fopen("gpu.json", "w");
     require(f != NULL, "cannot record GPU state");
     GLint tex = integer(GL_TEXTURE_BINDING_2D), buf = integer(GL_ARRAY_BUFFER_BINDING);
-    require(integer(GL_ACTIVE_TEXTURE) == GL_TEXTURE0 && !integer(GL_FRAMEBUFFER_BINDING),
-            "expected the window framebuffer and texture unit zero");
-    fprintf(f, "{\"tex\":%d,\"vbo\":%d,\"ebo\":%d,\"mode\":%d,\"enabled\":[",
-            tex, buf, integer(GL_ELEMENT_ARRAY_BUFFER_BINDING), integer(GL_MATRIX_MODE));
-    GLenum caps[] = {GL_DEPTH_TEST, GL_CULL_FACE, GL_TEXTURE_2D, GL_BLEND, GL_LIGHTING,
+    require((nprog || integer(GL_ACTIVE_TEXTURE) == GL_TEXTURE0) && !integer(GL_FRAMEBUFFER_BINDING),
+            "expected the window framebuffer");
+    fprintf(f, "{\"tex\":%d,\"vbo\":%d,\"ebo\":%d,\"enabled\":[",
+            tex, buf, integer(GL_ELEMENT_ARRAY_BUFFER_BINDING));
+    GLenum caps[] = {GL_DEPTH_TEST, GL_CULL_FACE, GL_BLEND, GL_POLYGON_OFFSET_FILL, GL_SCISSOR_TEST,
+                     GL_TEXTURE_2D, GL_LIGHTING,
                      GL_LIGHT0, GL_LIGHT1, GL_NORMALIZE, GL_COLOR_MATERIAL, GL_ALPHA_TEST,
                      GL_VERTEX_ARRAY, GL_NORMAL_ARRAY, GL_TEXTURE_COORD_ARRAY, GL_COLOR_ARRAY};
     const char *sep = "";
-    for (size_t i = 0; i < sizeof caps / sizeof *caps; ++i) {
+    for (size_t i = 0; i < (nprog ? 5 : sizeof caps / sizeof *caps); ++i) {
         if (glIsEnabled(caps[i])) {
             fprintf(f, "%s%u", sep, caps[i]);
             sep = ",";
         }
     }
     fprintf(f, "],\"depth\":%d,\"blend\":[%d,%d],\"face\":%d,\"winding\":%d,",
-            integer(GL_DEPTH_FUNC), integer(GL_BLEND_SRC), integer(GL_BLEND_DST),
+            integer(GL_DEPTH_FUNC), integer(GL_BLEND_SRC_RGB), integer(GL_BLEND_DST_RGB),
             integer(GL_CULL_FACE_MODE), integer(GL_FRONT_FACE));
-    fprintf(f, "\"separateSpecular\":%d,", integer(GL_LIGHT_MODEL_COLOR_CONTROL) == GL_SEPARATE_SPECULAR_COLOR);
-    GLfloat a[16];
-    glGetFloatv(GL_MODELVIEW_MATRIX, a); vector(f, "model", a, 16);
-    glGetFloatv(GL_PROJECTION_MATRIX, a); vector(f, "projection", a, 16);
-    glGetFloatv(GL_TEXTURE_MATRIX, a); vector(f, "texture", a, 16);
-    glGetFloatv(GL_CURRENT_COLOR, a); vector(f, "color", a, 4);
-    glGetFloatv(GL_LIGHT_MODEL_AMBIENT, a); vector(f, "ambient", a, 4);
-    glGetFloatv(GL_COLOR_CLEAR_VALUE, a); vector(f, "clear", a, 4);
+    fprintf(f, "\"depthMask\":%d,", integer(GL_DEPTH_WRITEMASK));
+    vector(f, "range", GL_DEPTH_RANGE, 2);
+    vector(f, "viewport", GL_VIEWPORT, 4);
+    vector(f, "scissor", GL_SCISSOR_BOX, 4);
+    vector(f, "clear", GL_COLOR_CLEAR_VALUE, 4);
+    if (nprog) pipeline(f);
+    else {
+        fprintf(f, "\"mode\":%d,\"separateSpecular\":%d,", integer(GL_MATRIX_MODE),
+                integer(GL_LIGHT_MODEL_COLOR_CONTROL) == GL_SEPARATE_SPECULAR_COLOR);
+        vector(f, "model", GL_MODELVIEW_MATRIX, 16);
+        vector(f, "projection", GL_PROJECTION_MATRIX, 16);
+        vector(f, "texture", GL_TEXTURE_MATRIX, 16);
+        vector(f, "color", GL_CURRENT_COLOR, 4);
+        vector(f, "ambient", GL_LIGHT_MODEL_AMBIENT, 4);
+    }
+    GLint cube = nprog ? integer(GL_TEXTURE_BINDING_CUBE_MAP) : 0;
     fprintf(f, "\"textures\":{");
     sep = "";
     for (unsigned i = 0; i < ntex; i++) {
         GLuint name = textures[i];
         if (!glIsTexture(name)) continue;
-        glBindTexture(GL_TEXTURE_2D, name);
-        GLint w, h, s, t, min, mag, luminance;
-        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
-        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
+        GLint target = GL_TEXTURE_2D;
+        if (nprog) glGetTextureParameteriv(name, GL_TEXTURE_TARGET, &target);
+        require(target == GL_TEXTURE_2D || target == GL_TEXTURE_CUBE_MAP, "texture target");
+        glBindTexture(target, name);
+        GLint w, h, s, t, min, mag, luminance = 0;
+        int faces = target == GL_TEXTURE_2D ? 1 : 6;
+        GLenum first = faces == 1 ? GL_TEXTURE_2D : GL_TEXTURE_CUBE_MAP_POSITIVE_X;
+        glGetTexLevelParameteriv(first, 0, GL_TEXTURE_WIDTH, &w);
+        glGetTexLevelParameteriv(first, 0, GL_TEXTURE_HEIGHT, &h);
         if (!w || !h) continue;
-        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_LUMINANCE_SIZE, &luminance);
-        glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, &s);
-        glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, &t);
-        glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &min);
-        glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, &mag);
-        uint8_t *p = backing((size_t)w * h * 4);
-        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, p);
+        if (!nprog) glGetTexLevelParameteriv(first, 0, GL_TEXTURE_LUMINANCE_SIZE, &luminance);
+        glGetTexParameteriv(target, GL_TEXTURE_WRAP_S, &s);
+        glGetTexParameteriv(target, GL_TEXTURE_WRAP_T, &t);
+        glGetTexParameteriv(target, GL_TEXTURE_MIN_FILTER, &min);
+        glGetTexParameteriv(target, GL_TEXTURE_MAG_FILTER, &mag);
+        size_t bytes = (size_t)w * h * 4;
+        uint8_t *p = backing(bytes * faces);
+        for (int j = 0; j < faces; ++j) {
+            if (faces > 1) {
+                GLint x, y;
+                glGetTexLevelParameteriv(first + j, 0, GL_TEXTURE_WIDTH, &x);
+                glGetTexLevelParameteriv(first + j, 0, GL_TEXTURE_HEIGHT, &y);
+                require(x == w && y == h && x == y, "incomplete cube map");
+            }
+            glGetTexImage(first + j, 0, GL_RGBA, GL_UNSIGNED_BYTE, p + bytes * j);
+        }
         // glGetTexImage returns L,0,0,A; a legacy texture lookup samples L,L,L,A.
         if (luminance) for (size_t j = 0; j < (size_t)w * h * 4; j += 4) p[j + 1] = p[j + 2] = p[j];
-        fprintf(f, "%s\"%u\":[%lu,%d,%d,%d,%d,%d,%d]", sep, name, (uintptr_t)p, w, h, s, t, min, mag);
+        fprintf(f, "%s\"%u\":[%lu,%d,%d,%d,%d,%d,%d,%d]", sep, name, (uintptr_t)p, w, h, s, t, min, mag, target);
         sep = ",";
     }
     glBindTexture(GL_TEXTURE_2D, tex);
+    if (nprog) glBindTexture(GL_TEXTURE_CUBE_MAP, cube);
     fprintf(f, "},\"buffers\":{");
     sep = "";
     for (unsigned i = 0; i < nbuf; i++) {
@@ -183,12 +324,23 @@ void *gpu_pixels(int w, int h) {
 
 // Compare what the native renderer submitted, independently of differences
 // in triangle rasterization and filtering between Mesa and the browser.
-static uint32_t draws[4096][7], count;
+static uint32_t draws[4096 * (9 + UNITS * 2)], count;
 static void draw(GLenum mode, GLint first, GLsizei n, GLenum type) {
-    require(count < 4096, "too many draws");
+    require(count + 9 + units * 2 <= sizeof draws / sizeof *draws, "too many draws");
     uint32_t call[] = {mode, first, n, type, integer(GL_TEXTURE_BINDING_2D),
                        integer(GL_ARRAY_BUFFER_BINDING), integer(GL_ELEMENT_ARRAY_BUFFER_BINDING)};
-    memcpy(draws[count++], call, sizeof call);
+    memcpy(draws + count, call, sizeof call);
+    count += sizeof call / sizeof *call;
+    if (nprog) {
+        draws[count++] = integer(GL_CURRENT_PROGRAM);
+        draws[count++] = integer(GL_VERTEX_ARRAY_BINDING);
+        for (unsigned i = 0; i < units; ++i) {
+            GLint pair[2];
+            bindings(i, pair);
+            draws[count++] = pair[0];
+            draws[count++] = pair[1];
+        }
+    }
 }
 
 void glDrawArrays(GLenum mode, GLint first, GLsizei n) {
@@ -202,6 +354,9 @@ void glDrawElements(GLenum mode, GLsizei n, GLenum type, const void *indices) {
 }
 
 void gpu_trace(FILE *out) {
+    // The offscreen window need not flush on swap. Don't accumulate the
+    // entire approach in the driver's command queue before the readback.
+    if (nprog) glFinish();
     if (out) {
         uint32_t size = count * sizeof *draws;
         require(fwrite(&size, 4, 1, out) == 1 && fwrite(draws, 1, size, out) == size, "trace failed");
