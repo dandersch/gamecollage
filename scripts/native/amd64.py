@@ -24,7 +24,8 @@ VECTORS = {M.PXOR: 'v128.xor', M.XORPS: 'v128.xor', M.PAND: 'v128.and', M.ANDPS:
            M.POR: 'v128.or', M.ORPS: 'v128.or', M.PADDD: 'i32x4.add', M.PADDQ: 'i64x2.add',
            M.PSUBW: 'i16x8.sub', M.PSUBQ: 'i64x2.sub', M.PMULLW: 'i16x8.mul', M.PCMPGTB: 'i8x16.gt_s',
            M.PSUBB: 'i8x16.sub', M.PCMPEQB: 'i8x16.eq', M.PMINUB: 'i8x16.min_u',
-           M.PADDB: 'i8x16.add', M.PSUBD: 'i32x4.sub', M.PCMPGTD: 'i32x4.gt_s',
+           M.PMINUD: 'i32x4.min_u', M.PMINSD: 'i32x4.min_s', M.PMAXUD: 'i32x4.max_u', M.PMAXSD: 'i32x4.max_s',
+           M.PADDB: 'i8x16.add', M.PSUBD: 'i32x4.sub', M.PCMPGTD: 'i32x4.gt_s', M.PCMPGTQ: 'i64x2.gt_s',
            M.PCMPGTW: 'i16x8.gt_s', M.PCMPEQD: 'i32x4.eq', M.PACKUSWB: 'i8x16.narrow_i16x8_u'}
 UNPACK = {M.PUNPCKLBW: 1, M.PUNPCKLWD: 2, M.PUNPCKLDQ: 4, M.PUNPCKLQDQ: 8,
           M.UNPCKLPS: 4, M.UNPCKHPS: -4, M.UNPCKLPD: 8, M.UNPCKHPD: -8,
@@ -440,6 +441,13 @@ def shuffle(a, b, indices):
     return f'(i8x16.shuffle {" ".join(map(str, indices))} {a} {b})'
 
 
+def mask_dwords(value, keep):
+    if keep & 15 == 15:
+        return value
+    mask = ' '.join('-1' if keep & (1 << n) else '0' for n in range(4))
+    return f'(v128.and {value} (v128.const i32x4 {mask}))'
+
+
 def vector(p, i):
     op = i.mnemonic
     b = operand(p, i, 1)
@@ -461,18 +469,55 @@ def vector(p, i):
         return write(p, i, b)
     if op == M.PEXTRW:
         return write(p, i, f'(i64.extend_i32_u (i16x8.extract_lane_u {i.immediate8 & 7} {b}))')
+    if op in (M.PEXTRD, M.EXTRACTPS):
+        return write(p, i, f'(i64.extend_i32_u (i32x4.extract_lane {i.immediate8 & 3} {b}))')
+    if op == M.PEXTRQ:
+        return write(p, i, f'(i64x2.extract_lane {i.immediate8 & 1} {b})')
     if op == M.PINSRW:
         return write(p, i, f'(i16x8.replace_lane {i.immediate8 & 7} {reg(i.op0_register)} (i32.wrap_i64 {b}))')
+    if op == M.PINSRD:
+        return write(p, i, f'(i32x4.replace_lane {i.immediate8 & 3} {reg(i.op0_register)} (i32.wrap_i64 {b}))')
+    if op == M.PINSRQ:
+        return write(p, i, f'(i64x2.replace_lane {i.immediate8 & 1} {reg(i.op0_register)} {b})')
     if op in (M.CVTTSS2SI, M.CVTTSD2SI):
         t = 'f32' if op == M.CVTTSS2SI else 'f64'
         b = scalar(i, b, t)
-        return write(p, i, f'(i64.trunc_{t}_s {b})')
+        bits = 8 * width(i, 0)
+        limit = 1 << (bits - 1)
+        # Masked invalid conversions return the destination's sign bit, not a trap.
+        value = f'(select (i{bits}.trunc_sat_{t}_s {b}) (i{bits}.const {-limit}) ({t}.lt {b} ({t}.const {limit})))'
+        return write(p, i, f'(i64.extend_i32_u {value})' if bits == 32 else value)
     if op in (M.MOVMSKPS, M.MOVMSKPD, M.PMOVMSKB):
         lanes = {M.MOVMSKPS: 'i32x4', M.MOVMSKPD: 'i64x2', M.PMOVMSKB: 'i8x16'}[op]
         return write(p, i, f'(i64.extend_i32_u ({lanes}.bitmask {b}))')
     a = reg(i.op0_register)
     if op in VECTORS:
         result = f'({VECTORS[op]} {a} {b})'
+    elif op == M.PTEST:
+        return f'''(global.set $z (i32.eqz (v128.any_true (v128.and {a} {b}))))
+            (global.set $c (i32.eqz (v128.any_true (v128.andnot {b} {a}))))
+            (global.set $p (i32.const 0)) (global.set $s (i32.const 0)) (global.set $o (i32.const 0))'''
+    elif op == M.INSERTPS:
+        src = f'(i32.wrap_i64 {b})' if i.op1_kind == Kind.MEMORY else f'(i32x4.extract_lane {i.immediate8 >> 6} {b})'
+        result = mask_dwords(f'(i32x4.replace_lane {(i.immediate8 >> 4) & 3} {a} {src})', ~i.immediate8)
+    elif op in (M.PBLENDW, M.BLENDPS):
+        size = 2 if op == M.PBLENDW else 4
+        result = shuffle(a, b, (n + 16 if i.immediate8 & (1 << (n // size)) else n for n in range(16)))
+    elif op in (M.BLENDVPS, M.PBLENDVB):
+        lanes = 'i32x4' if op == M.BLENDVPS else 'i8x16'
+        result = f'(v128.bitselect {b} {a} ({lanes}.lt_s {reg(R.XMM0)} {ZERO}))'
+    elif op == M.ADDSUBPS:
+        result = shuffle(f'(f32x4.sub {a} {b})', f'(f32x4.add {a} {b})',
+                         (n + 16 if n & 4 else n for n in range(16)))
+    elif op == M.DPPS:
+        # Multiply once before reducing, using the destination for the products.
+        # Disabled inputs contribute +0; the two pair sums round separately.
+        products = write(p, i, f'(f32x4.mul {a} {b})')
+        x, y, z, w = (f'(f32x4.extract_lane {n} {a})' if i.immediate8 & (16 << n) else '(f32.const 0)'
+                      for n in range(4))
+        total = f'(f32.add (f32.add {x} {y}) (f32.add {z} {w}))'
+        result = mask_dwords(f'(f32x4.splat {total})', i.immediate8)
+        return f'{products} {write(p, i, result)}'
     elif op == M.CMPPS:
         pred = i.immediate8 & 7
         if pred in (3, 7):
@@ -489,8 +534,10 @@ def vector(p, i):
         result = b if op == M.RCPPS else f'(f32x4.sqrt {b})'
         if op != M.SQRTPS:
             result = f'(f32x4.div (f32x4.splat (f32.const 1)) {result})'
-    elif op == M.CVTPS2DQ:
-        rounded = f'(f32x4.nearest {b})'
+    elif op in (M.CVTPS2DQ, M.CVTTPS2DQ):
+        # Wasm saturates negative overflow to INT_MIN already. Positive
+        # overflow and NaNs also produce INT_MIN on x86, not INT_MAX or 0.
+        rounded = f'(f32x4.nearest {b})' if op == M.CVTPS2DQ else b
         result = f'(v128.bitselect (i32x4.trunc_sat_f32x4_s {rounded}) (i32x4.splat (i32.const -2147483648)) (f32x4.lt {rounded} (f32x4.splat (f32.const 2147483648))))'
     elif op in (M.PANDN, M.ANDNPS, M.ANDNPD):
         result = f'(v128.andnot {b} {a})'
@@ -501,10 +548,17 @@ def vector(p, i):
         result = f'(f32x4.convert_i32x4_s {b})'
     elif op == M.CVTPD2PS:
         result = f'(f32x4.demote_f64x2_zero {b})'
-    elif op == M.CVTPS2PD:
+    elif op in (M.CVTPS2PD, M.PMOVZXWD, M.PMOVZXDQ, M.PMOVSXWQ):
         if i.op1_kind == Kind.MEMORY:
             b = f'(i64x2.replace_lane 0 {ZERO} {b})'
-        result = f'(f64x2.promote_low_f32x4 {b})'
+        if op == M.CVTPS2PD:
+            result = f'(f64x2.promote_low_f32x4 {b})'
+        elif op == M.PMOVZXWD:
+            result = f'(i32x4.extend_low_i16x8_u {b})'
+        elif op == M.PMOVZXDQ:
+            result = f'(i64x2.extend_low_i32x4_u {b})'
+        else:
+            result = f'(i64x2.extend_low_i32x4_s (i32x4.extend_low_i16x8_s {b}))'
     elif op in UNPACK:
         lane = abs(UNPACK[op])
         start = 0 if UNPACK[op] > 0 else 8
@@ -516,6 +570,22 @@ def vector(p, i):
     elif op == M.SHUFPD:
         lanes = [i.immediate8 & 1, 2 + ((i.immediate8 >> 1) & 1)]
         result = shuffle(a, b, (lane * 8 + k for lane in lanes for k in range(8)))
+    elif op == M.MOVDDUP:
+        if i.op1_kind == Kind.REGISTER:
+            b = f'(i64x2.extract_lane 0 {b})'
+        result = f'(i64x2.splat {b})'
+    elif op in (M.MOVSLDUP, M.MOVSHDUP):
+        lanes = (0, 0, 2, 2) if op == M.MOVSLDUP else (1, 1, 3, 3)
+        result = shuffle(b, ZERO, (lane * 4 + k for lane in lanes for k in range(4)))
+    elif op == M.PSHUFB:
+        # Keep bit 7 so that Wasm swizzle zeroes those lanes, but ignore bits 4-6.
+        result = f'(i8x16.swizzle {a} (v128.and {b} (i8x16.splat (i32.const 143))))'
+    elif op == M.PALIGNR:
+        count = i.immediate8
+        if count <= 16:
+            result = shuffle(b, a, range(count, count + 16))
+        else:
+            result = shuffle(a, ZERO, (min(16, count - 16 + n) for n in range(16)))
     elif op in (M.PSHUFD, M.SHUFPS):
         lanes = [(i.immediate8 >> (2 * n)) & 3 for n in range(4)]
         if op == M.SHUFPS:
@@ -534,9 +604,9 @@ def vector(p, i):
         result = f'({SHIFTS[op]} {a} (i32.const {i.immediate8}))'
     elif op in FLOAT or op in (M.CVTSI2SS, M.CVTSI2SD, M.CVTSS2SD, M.CVTSD2SS, M.COMISS, M.COMISD,
                               M.UCOMISS, M.UCOMISD, M.CMPSS, M.CMPSD, M.SQRTSS, M.SQRTSD,
-                              M.MINSS, M.MAXSS, M.MINSD, M.MAXSD):
+                              M.MINSS, M.MAXSS, M.MINSD, M.MAXSD, M.ROUNDSS, M.ROUNDSD):
         t = 'f32' if op in (M.CVTSI2SS, M.CVTSD2SS, M.COMISS, M.UCOMISS, M.CMPSS,
-                            M.SQRTSS, M.MINSS, M.MAXSS) else FLOAT[op][:3] if op in FLOAT else 'f64'
+                            M.SQRTSS, M.MINSS, M.MAXSS, M.ROUNDSS) else FLOAT[op][:3] if op in FLOAT else 'f64'
         lanes = 'f32x4' if t == 'f32' else 'f64x2'
         x = f'({lanes}.extract_lane 0 {a})'
         if op in (M.CVTSI2SS, M.CVTSI2SD):
@@ -561,6 +631,17 @@ def vector(p, i):
             return write(p, i, f'(i64x2.replace_lane 0 {a} (i64.extend_i32_s {mask}))')
         elif op in (M.SQRTSS, M.SQRTSD):
             value = f'({t}.sqrt {scalar(i, b, t)})'
+        elif op in (M.ROUNDSS, M.ROUNDSD):
+            y = scalar(i, b, t)
+            modes = ('nearest', 'floor', 'ceil', 'trunc')
+            # Bit 2 selects MXCSR instead of the immediate. Non-sparse
+            # programs use the default round-to-nearest environment.
+            mode = 0 if i.immediate8 & 4 else i.immediate8 & 3
+            value = f'({t}.{modes[mode]} {y})'
+            if i.immediate8 & 4 and hasattr(p, 'mxcsr'):
+                for rc in range(1, 4):
+                    test = f'(i64.eq (i64.and (global.get $mxcsr) (i64.const 24576)) (i64.const {rc << 13}))'
+                    value = f'(if (result {t}) {test} (then ({t}.{modes[rc]} {y})) (else {value}))'
         elif op in (M.MINSS, M.MAXSS, M.MINSD, M.MAXSD):
             y = scalar(i, b, t)
             test = 'lt' if op in (M.MINSS, M.MINSD) else 'gt'
@@ -750,7 +831,7 @@ def instruction(p, i):
             return move
         return f'''(block (loop (br_if 1 (i64.eqz (global.get $r1))) {move}
             (global.set $r1 (i64.sub (global.get $r1) (i64.const 1))) (br 0)))'''
-    if Reg.is_xmm(i.op0_register) or Reg.is_xmm(i.op1_register):
+    if Reg.is_xmm(i.op0_register) or Reg.is_xmm(i.op1_register) or op in (M.CVTTSS2SI, M.CVTTSD2SI):
         return vector(p, i)
     raise NotImplementedError
 

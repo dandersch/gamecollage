@@ -87,6 +87,66 @@ class CodeSliceTest(unittest.TestCase):
             ''')
 
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
+    def test_sparse_sse_matches_unicorn(self):
+        from sparse import Trace
+        # Save each result independently, including untouched lanes.
+        data = (struct.pack('<8f', 1.25, -2.75, 3.5, -5.75, 6.5, 3.75, -7.25, 8.5)
+                + bytes.fromhex('0f 80 21 7e 43 02 00 81 04 ff 17 90 77 08 0c 0d')
+                + struct.pack('<4f', float('nan'), 2**31, -2**32, float('inf'))
+                + struct.pack('<dI4x', -2.75, 0x5f80)
+                + struct.pack('<4f', 2**26, 1, -2**26, 1))
+        cases = [
+            'pinsrq $1, %rax, %xmm1', 'pinsrd $2, 20(%rdi), %xmm1',
+            'pextrq $1, %xmm2, %rax; movq %rax, %xmm1', 'pextrd $2, %xmm2, %eax; movq %rax, %xmm1',
+            'movups %xmm1, -24(%rsp); extractps $3, %xmm2, -20(%rsp); movups -24(%rsp), %xmm1',
+            'insertps $0x98, %xmm2, %xmm1', 'insertps $0xe1, 20(%rdi), %xmm1',
+            'movddup 24(%rdi), %xmm1', 'movddup %xmm2, %xmm1', 'pblendvb %xmm0, %xmm2, %xmm1',
+            'movsldup %xmm2, %xmm1', 'movshdup %xmm1, %xmm1', 'pblendw $0x96, %xmm2, %xmm1',
+            'blendps $9, %xmm2, %xmm1', 'blendvps %xmm0, %xmm2, %xmm1', 'pshufb 32(%rdi), %xmm1',
+            'palignr $5, %xmm2, %xmm1', 'palignr $21, %xmm2, %xmm1', 'palignr $32, %xmm2, %xmm1',
+            'pmovsxwq %xmm0, %xmm1', 'pmovsxwq 32(%rdi), %xmm1', 'pmovzxdq %xmm1, %xmm1',
+            'pmovzxwd %xmm0, %xmm1', 'pmovzxwd 36(%rdi), %xmm1', 'pminsd %xmm2, %xmm1',
+            'pminud %xmm2, %xmm1', 'pmaxsd %xmm2, %xmm1', 'pmaxud %xmm2, %xmm1',
+            'pcmpgtq %xmm0, %xmm1',
+            'pcmpeqd %xmm1, %xmm1; ptest %xmm2, %xmm1; setz %al; setc %ah; movq %rax, %xmm1',
+            'pxor %xmm1, %xmm1; ptest 16(%rdi), %xmm1; setz %al; setc %ah; movq %rax, %xmm1',
+            'addsubps %xmm2, %xmm1', 'dpps $0x7f, %xmm2, %xmm1', 'dpps $0xa5, %xmm2, %xmm1',
+            'cvttps2dq %xmm1, %xmm1', 'cvttps2dq 48(%rdi), %xmm1',
+            'cvttss2si 4(%rdi), %eax; movq %rax, %xmm1', 'cvttss2si 48(%rdi), %rax; movq %rax, %xmm1',
+            'cvttss2si 52(%rdi), %eax; movq %rax, %xmm1', 'cvttsd2si 64(%rdi), %rax; movq %rax, %xmm1',
+            'roundss $10, %xmm1, %xmm1', 'roundss $9, 4(%rdi), %xmm1',
+            'movsd 64(%rdi), %xmm3; roundsd $9, %xmm3, %xmm1',
+            'ldmxcsr 72(%rdi); roundsd $4, 64(%rdi), %xmm1',
+        ]
+        asm = 'movaps 16(%rdi), %xmm2; movaps 32(%rdi), %xmm0\n'
+        # Real x86 sums (2**26 + 1) and (-2**26 + 1) separately, then
+        # cancels to +0. Unicorn 2.1.4 instead reduces left-to-right to 1.
+        asm += ('movaps 80(%rdi), %xmm1; shufps $0x55, %xmm1, %xmm1; '
+                'dpps $0xff, 80(%rdi), %xmm1; movaps %xmm1, 80(%rdi)\n')
+        for n, case in enumerate(cases):
+            asm += f'movaps (%rdi), %xmm1; mov 16(%rdi), %rax; {case}; movaps %xmm1, {len(data)+16*n}(%rdi)\n'
+        with TemporaryDirectory() as folder:
+            obj, raw, wasm = (Path(folder) / f'sse.{ext}' for ext in ('o', 'bin', 'wasm'))
+            subprocess.run(['x86_64-linux-gnu-as', '-o', obj], input=asm + 'ret\n', text=True, check=True)
+            subprocess.run(['x86_64-linux-gnu-objcopy', '-O', 'binary', '-j', '.text', obj, raw], check=True)
+            trace = Trace(0x40000000, 0, 0x1f80, lambda addr: raw.read_bytes().ljust(PAGE, b'\0'))
+            expected, = trace.train([data + bytes(16*len(cases))])
+            trace.lift(wasm)
+            actual = subprocess.check_output(['node', '--input-type=module', '-', wasm, data.hex(), str(len(expected))],
+                                             timeout=10, input=b'''
+                import {readFileSync} from 'node:fs';
+                const mod = new WebAssembly.Module(readFileSync(process.argv[2]));
+                const g = new WebAssembly.Instance(mod, {host: {miss() { throw Error('miss'); }}}).exports;
+                const io = Buffer.from(g.memory.buffer, g.io.value, +process.argv[4]);
+                io.set(Buffer.from(process.argv[3], 'hex')); g.step(); process.stdout.write(io);
+            ''')
+        self.assertEqual(actual[80:96], bytes(16))
+        for n, case in enumerate(cases):
+            with self.subTest(case=case):
+                at = len(data) + 16*n
+                self.assertEqual(actual[at:at+16], expected[at:at+16])
+
+    @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
     def test_sparse_unsigned_product_and_overflow(self):
         from sparse import Trace
         # mulq 8(%rdi); store RDX:RAX, carry and overflow in the exchange page.
