@@ -1,12 +1,14 @@
 """Lift a warmed System V function across disjoint DSOs and anonymous JIT code."""
 import ctypes
 from functools import cache
+import gc
 import os
 from pathlib import Path
 import re
 import struct
 import subprocess
 from tempfile import TemporaryDirectory
+import zlib
 
 from iced_x86 import Decoder, FlowControl as Flow, Mnemonic, OpKind
 import unicorn
@@ -88,13 +90,22 @@ class Trace:
             previous = self.data.get(addr, b'')
             self.data[addr] = (int.from_bytes(page, 'little') | int.from_bytes(previous, 'little')).to_bytes(PAGE, 'little')
 
-    def train(self, inputs):
+    def train(self, inputs, *, resume=None, bookmarks=None):
+        # Unicorn's ctypes callbacks form cycles. Python's allocation
+        # counters miss the native emulator and its mapped guest pages.
+        gc.collect()
         # Each route starts in a clean address space. Keep the union of
         # touched instructions and initial data, never the resulting state.
         cpu = Uc(UC_ARCH_X86, UC_MODE_64)
         cpu.reg_write(UC_X86_REG_FS_BASE, self.regs[16])
         cpu.reg_write(UC_X86_REG_MXCSR, self.mxcsr)
         cpu.mem_map(STACK, STOP - STACK + PAGE)
+        parked = [self.worker[key] for key in SAVED] if self.worker else None
+        changes = {}
+        if resume:
+            active, parked, stack, changes = resume
+            cpu.reg_write_batch(list(zip(SAVED.values(), active)))
+            cpu.mem_write(STACK, zlib.decompress(stack))
 
         def fault(cpu, kind, addr, size, value, user):
             page = addr & -PAGE
@@ -103,7 +114,9 @@ class Trace:
                 if len(self.pages[page]) != PAGE:
                     raise ValueError(f'Short page at {page:#x}')
             cpu.mem_map(page, PAGE)
-            cpu.mem_write(page, self.pages[page])
+            # Decode and slice against the original checkpoint, even when
+            # this branch starts with a page modified by the common prefix.
+            cpu.mem_write(page, zlib.decompress(changes[page]) if page in changes else self.pages[page])
             return True
 
         records = {}
@@ -114,7 +127,6 @@ class Trace:
                 records[page] = bytearray(PAGE * 3)
             return ctypes.addressof(ctypes.c_char.from_buffer(records[page]))
 
-        parked = [self.worker[key] for key in SAVED] if self.worker else None
         working = False
 
         def syscall(cpu, user):
@@ -161,6 +173,18 @@ class Trace:
                 pc = cpu.reg_read(UC_X86_REG_RIP)
                 if pc != STOP or working:
                     raise RuntimeError(f'Tick {tick}: did not return at {pc:#x}')
+                if bookmarks is not None and tick+1 in bookmarks:
+                    # Only the private tracer can consume these checkpoints.
+                    # At the function boundary both threads are quiescent.
+                    dirty = changes.copy()
+                    for page, original in self.pages.items():
+                        current = cpu.mem_read(page, PAGE)
+                        if current != original:
+                            dirty[page] = zlib.compress(current, 1)
+                        else:
+                            dirty.pop(page, None)
+                    bookmarks[tick+1] = (cpu.reg_read_batch(list(SAVED.values())), parked,
+                                         zlib.compress(cpu.mem_read(STACK, STOP-STACK), 1), dirty)
                 yield bytes(cpu.mem_read(IO, len(data)))
         finally:
             # Also flush when a route stops early. A split load can report

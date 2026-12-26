@@ -26,7 +26,13 @@ class CodeSliceTest(unittest.TestCase):
             counter + PAGE: b'\x02\x00',
         }
         trace = Trace(entry, 0, 0x1f80, lambda addr: pages[addr].ljust(PAGE, b'\0'))
-        list(trace.train([struct.pack('<I', 5)]))
+        marks = {1: None}
+        list(trace.train([struct.pack('<I', 5)], bookmarks=marks))
+        # Resume twice from the same live counter. Neither fork's writes
+        # may change the other fork or the initial bytes shipped in Wasm.
+        for delta in (17, 65537):
+            rows = trace.train([struct.pack('<I', delta), bytes(4)], resume=marks[1])
+            self.assertEqual([int.from_bytes(row, 'little') for row in rows], [131078, 131078 + delta])
         with TemporaryDirectory() as folder:
             wasm = Path(folder) / 'step.wasm'
             trace.lift(wasm)
