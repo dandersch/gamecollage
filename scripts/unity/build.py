@@ -4,7 +4,7 @@ import gzip
 import json
 import math
 import os
-from capture import SRC, OUT, CECIL, run
+from capture import SRC, OUT, CECIL, options, run
 
 
 def snapshot(path, roots):
@@ -25,11 +25,14 @@ def snapshot(path, roots):
             continue
         if 'script' not in row:
             q = row['rotation']
-            entities[row['id']] = dict(row, scripts={}, yaw=2 * math.atan2(q['y'], q['w']))
+            scripts = {name: {} for name in row.pop('components')}
+            entities[row['id']] = dict(row, scripts=scripts, yaw=2 * math.atan2(q['y'], q['w']))
             continue
-        fields = entities[row['id']]['scripts'].setdefault(row['script'], {})
+        fields = entities[row['id']]['scripts'][row['script']]
         refs = row['refs']
-        if row['kind'] == 'List`1' or row['kind'].endswith('[]'):
+        if row['kind'] == 'Vector3':
+            fields[row['name']] = row['vector']
+        elif row['kind'] == 'List`1' or row['kind'].endswith('[]'):
             fields[row['name']] = refs
         else:
             fields[row['name']] = refs[0] if refs else row['value']
@@ -37,40 +40,48 @@ def snapshot(path, roots):
     return state
 
 
-def slice_game():
-    recipe = SRC / 'dont-fall.json'
-    spec = json.loads(recipe.read_text())
+def slice_game(args):
+    recipe, spec, out = args.recipe, args.spec, args.out
     roots = set()
-    first = snapshot(OUT / 'scene.jsonl', roots)
-    extra = snapshot(OUT / 'extra.jsonl', roots)
-    run('mcs', '-r:System.Json', f'-r:{CECIL}', f'-out:{OUT}/slice.exe', SRC / 'Slice.cs')
-    with (OUT / 'code.json').open('w') as code:
-        run('mono', OUT / 'slice.exe', OUT / 'Assembly-CSharp.dll', recipe, json.dumps(sorted(roots)), stdout=code)
-    methods = json.loads((OUT / 'code.json').read_text())
+    first = snapshot(out / 'scene.jsonl', roots)
+    extra = snapshot(out / 'extra.jsonl', roots)
+    if spec.get('legacyPatchFriction'):
+        first['legacyPatchFriction'] = extra['legacyPatchFriction'] = True
+    run('mcs', '-r:System.Json', f'-r:{CECIL}', f'-out:{out}/slice.exe', SRC / 'Slice.cs')
+    with (out / 'code.json').open('w') as code:
+        run('mono', out / 'slice.exe', out / 'Assembly-CSharp.dll', recipe, json.dumps(sorted(roots)), stdout=code)
+    methods = json.loads((out / 'code.json').read_text())
     print(f'{len(methods)} methods, {sum(map(len, methods.values()))} instructions')
-    cut = dict(snapshot=first, extra=extra, methods=methods, order=[s for s, m in spec['scripts'].items() if 'Update' in m])
-    (OUT / 'cut.json').write_text(json.dumps(cut, separators=(',', ':')))
+    update = 'FixedUpdate' if 'fixed' in spec else 'Update'
+    # The snapshot starts at the clock callback. Earlier FixedUpdates have
+    # already run, so execute them after physics, before the next clock tick.
+    callbacks = [s for s, m in spec['scripts'].items() if update in m]
+    clock = callbacks.index(spec['fixed']) if 'fixed' in spec else 0
+    cut = dict(game=args.game, snapshot=first, extra=extra, methods=methods,
+               update=update, order=dict(before=callbacks[clock:], after=callbacks[:clock]))
+    (out / 'cut.json').write_text(json.dumps(cut, separators=(',', ':')))
 
 
 def pack(path):
     return base64.b64encode(gzip.compress(path.read_bytes(), mtime=0)).decode()
 
 
-def bundle():
+def bundle(out):
     deps = OUT / 'deps/node_modules'
     run(deps / '.bin/esbuild', SRC / 'play.mjs', '--bundle', '--format=esm', '--minify',
-        f'--outfile={OUT}/play.js', env=dict(os.environ, NODE_PATH=str(deps)))
-    site = OUT / 'site'
+        f'--outfile={out}/play.js', env=dict(os.environ, NODE_PATH=str(deps)))
+    site = out / 'site'
     site.mkdir(exist_ok=True)
     page = (SRC / 'index.html').read_text()
-    page = page.replace('__BUNDLE__', pack(OUT / 'play.js'))
+    page = page.replace('__BUNDLE__', pack(out / 'play.js'))
     page = page.replace('__WASM__', pack(deps / 'physx-js-webidl/physx-js-webidl.wasm'))
     page = page.replace('__CREDITS__', (SRC / 'licenses.txt').read_text())
-    page = page.replace('__CUT__', (OUT / 'cut.json').read_text().replace('<', r'\u003c'))
+    page = page.replace('__CUT__', (out / 'cut.json').read_text().replace('<', r'\u003c'))
     (site / 'index.html').write_text(page)
     print(f'{len(page.encode()):,} bytes offline')
 
 
 if __name__ == '__main__':
-    slice_game()
-    bundle()
+    args = options()
+    slice_game(args)
+    bundle(args.out)

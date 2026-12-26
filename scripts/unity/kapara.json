@@ -6,22 +6,32 @@
   "begin": "ObstaclesGenerator",
   "fixed": "PlayerMovement",
   "observe": "GameData.score",
+  "legacyPatchFriction": true,
   "ends": ["GameManager.EndGame", "GameManager.CompleteLevel"],
   "scripts": {
     "GameData": [],
-    "PlayerMovement": ["FixedUpdate"],
     "GameScore": ["FixedUpdate"],
     "FollowPlayer": ["FixedUpdate"],
     "EndGameWhenFalling": ["FixedUpdate"],
+    "PlayerMovement": ["FixedUpdate"],
     "PlayerCollision": ["OnCollisionEnter"],
     "EndGameTrigger": ["OnTriggerEnter"]
   },
   "seed": 41,
   "frame": 100,
-  "extra": {"route": "coast", "offset": 100},
+  "extra": {"route": "finish", "offset": 560},
   "routes": {
     "coast": [[500, 0]],
     "veer": [[500, 2]],
-    "dodge": [[100, 0], [9, 1], [80, 0], [10, 2], [500, 0]]
+    "dodge": [[100, 0], [9, 1], [80, 0], [10, 2], [500, 0]],
+    "finish": [
+      [88, 0], [6, 1], [111, 0], [11, 2], [102, 0], [5, 1], [106, 0], [7, 1],
+      [105, 0], [11, 2], [100, 0], [8, 1], [103, 0], [2, 1], [110, 0], [10, 2],
+      [101, 0], [8, 1], [103, 0], [10, 2], [300, 0]
+    ],
+    "drift": [
+      [88, 0], [6, 1], [111, 0], [11, 2], [102, 0], [5, 1], [106, 0], [7, 1],
+      [105, 0], [11, 2], [500, 0]
+    ]
   }
 }

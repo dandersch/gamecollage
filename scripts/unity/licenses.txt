@@ -1,6 +1,9 @@
 Don't Fall v1.1 (managed gameplay) · https://github.com/MohammadGhaderi0/Don-t-fall
 Copyright (c) 2024 Mohammad Ghaderi
 
+Kapara v0.0.5 (managed gameplay) · https://github.com/gioragutt/unity-kapara-game
+Copyright (c) 2018 Giora Guttsait
+
 Three.js · https://github.com/mrdoob/three.js
 Copyright © 2010-2025 three.js authors
 

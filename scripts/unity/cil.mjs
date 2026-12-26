@@ -32,10 +32,14 @@ export function bind(methods, entities, host) {
         case 'ldsfld': stack.push(host[`${a}.${b}`]); break;
         case 'ldfld': case 'ldflda':
           x = stack.pop();
-          // The only field address consumer is the read-only Int32.ToString.
-          stack.push(a === 'Vector3' ? x[b] : fields(x, a)[b]);
+          // A vector can be loaded directly or through a local's address.
+          stack.push(a === 'Vector3' ? (x.value ?? x)[b] : fields(x, a)[b]);
           break;
-        case 'stfld': y = stack.pop(); fields(stack.pop(), a)[b] = y; break;
+        case 'stfld':
+          y = stack.pop(); x = stack.pop();
+          if (a === 'Vector3') x.value = {...x.value, [b]: y};
+          else fields(x, a)[b] = y;
+          break;
         case 'dup': stack.push(stack.at(-1)); break;
         case 'pop': stack.pop(); break;
         case 'conv.i4': stack.push(stack.pop() | 0); break;

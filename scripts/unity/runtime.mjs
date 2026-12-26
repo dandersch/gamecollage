@@ -20,24 +20,31 @@ function axis(value, target, dt) {
   return Math.abs(target - value) <= delta ? target : f(value + Math.sign(target - value) * delta);
 }
 
-export function restore({methods, snapshot, order}, physics, sound = () => {}) {
+export function restore({methods, snapshot, order, update}, physics, sound = () => {}) {
   const state = structuredClone(snapshot);
   const {entities, dt} = state;
   const active = () => Object.values(entities).filter(e => e.active && !e.prefab);
   const tagged = tag => active().filter(e => e.tag === tag).map(e => e.id);
   const compare = (id, tag) => entities[id].tag === tag;
+  const component = name => active().find(e => e.scripts[name])?.id;
+  let keys = 0;
   const world = physics(state);
   const invoke = bind(methods, entities, {
     'Object..ctor': () => {},
     'WaitForSeconds..ctor': seconds => Math.floor(seconds / dt) + 1,
     'MonoBehaviour.StartCoroutine': (_, iterator) => resume(iterator),
     'Time.get_deltaTime': () => dt,
+    'Input.GetKey': code => !!(keys & ({275:1, 276:2, 100:1, 97:2}[code] ?? 0)),
     'Input.GetAxis': name => name === 'Horizontal' ? state.h : state.v,
     'Input.GetKeyDown': () => false, // Pause belongs to the outer player.
     'Pause.PauseAndUnpause': () => {},
     'Component.get_transform': identity, 'GameObject.get_transform': identity,
     'Component.GetComponent': identity, 'GameObject.GetComponent': identity,
     'Component.get_gameObject': identity, 'Collision.get_gameObject': identity,
+    'Collision.get_collider': identity,
+    'Component.get_tag': id => entities[id].tag,
+    'Behaviour.get_enabled': id => !entities[id].disabled,
+    'Behaviour.set_enabled': (id, value) => entities[id].disabled = !value,
     'Component.CompareTag': compare, 'GameObject.CompareTag': compare,
     'GameObject.Find': name => active().find(e => e.name === name)?.id ?? 0,
     'GameObject.FindWithTag': tag => tagged(tag)[0] ?? 0,
@@ -57,6 +64,7 @@ export function restore({methods, snapshot, order}, physics, sound = () => {}) {
     },
     'Transform.get_position': id => entities[id].position,
     'Transform.set_position': (id, value) => entities[id].position = value,
+    'Transform.LookAt': (id, target) => entities[id].lookAt = entities[target].position,
     'Transform.get_rotation': id => entities[id].rotation,
     'Transform.get_localScale': id => entities[id].scale,
     'Transform.set_localScale': (id, value) => entities[id].scale = value,
@@ -74,6 +82,10 @@ export function restore({methods, snapshot, order}, physics, sound = () => {}) {
       args[0].value = vec(...args.slice(1));
     },
     'Vector3.get_up': () => vec(0, 1, 0),
+    'Vector3.Lerp': (a, b, t) => {
+      t = Math.max(0, Math.min(1, t));
+      return vec(a.x+(b.x-a.x)*t, a.y+(b.y-a.y)*t, a.z+(b.z-a.z)*t);
+    },
     'Vector3.op_Multiply': (v, n) => vec(v.x*n, v.y*n, v.z*n),
     'Vector3.op_Division': div,
     'Vector3.op_Addition': (a, b) => vec(a.x + b.x, a.y + b.y, a.z + b.z),
@@ -84,7 +96,12 @@ export function restore({methods, snapshot, order}, physics, sound = () => {}) {
       const n = length(value);
       return n > 1e-5 ? div(value, n) : vec(0, 0, 0);
     },
-    'Rigidbody.AddForce': (id, force, mode = 0) => state.forces.push({id, force, mode}),
+    'Rigidbody.AddForce': (id, ...args) => {
+      const force = args.length >= 3 ? vec(...args.splice(0, 3)) : args.shift();
+      state.forces.push({id, force, mode:args[0] ?? 0});
+    },
+    'Rigidbody.get_velocity': id => entities[id].velocity,
+    'Rigidbody.get_position': id => entities[id].position,
     'Rigidbody.set_mass': (id, mass) => entities[id].mass = mass,
     'Rigidbody.set_constraints': (id, flags) => entities[id].constraints = flags,
     'Random.Range.Int32': (lo, hi) => lo + random(state.random) % (hi - lo),
@@ -105,11 +122,26 @@ export function restore({methods, snapshot, order}, physics, sound = () => {}) {
       return true;
     },
     'Int32.ToString': String, 'String.Concat': (a, b) => a + b,
+    'String.op_Inequality': (a, b) => a !== b,
+    'Debug.Log': () => {},
+    'Text.set_text': (id, text) => entities[id].text = text,
     'TMP_Text.set_text': (id, text) => entities[id].text = text,
     'Renderer.set_material': () => {},
     'BaseSoundController.Instance': 1,
     'BaseSoundController.PlaySoundByIndex': (_, index) => sound(index),
     'GameOver.ShowGameInfo': (_, wave) => state.over = wave,
+    // Kapara ends each cut at the call into the scene manager. Its own
+    // collision, fall and finish scripts decide when to call it.
+    'GameData.<Instance>k__BackingField': component('GameData'),
+    'Object.FindObjectOfType': () => component('FollowPlayer'),
+    'Extensions.ToIntegerString': value => value.toFixed(0),
+    'AudioManager.get_Instance': () => 1,
+    'AudioManager.Play': (_, name) => sound(name === 'ExplosionSound' ? 7 : 6),
+    'AudioManager.StopAllPlayingSounds': () => {},
+    'GameManager.Get': () => 1,
+    'GameManager.get_GameHasEnded': () => !!state.over,
+    'GameManager.EndGame': () => state.over = 'lost',
+    'GameManager.CompleteLevel': () => state.over = 'won',
   });
 
   function resume(iterator) {
@@ -127,12 +159,10 @@ export function restore({methods, snapshot, order}, physics, sound = () => {}) {
   }
   function step(mask) {
     if (state.over) return;
+    keys = mask;
     state.h = axis(state.h, (mask & 1) - (mask >> 1 & 1), dt);
     state.v = axis(state.v, (mask >> 2 & 1) - (mask >> 3 & 1), dt);
-    const objects = active();
-    for (const script of order) {
-      for (const e of objects) if (e.scripts[script]) invoke(script + '.Update', e.id);
-    }
+    run(order.before);
     if (state.over) return;
     const due = state.waiting.filter(it => it.wake <= state.tick);
     state.waiting = state.waiting.filter(it => it.wake > state.tick);
@@ -148,6 +178,13 @@ export function restore({methods, snapshot, order}, physics, sound = () => {}) {
     for (const [event, a, b] of contacts) {
       if (entities[a] && entities[b]) dispatch(entities[a], event, b);
       if (entities[b] && entities[a]) dispatch(entities[b], event, a);
+    }
+    if (!state.over && order.after.length) run(order.after);
+  }
+  function run(scripts) {
+    const objects = active();
+    for (const script of scripts) {
+      for (const e of objects) if (e.scripts[script] && !e.disabled) invoke(`${script}.${update}`, e.id);
     }
   }
   return {state, step, dispose: world.dispose};

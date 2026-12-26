@@ -84,7 +84,10 @@ export function createPhysics(P) {
           new P.PxBoxGeometry(...['x','y','z'].map(k => e.size[k] * e.scale[k] / 2));
       }
       const actor = e.mass ? sdk.createRigidDynamic(pose) : sdk.createRigidStatic(pose);
-      const mat = sdk.createMaterial(e.staticFriction, e.friction, e.bounce);
+      // Older PhysX applied the full friction limit at each of the two
+      // anchors on a flat box contact. PhysX 5 shares it between them.
+      const anchors = state.legacyPatchFriction && e.shape === 'BoxCollider' ? 2 : 1;
+      const mat = sdk.createMaterial(e.staticFriction * anchors, e.friction * anchors, e.bounce);
       const bits = new P.PxShapeFlags(e.trigger ? P.PxShapeFlagEnum.eTRIGGER_SHAPE : P.PxShapeFlagEnum.eSIMULATION_SHAPE);
       const shape = sdk.createShape(geometry, mat, true, bits);
       const data = new P.PxFilterData(+e.trigger, 0, 0, 0);
@@ -105,10 +108,14 @@ export function createPhysics(P) {
         actor.setLinearVelocity(vec(e.velocity));
         actor.setAngularVelocity(vec(e.angular));
         P.PxRigidBodyExt.prototype.setMassAndUpdateInertia(actor, e.mass);
+        // A fully frozen body must not exchange torque with the ground
+        // during contact solving, before the velocity locks take effect.
+        if ((e.constraints & 112) === 112) actor.setMassSpaceInertiaTensor(vec({x:0, y:0, z:0}));
       }
       ids.set(actor.ptr, e.id);
       bodies.set(e.id, {actor, mass: e.mass, size: e.scale.x});
       scene.addActor(actor);
+      if (e.sleeping) actor.putToSleep();
     }
     function remove(id) {
       const {actor} = bodies.get(id);
@@ -139,7 +146,11 @@ export function createPhysics(P) {
       scene.fetchResults(true);
       for (const [id, {actor, mass}] of bodies) {
         if (!mass) continue;
-        const e = state.entities[id], pose = actor.getGlobalPose();
+        const e = state.entities[id];
+        const asleep = actor.isSleeping();
+        if (asleep && e.sleeping) continue;
+        e.sleeping = asleep;
+        const pose = actor.getGlobalPose();
         e.position = xyz(pose.p);
         e.rotation = {...xyz(pose.q), w: pose.q.w};
         e.velocity = xyz(actor.getLinearVelocity());
