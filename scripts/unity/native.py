@@ -1,6 +1,8 @@
 """Lift Unity's native PlayerLoop and compare it with desktop continuations."""
 from concurrent.futures import ProcessPoolExecutor
 import argparse
+from contextlib import contextmanager
+from hashlib import sha256
 from itertools import product, repeat
 import json
 import multiprocessing
@@ -183,24 +185,9 @@ def lift(out, pid, entry, worker, shots, words, on_demand=False, origin=0, demo=
     return trace, {names.get(route, f'repair-{i}'): ref for i, (route, ref) in enumerate(references.items())}
 
 
-def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, source=None, interval=None):
+@contextmanager
+def checkpoint(out, game, source, lead=(), demo=None, record=None):
     spec = json.loads((SRC / f'{game}.json').read_text())
-    shots = {}
-    if game == 'bowling':
-        ticks = spec['ticks']
-        shots['straight'] = '0'*ticks
-        for key, opposite, side in [('1', '2', 'right'), ('2', '1', 'left')]:
-            shots[side] = ('0'*62 + key).ljust(ticks, '0')
-            shots[side+'-hold'] = key*ticks
-            shots[side+'-counter'] = (key*3 + '0'*8 + opposite*4).ljust(ticks, '0')
-            for start, duration in [(0, 1), (0, 3), (0, 5), (17, 2), (55, 4), (70, 10), (90, 20)]:
-                shots[f'{side}-{start}-{duration}'] = ('0'*start + key*duration).ljust(ticks, '0')
-    lead, demo = [], None
-    if interval:
-        routes = {k: [ord(c)-48 for c in v] for k, v in (shots or ROUTES).items()}
-        lead, demo, _ = window.select(interval, 'bowling' if shots else 'native', routes)
-        if len(lead) + len(demo) > spec.get('ticks', TICKS):
-            raise ValueError('Selection exceeds the warmed Unity run')
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         root = Path(tmp)
@@ -221,7 +208,7 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
         # Select libc's SSE paths instead of machine-dependent AVX memcpy.
         env = dict(HOME=root, XDG_RUNTIME_DIR=root, PATH='/usr/bin:/bin', LD_LIBRARY_PATH=root, CUT_SEED=str(spec['seed']),
                    GLIBC_TUNABLES='glibc.cpu.hwcaps=-AVX512F,-AVX512VL,-AVX2,-AVX,-ERMS,-SSSE3,-AVX_Fast_Unaligned_Load')
-        if shots:
+        if game == 'bowling':
             # Unity 6 still initializes X11 input under -nographics.
             env.update(DISPLAY=os.environ['DISPLAY'], CUT_SPACE=str(spec['space']), CUT_FRAME=str(spec['frame']),
                        CUT_RESTART=spec['menu'][1])
@@ -242,8 +229,10 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
                 (root / 'reference.bin').unlink()
         if lead:
             (root / 'prefix.bin').write_bytes(b''.join(axes(buttons(lead))))
-        with subprocess.Popen(cmd, cwd=root, stdout=subprocess.DEVNULL,
-                              env=dict(env, LD_PRELOAD=root / 'libcheckpoint.so', CUT_WARMUP=warmup)) as p:
+        live = dict(env, LD_PRELOAD=root / 'libcheckpoint.so', CUT_WARMUP=warmup)
+        if record:
+            live['CUT_RECORD'] = '1'
+        with subprocess.Popen(cmd, cwd=root, env=live, stdin=record, stdout=subprocess.DEVNULL) as p:
             try:
                 deadline = time.monotonic() + 12
                 while time.monotonic() < deadline:
@@ -262,44 +251,74 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
                     stage['demo'] = demo
                 if lead:
                     for i, page in enumerate(window.preroll(root, len(lead))):
-                        if not shots and struct.unpack_from('<f', page, 12)[0] < -.1:
+                        if game != 'bowling' and struct.unpack_from('<f', page, 12)[0] < -.1:
                             raise ValueError(f'Game ended before the cut at frame {i+1}')
                     stage['frame'] = struct.unpack_from(f'<{words+2}f', page)
                 (out / 'stage.json').write_text(json.dumps(stage))
-                entry = [int(v, 16) for v in (root / 'entry').read_text().split()]
-                worker = parked_worker(p.pid, 'Job.worker 0')
-                trace, references = lift(out, p.pid, entry, worker, shots, words if shots or port or demo else 0,
-                                         on_demand, len(lead), demo)
-                if port:
-                    from trainer import serve
-                    bundle(out, game, pair)
-                    check = SRC / 'native-check.mjs'
-                    ticks = len(demo) if demo else spec.get('ticks', TICKS)
-                    with open(f'/proc/{p.pid}/mem', 'rb') as mem:
-                        def expand(prefix):
-                            command = ['node', check, out / 'step.wasm', 'throws' if shots else 'train']
-                            if not json.loads(subprocess.check_output(command, input=json.dumps([prefix]).encode())):
-                                return None
-                            route = prefix.ljust(ticks, '0')
-                            pages, reads, sizes, states = train(mem.fileno(), entry, worker, route, words, not shots)
-                            return pages, reads, sizes, dict(keys=route[:len(states)], states=states)
-
-                        serve(port, out, 'bowling' if shots else 'native', ticks, bytes(range(48, 52 if shots else 64)),
-                              trace, references, check, expand)
-                if shots or demo:
-                    control = references['clip' if demo else 'right-counter']
-                    (root / 'axes.bin').write_bytes(b''.join(axes(control['keys'])))
-                p.send_signal(signal.SIGCONT)
-                if p.wait(timeout=10):
-                    raise RuntimeError(log)
+                yield p, root, cmd, env, words
             finally:
                 if p.poll() is None:
                     p.kill()
+
+
+def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, source=None, interval=None):
+    spec = json.loads((SRC / f'{game}.json').read_text())
+    shots = {}
+    if game == 'bowling':
+        ticks = spec['ticks']
+        shots['straight'] = '0'*ticks
+        for key, opposite, side in [('1', '2', 'right'), ('2', '1', 'left')]:
+            shots[side] = ('0'*62 + key).ljust(ticks, '0')
+            shots[side+'-hold'] = key*ticks
+            shots[side+'-counter'] = (key*3 + '0'*8 + opposite*4).ljust(ticks, '0')
+            for start, duration in [(0, 1), (0, 3), (0, 5), (17, 2), (55, 4), (70, 10), (90, 20)]:
+                shots[f'{side}-{start}-{duration}'] = ('0'*start + key*duration).ljust(ticks, '0')
+    lead, demo, observations = [], None, None
+    if interval:
+        routes = {k: [ord(c)-48 for c in v] for k, v in (shots or ROUTES).items()}
+        lead, demo, observations = window.select(interval, 'bowling' if shots else 'native', routes)
+        if len(lead) + len(demo) > spec.get('ticks', TICKS):
+            raise ValueError('Selection exceeds the warmed Unity run')
+    log = out / 'unity.log'
+    with checkpoint(out, game, source, lead, demo) as (p, root, cmd, env, words):
+        entry = [int(v, 16) for v in (root / 'entry').read_text().split()]
+        worker = parked_worker(p.pid, 'Job.worker 0')
+        trace, references = lift(out, p.pid, entry, worker, shots, words if shots or port or demo else 0,
+                                 on_demand, len(lead), demo)
+        if port:
+            from trainer import serve
+            bundle(out, game, pair)
+            check = SRC / 'native-check.mjs'
+            ticks = len(demo) if demo else spec.get('ticks', TICKS)
+            with open(f'/proc/{p.pid}/mem', 'rb') as mem:
+                def expand(prefix):
+                    command = ['node', check, out / 'step.wasm', 'throws' if shots else 'train']
+                    if not json.loads(subprocess.check_output(command, input=json.dumps([prefix]).encode())):
+                        return None
+                    route = prefix.ljust(ticks, '0')
+                    pages, reads, sizes, states = train(mem.fileno(), entry, worker, route, words, not shots)
+                    return pages, reads, sizes, dict(keys=route[:len(states)], states=states)
+
+                serve(port, out, 'bowling' if shots else 'native', ticks, bytes(range(48, 52 if shots else 64)),
+                      trace, references, check, expand)
+        if shots or demo:
+            control = references['clip' if demo else 'right-counter']
+            (root / 'axes.bin').write_bytes(b''.join(axes(control['keys'])))
+        p.send_signal(signal.SIGCONT)
+        if p.wait(timeout=10):
+            raise RuntimeError(log)
         if shots or demo:
             raw = (root / 'desktop.bin').read_bytes()
             actual = [struct.unpack_from(f'<{words}I', raw, i + 8) for i in range(0, len(raw), 4096)]
             if actual != control['states']:
                 raise ValueError('Resumed desktop player diverged from the x86 trace')
+            if observations is not None:
+                digest = sha256()
+                for i in range(0, len(raw), 4096):
+                    digest.update(raw[i:i+(words+2)*4])
+                if digest.hexdigest() != observations:
+                    raise ValueError('The selected interval diverged from the recorded desktop take')
+                print(f'{len(actual)} frames matched the original recording')
             print(f'Desktop continuation matched {len(actual)} frames')
         for name, route in ([] if shots or demo else ROUTES.items()):
             with tempfile.TemporaryDirectory(dir=root) as home:

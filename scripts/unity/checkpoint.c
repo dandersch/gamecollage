@@ -67,9 +67,18 @@ static void checkpoint(void) {
     raise(SIGSTOP);
     // Resume this exact scene on the CPU. A fresh launch may already have
     // different contact caches before the first controllable frame.
+    // Unity redirects stdout to its log. Use the two ends of a private
+    // socket for desktop recording, keeping log bytes out of the frames.
+    float io[1024] = {0};
+    if (getenv("CUT_RECORD")) {
+        while (read(STDIN_FILENO, io, 8) == 8) {
+            frame(io);
+            if (write(STDIN_FILENO, io, sizeof io) != sizeof io) _exit(1);
+        }
+        _exit(0);
+    }
     FILE *route = fopen("axes.bin", "rb");
     if (route) {
-        float io[1024] = {0};
         FILE *out = fopen("desktop.bin", "wb");
         if (!out) _exit(1);
         while (fread(io, sizeof(float), 2, route) == 2) {
