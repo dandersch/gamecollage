@@ -21,24 +21,41 @@ class CodeSliceTest(unittest.TestCase):
             binary = Path(folder) / 'calls.so'
             subprocess.run(['x86_64-linux-gnu-gcc', '-shared', '-nostdlib', '-x', 'assembler', '-', '-o', binary],
                            check=True, text=True, input='''
+                .cfi_startproc
                 entry: call maybe
                 next:  lea callback(%rip), %rdi
                        call never
                 after: ret
+                .cfi_endproc
+                .cfi_startproc
                 maybe: test %edi, %edi
                        jz failed
                        ret
+                .cfi_endproc
+                .cfi_startproc
                 never: test %esi, %esi
                        jz failed
                        call first@PLT
                        ret
                 failed: call second@PLT
                         ret
+                .cfi_endproc
+                .cfi_startproc
                 callback: ret
+                .cfi_endproc
             ''')
             symbols = subprocess.check_output(['nm', '--defined-only', binary], text=True)
             pc = {name: int(addr, 16) for addr, kind, name in map(str.split, symbols.splitlines()) if kind == 't'}
             program = Program(amd64, binary, 0, [0, pc['entry']], [])
+            # The sparse lift sees just one interior PC, plus an unrelated
+            # library PC that overlaps the game's callback. Keep the two
+            # direct callees, but don't mistake library hits for game code.
+            trace = Path(folder) / 'calls-0'
+            trace.write_text(f'ob={binary}\n{pc["next"]:#x} 0 1\nob=lib.so\n{pc["callback"]:#x} 0 1\n')
+            sparse = Program(amd64, binary, 0, [0, pc['entry']], [], traces=[trace])
+            self.assertIn(pc['maybe'], sparse.blocks)
+            self.assertIn(pc['never'], sparse.blocks)
+            self.assertNotIn(pc['callback'], sparse.blocks)
         tags = bytearray(COVER + len(program.blocks))
         tags[COVER + list(program.blocks).index(pc['entry'])] = 1
         _, kept = program.closure(tags, {'first', 'second'})

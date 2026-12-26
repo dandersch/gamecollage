@@ -59,6 +59,12 @@ class Program:
             options['ranges'] = sorted((a, b) for a, b in functions if bisect_left(pcs, a) < bisect_left(pcs, b))
             if not options['ranges']:
                 raise ValueError('No profiled game functions')
+            # An unobserved arm can call a helper (for example when a
+            # timer expires). Include one hop of direct callees without
+            # pulling in the entire startup and menu call graph.
+            _, _, _, exits, _, _ = isa.decode(binary, **options)
+            targets = {pc for edges in exits.values() for pc in edges}
+            options['ranges'] = sorted(set(options['ranges']) | {(a, b) for a, b in functions if a in targets})
         code, self.end, self.imports, exits, references, calls = isa.decode(binary, **options)
         self.code, self.start = code, min(code)
         # Give resolved extension functions table slots just beyond .text.
