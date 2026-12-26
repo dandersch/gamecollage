@@ -20,10 +20,12 @@ def tour(source):
         player.send_signal(signal.SIGCONT)
         frame = stage['frame']
         keys = []
-        # Turn interval, run interval, next landing point (world X/Z).
-        jumps = [(325, 480, 395, 454, 0, 0), (480, 610, 510, 585, 5, 5),
-                 (710, 870, 770, 844, 7, -2), (870, 1010, 900, 973, 12, -5)]
-        for i in range(1200):
+        # Turn interval and landing point (world X/Z). Visit the other
+        # platforms before the last two drones to exercise late takeovers.
+        jumps = [(325, 480, 0, 0), (480, 645, -2, -6), (645, 810, 0, 0),
+                 (810, 975, -6, 2.5), (975, 1130, 0, 0), (1130, 1295, 5, 5),
+                 (1370, 1530, 7, -2), (1530, 1749, 12, -5)]
+        for i in range(1800):
             key = 0
             if 4 <= i < 24:
                 key = mouse(-18-i%2, -8 if i < 17 else -9)
@@ -35,32 +37,33 @@ def tour(source):
                 key = FORWARD
             if i in (119, 143):
                 key |= JUMP
-            if i in (95, 350):
-                key |= SWITCH
             if i >= 195:
                 # Each drone has four live mesh poses, torso first.
-                target = 1 if i < 325 else 2 if i < 710 else 3
+                target = 1 if i < 325 else 2 if i < 1370 else 3
                 at = 39 + 48*target + 9
                 tx, ty, tz = frame[at:at+3]
                 x, y, z, pitch, yaw = frame[9:14]
                 walk = next((p for p in jumps if p[0] <= i < p[1]), None)
                 if walk:
-                    _, _, start, end, tx, tz = walk
-                    ty = y - .8
+                    turn_at, _, tx, tz = walk
+                    start, end = (395, 454) if turn_at == 325 else (turn_at+52, turn_at+141)
+                    ty = y - (.8 if turn_at == 325 else 1.4)
                     if start <= i < end:
                         key |= FORWARD
                     if i in (start+6, start+31):
                         key |= JUMP
                 distance = math.hypot(tx-x, tz-z)
-                if (walk and distance >= 1.15) or (not walk and frame[15+3*target] > 0):
+                if (walk and distance > (1.15 if i < 480 else 1.25)) or (not walk and frame[15+3*target] > 0):
                     turn = math.remainder(yaw - math.atan2(x-tx, z-tz), math.tau)
                     tilt = pitch - math.atan2(ty-y, distance)
                     dx, dy = [min(40, max(-40, round(d * stage['sensitivity']))) for d in (turn, tilt)]
                     key |= mouse(dx, dy)
-                    if not walk and i >= 220 and max(abs(dx), abs(dy)) < 40:
+                    if not walk and i >= (0, 220, 1310, 1764)[target] and max(abs(dx), abs(dy)) < 40:
                         key |= SHOOT
                 elif walk:
                     key = 0
+            if i in (95, 350, 616, 743, 876, 1073):
+                key |= SWITCH
             keys.append(key)
             player.stdin.write(struct.pack('<I', key))
             player.stdin.flush()
@@ -95,6 +98,7 @@ def probes(seed, count):
 
 def routes(demo, quick):
     seeds = {'tour': demo, 'coast': [0]*180, 'edge': [4]*120,
+             'ambush': demo[:196] + [0]*300,
              'duel': [mouse(-370, -167)] + [0]*15 + [32]*19 + [0]*55,
              'return-fire': [mouse(-230, -80)] + [0]*15 + [20]*73 + [0]*40,
              'burst': [64] + [0]*20 + [32]*95, 'recoil': [32]*160}
@@ -106,5 +110,5 @@ def routes(demo, quick):
             checks.append([mouse(x, y)] + [0]*4 + [SHOOT]*110)
     for at in range(30, len(demo), 180 if quick else 45):
         for key in (0, FORWARD, JUMP, SHOOT, SWITCH, 1, 2, 8, FORWARD | SHOOT | JUMP):
-            checks.append(demo[:at] + [key] + [key & ~SWITCH]*119)
+            checks.append(demo[:at] + [key] + [key & ~SWITCH]*min(119, 1799-at))
     return seeds, checks
