@@ -1,10 +1,14 @@
 """Lift a warmed System V function across disjoint DSOs and anonymous JIT code."""
+import ctypes
+from functools import cache
+from pathlib import Path
 import struct
 import subprocess
+from tempfile import TemporaryDirectory
 
 from iced_x86 import Decoder, FlowControl as Flow, Mnemonic, OpKind
-from unicorn import (Uc, UC_ARCH_X86, UC_MODE_64, UC_HOOK_BLOCK, UC_HOOK_INSN,
-                     UC_HOOK_MEM_UNMAPPED, UC_HOOK_MEM_READ)
+import unicorn
+from unicorn import Uc, UC_ARCH_X86, UC_MODE_64, UC_HOOK_INSN, UC_HOOK_MEM_UNMAPPED
 from unicorn.x86_const import (UC_X86_INS_SYSCALL, UC_X86_REG_FS_BASE, UC_X86_REG_MXCSR,
                                UC_X86_REG_RAX, UC_X86_REG_RDI, UC_X86_REG_RIP, UC_X86_REG_RSI, UC_X86_REG_RSP)
 
@@ -16,6 +20,16 @@ from lift import PAGE
 # RDI pointing at the exchange page, and return to a sentinel, not to Mono.
 STACK, IO, STOP = 0x100000, 0x110000, 0x111000
 SYS_FUTEX, WAKE_PRIVATE = 202, 129
+
+
+@cache
+def coverage():
+    package = Path(unicorn.__file__).parent
+    with TemporaryDirectory() as tmp:
+        lib = Path(tmp) / 'coverage.so'
+        subprocess.run(['gcc', '-O3', '-fPIC', '-shared', '-I', package / 'include',
+                        Path(__file__).with_name('coverage.c'), package / 'lib/libunicorn.so.2', '-o', lib], check=True)
+        return ctypes.CDLL(str(lib))
 
 
 class Trace:
@@ -44,26 +58,13 @@ class Trace:
             cpu.mem_write(page, self.pages[page])
             return True
 
-        def read(cpu, kind, addr, size, value, user):
-            if STACK <= addr < STOP:
-                return
-            while size:
-                page, offset = addr & -PAGE, addr % PAGE
-                count = min(size, PAGE - offset)
-                if page not in self.data:
-                    self.data[page] = bytearray(PAGE)
-                # A split access can fault on its second page *after*
-                # Unicorn reports the read of the whole operand.
-                if page not in self.pages:
-                    fault(cpu, kind, page, count, value, user)
-                self.data[page][offset:offset+count] = self.pages[page][offset:offset+count]
-                addr += count
-                size -= count
+        records = {}
 
-        def block(cpu, pc, size, user):
-            if size > PAGE:
-                raise ValueError(f'Cannot decode block at {pc:#x}')
-            self.sizes[pc] = max(size, self.sizes.get(pc, 0))
+        @ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_uint64)
+        def allocate(page):
+            if page not in records:
+                records[page] = bytearray(PAGE * 3)
+            return ctypes.addressof(ctypes.c_char.from_buffer(records[page]))
 
         def syscall(cpu, user):
             # No other thread can wait on a private futex in this slice.
@@ -75,19 +76,42 @@ class Trace:
 
         cpu.hook_add(UC_HOOK_INSN, syscall, None, 1, 0, UC_X86_INS_SYSCALL)
         cpu.hook_add(UC_HOOK_MEM_UNMAPPED, fault)
-        cpu.hook_add(UC_HOOK_MEM_READ, read)
-        cpu.hook_add(UC_HOOK_BLOCK, block)
-        for tick, data in enumerate(inputs):
-            if len(data) > PAGE:
-                raise ValueError('Input exceeds exchange page')
-            cpu.mem_write(IO - 8, struct.pack('<Q', STOP) + data)
-            cpu.reg_write(UC_X86_REG_RDI, IO)
-            cpu.reg_write(UC_X86_REG_RSP, IO - 8)
-            cpu.emu_start(self.entry, STOP, count=500000)
-            pc = cpu.reg_read(UC_X86_REG_RIP)
-            if pc != STOP:
-                raise RuntimeError(f'Tick {tick}: did not return at {pc:#x}')
-            yield bytes(cpu.mem_read(IO, len(data)))
+        hooks = coverage()
+        slots = ctypes.create_string_buffer(hooks.cache_size())
+        err = hooks.attach(cpu._uch, slots, allocate)
+        if err:
+            raise unicorn.UcError(err)
+        try:
+            for tick, data in enumerate(inputs):
+                if len(data) > PAGE:
+                    raise ValueError('Input exceeds exchange page')
+                cpu.mem_write(IO - 8, struct.pack('<Q', STOP) + data)
+                cpu.reg_write(UC_X86_REG_RDI, IO)
+                cpu.reg_write(UC_X86_REG_RSP, IO - 8)
+                # Count blocks in the existing hook rather than tracing
+                # every instruction just to bound a stalled guest.
+                ctypes.c_uint.from_buffer(slots).value = 250000
+                cpu.emu_start(self.entry, STOP)
+                pc = cpu.reg_read(UC_X86_REG_RIP)
+                if pc != STOP:
+                    raise RuntimeError(f'Tick {tick}: did not return at {pc:#x}')
+                yield bytes(cpu.mem_read(IO, len(data)))
+        finally:
+            # Also flush when a route stops early. A split load can report
+            # the read before the second page fault has been handled.
+            for page, record in records.items():
+                if STACK <= page < STOP or page not in self.pages:
+                    continue
+                mask = int.from_bytes(record[:PAGE], 'little')
+                if mask:
+                    data = int.from_bytes(self.pages[page], 'little') & mask
+                    self.data[page] = (data | int.from_bytes(self.data.get(page, b''), 'little')).to_bytes(PAGE, 'little')
+                if record.count(0, PAGE) != PAGE * 2:
+                    for off, size in enumerate(memoryview(record)[PAGE:].cast('H')):
+                        if size > PAGE:
+                            raise ValueError(f'Cannot decode block at {page+off:#x}')
+                        if size:
+                            self.sizes[page+off] = max(size, self.sizes.get(page+off, 0))
 
     def decode(self):
         self.code, self.edges, self.blocks = {}, {}, {}
@@ -117,12 +141,12 @@ class Trace:
         # libraries may share all 32 low bits. Probe until an exact match
         # or an empty slot; never dispatch to a nearby captured block.
         pages = sorted(self.pages)
-        start = 0x200000
+        offset = STOP + PAGE
+        start = offset + sum(16 << (len(keys).bit_length() + 1) for keys in (self.blocks, pages))
         module = ['(module (type $block (func))',
                   '(import "host" "miss" (func $miss (param i64)))',
                   f'(memory (export "memory") {(start + len(pages)*PAGE + 65535)//65536})',
                   f'(table {len(self.blocks)} funcref)']
-        offset = 0
         for name, keys, values in [('code', self.blocks, range(len(self.blocks))),
                                    ('page', pages, range(start, start + PAGE*len(pages), PAGE))]:
             bits = len(keys).bit_length() + 1
@@ -144,8 +168,7 @@ class Trace:
                 (local.set $slot (i32.and (i32.add (local.get $slot) (i32.const 1)) (i32.const {mask})))
                 (br 0)) unreachable)''')
             offset += len(table)
-        if offset > STACK:
-            raise ValueError('Lookup tables overlap the guest stack')
+        assert offset == start
         for j, page in enumerate(pages):
             if page in self.data and any(self.data[page]):
                 module.append(segment(start + j * PAGE, self.data[page]))
