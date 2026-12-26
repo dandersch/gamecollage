@@ -89,6 +89,7 @@ def compile_slice(program, state, work, out, sound_root):
 def scene_build(linux, dest, game, scene, arch):
     name = scene['id']
     plan = dict(game, args=game['args'] + scene['args'], approach=scene['approach'],
+                settings=scene.get('settings', game.get('settings', {})),
                 train=game['train'] + scene.get('train', []), test=game['test'] + scene.get('test', []))
     if not re.fullmatch('[a-z0-9-]+', name) or not plan['train'] or not plan['test']:
         raise ValueError('Expected a scene id, training routes and independent tests')
@@ -160,6 +161,20 @@ def main():
     dest.mkdir(parents=True)
     (dest / 'private').mkdir(mode=0o700)
     arch = (linux / 'arch').read_text().strip()
+    # Reuse a cut and its game's capture contract together. Save a resolved
+    # recipe so the source download doesn't depend on sibling recipes.
+    for pair in config['pairs']:
+        for i, scene in enumerate(pair['scenes']):
+            if 'from' not in scene:
+                continue
+            other = json.loads((args.recipe.parent / scene['from']).read_text())
+            cut, = (s for p in other['pairs'] for s in p['scenes'] if s['id'] == scene['id'])
+            name = cut['game']
+            game = other['games'][name]
+            if config['games'].setdefault(name, game) != game:
+                raise ValueError(f'Conflicting recipes for {name}')
+            pair['scenes'][i] = cut
+    (dest / 'recipe.json').write_text(json.dumps(config, indent=2) + '\n')
     for pair in config['pairs']:
         pair['scenes'] = [scene_build(linux, dest, config['games'][scene['game']], scene, arch)
                           for scene in pair['scenes']]
@@ -175,7 +190,7 @@ def main():
                      'index.html', 'label.c', 'play.mjs', 'lift.py', 'openal.c', 'openal.mjs', 'present.S',
                      'record.py', 'runtime.mjs', 'rv64.py', 'test_build.py', 'verify-gl.mjs']:
             archive.add(HERE / name, f'scripts/native/{name}')
-        archive.add(args.recipe, 'scripts/native/scenes.json')
+        archive.add(dest / 'recipe.json', 'scripts/native/scenes.json')
         for name in ['scripts/slices/blocks.mjs', 'scripts/slices/compose.mjs', 'scripts/slices/check.sh',
                      'scripts/slices/probe.js', 'scripts/slices/check.js', 'web/bridge.js', 'web/slices', 'docs/native.md']:
             archive.add(root / name, name)

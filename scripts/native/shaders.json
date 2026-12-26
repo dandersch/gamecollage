@@ -1,0 +1,55 @@
+{
+  "games": {
+    "OpenMRac": {
+      "binary": "usr/games/openmrac",
+      "packages": ["openmrac", "openmrac-data"],
+      "args": ["--skip-settings"],
+      "opengl": "core",
+      "openal": true,
+      "tickStep": 24,
+      "keys": { "W": 82, "A": 80, "S": 81, "D": 79, " ": 40 },
+      "hint": "W accelerate · A/D steer · S brake or reverse",
+      "observe": [{ "name": "car", "stackPointer": 8304, "offset": 8, "size": 60 }],
+      "train": [
+        [[140, "W"], [41, "S"]],
+        [[53, "WA"], [42, "W"], [26, "WD"], [60, "S"]],
+        [[40, "D"], [32, "W"], [30, "A"]]
+      ],
+      "test": [
+        [[19, "W"], [16, "WD"], [32, "WA"], [37, ""], [46, "S"]],
+        [[12, "A"], [46, "WA"], [67, "W"], [38, "SD"]]
+      ]
+    }
+  },
+  "pairs": [
+    {
+      "id": "rolling-start", "title": "Rolling start",
+      "scenes": [
+        {
+          "id": "speedway", "game": "OpenMRac", "title": "Speedway",
+          "settings": {
+            ".local/share/Franticware/openmrac/settings-sdl2.dat": ["renderer 2", "fullscreen 0", "screen_x 480", "screen_y 320", "vsync 0", "antialiasing 0", "texture_filter 1", "last_players 1", "last_carsel1 1", "last_track 0"]
+          },
+          "args": [], "approach": [[4, ""], [1, " "], [3, ""], [1, "W"], [4, ""], [1, " "], [16, ""], [271, "W"]],
+          "test": [[[1768, "W"], [23, "WA"], [18, "S"]]],
+          "goal": "Hold W to reach the bend", "metric": ["car", 0, 1, "f32"], "target": 44, "action": "W"
+        },
+        { "id": "bank-turn", "from": "opengl.json" }
+      ]
+    },
+    {
+      "id": "cut-the-corner", "title": "Cut the corner",
+      "scenes": [
+        { "id": "the-ramp", "from": "opengl.json" },
+        {
+          "id": "factory-bend", "game": "OpenMRac", "title": "Factory bend",
+          "settings": {
+            ".local/share/Franticware/openmrac/settings-sdl2.dat": ["renderer 2", "fullscreen 0", "screen_x 480", "screen_y 320", "vsync 0", "antialiasing 0", "texture_filter 1", "last_players 1", "last_carsel1 3", "last_track 3"]
+          },
+          "args": [], "approach": [[4, ""], [1, " "], [3, ""], [1, "W"], [4, ""], [1, " "], [16, ""], [340, "W"]],
+          "goal": "Hold W + A to take the left turn", "metric": ["car", 4, 1, "f32"], "target": 27.5, "action": "WA"
+        }
+      ]
+    }
+  ]
+}
