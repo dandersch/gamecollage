@@ -1,7 +1,6 @@
 """Lift Unity's native PlayerLoop and compare it with desktop continuations."""
 from concurrent.futures import ProcessPoolExecutor
 import argparse
-import ctypes
 from itertools import product, repeat
 import json
 import multiprocessing
@@ -19,7 +18,7 @@ from capture import CECIL, OUT, SRC, run, unpack
 from build import package
 
 sys.path.insert(0, str(SRC.parent / 'native'))
-from sparse import SYS_FUTEX, WAIT_PRIVATE, Trace
+from sparse import parked_worker, Trace
 
 TICKS = 350
 ROUTES = dict(impact='0'*TICKS, escape='5'*TICKS, reverse='8'*TICKS,
@@ -32,32 +31,6 @@ ROUTES = dict(impact='0'*TICKS, escape='5'*TICKS, reverse='8'*TICKS,
               switch='2'*13 + '9'*32 + '4'*64 + '6'*41,
               pivot='1'*48 + '4'*39 + '0'*25 + ':'*38,
               brake='5'*46 + '4'*21 + '8'*41 + '2'*42)
-
-
-def job_worker(pid):
-    # The process is already group-stopped. Read the parked worker's Linux
-    # x86-64 user_regs_struct and user_fpregs_struct without running a job.
-    task, = [t for t in Path(f'/proc/{pid}/task').iterdir() if (t / 'comm').read_text().strip().lower() == 'job.worker 0']
-    tid = int(task.name)
-    libc = ctypes.CDLL(None, use_errno=True)
-
-    def ptrace(request, data=None):
-        if libc.ptrace(request, tid, 0, data) == -1:
-            raise OSError(ctypes.get_errno(), 'Cannot inspect Unity job worker')
-
-    ptrace(16)  # PTRACE_ATTACH
-    try:
-        os.waitpid(tid, 0)
-        regs = (ctypes.c_uint64 * 27)()
-        fp = (ctypes.c_uint32 * 128)()
-        ptrace(12, regs)  # PTRACE_GETREGS
-        ptrace(14, fp)    # PTRACE_GETFPREGS
-    finally:
-        ptrace(17)  # PTRACE_DETACH
-    if (regs[15], regs[13]) != (SYS_FUTEX, WAIT_PRIVATE):
-        raise ValueError('Expected a Unity worker asleep in a private futex wait')
-    return dict(futex=regs[14], resume=regs[16], r15=regs[0], r14=regs[1], r13=regs[2], r12=regs[3],
-                r5=regs[4], r3=regs[5], r4=regs[19], fs=regs[21], mxcsr=fp[6])
 
 
 def axes(route):
@@ -263,7 +236,7 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False):
                 (out / 'stage.json').write_bytes((root / 'stage.json').read_bytes())
                 words = len(json.loads((out / 'stage.json').read_text())['frame']) - 2
                 entry = [int(v, 16) for v in (root / 'entry').read_text().split()]
-                worker = job_worker(p.pid)
+                worker = parked_worker(p.pid, 'Job.worker 0')
                 trace, references = lift(out, p.pid, entry, worker, shots, words if shots or port else 0, on_demand)
                 if port:
                     from trainer import serve

@@ -1,6 +1,7 @@
 """Lift a warmed System V function across disjoint DSOs and anonymous JIT code."""
 import ctypes
 from functools import cache
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -19,8 +20,9 @@ from lift import PAGE
 
 
 # The guest sees a private stack followed by one exchange page. Enter with
-# RDI pointing at the exchange page, and return to a sentinel, not to Mono.
-STACK, IO, STOP = 0x100000, 0x110000, 0x111000
+# RDI pointing at the exchange page, and return to a sentinel. Leave room
+# below the exchange page for deep script interpreters and physics queries.
+STACK, IO, STOP = 0x10000, 0x110000, 0x111000
 BLOCK_LIMIT = 5_000_000
 SYS_FUTEX, WAIT_PRIVATE, WAKE_PRIVATE = 202, 128, 129
 # Both threads suspend inside the same libc syscall() wrapper. It compares
@@ -28,6 +30,32 @@ SYS_FUTEX, WAIT_PRIVATE, WAKE_PRIVATE = 202, 128, 129
 SAVED = dict(r3=UC_X86_REG_RBX, r4=UC_X86_REG_RSP, r5=UC_X86_REG_RBP, r12=UC_X86_REG_R12,
              r13=UC_X86_REG_R13, r14=UC_X86_REG_R14, r15=UC_X86_REG_R15,
              fs=UC_X86_REG_FS_BASE, mxcsr=UC_X86_REG_MXCSR)
+
+
+def parked_worker(pid, name):
+    # The process is already group-stopped. Read the parked worker's Linux
+    # x86-64 user_regs_struct and user_fpregs_struct without running a job.
+    task, = [t for t in Path(f'/proc/{pid}/task').iterdir() if (t / 'comm').read_text().strip().lower() == name.lower()]
+    tid = int(task.name)
+    libc = ctypes.CDLL(None, use_errno=True)
+
+    def ptrace(request, data=None):
+        if libc.ptrace(request, tid, 0, data) == -1:
+            raise OSError(ctypes.get_errno(), f'Cannot inspect {name}')
+
+    ptrace(16)  # PTRACE_ATTACH
+    try:
+        os.waitpid(tid, 0)
+        regs = (ctypes.c_uint64 * 27)()
+        fp = (ctypes.c_uint32 * 128)()
+        ptrace(12, regs)  # PTRACE_GETREGS
+        ptrace(14, fp)    # PTRACE_GETFPREGS
+    finally:
+        ptrace(17)  # PTRACE_DETACH
+    if (regs[15], regs[13]) != (SYS_FUTEX, WAIT_PRIVATE):
+        raise ValueError(f'Expected {name} asleep in a private futex wait')
+    return dict(futex=regs[14], resume=regs[16], r15=regs[0], r14=regs[1], r13=regs[2], r12=regs[3],
+                r5=regs[4], r3=regs[5], r4=regs[19], fs=regs[21], mxcsr=fp[6])
 
 
 @cache
