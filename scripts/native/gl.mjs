@@ -1,70 +1,7 @@
-// OpenGL desktop cuts share a resource tracker and two drawing paths:
-// fixed-function emulation and the game's own programmable pipeline.
-// The profiler runs both without a WebGL context.
-export function graphics(initial, data, gl, heap) {
-  const s = structuredClone(initial), enabled = new Set(s.enabled);
-  const textures = new Map(), buffers = new Map(), streams = new Map();
-  const VBO = 34962, EBO = 34963, TEX = 3553, CUBE = 34067, FLOAT = 5126;
-  const attrs = [32884, 32885, 32888, 32886]; // position, normal, UV, color
-  const direct = [2929, 2884, 3042, 32823, 3089]; // depth, cull, blend, polygon offset, scissor
-  const local = [TEX, 2896, 2903, 2977, 3168, 3169, 34913, 16384, 16385, 16386];
-  const matrices = { 5888: "model", 5889: "projection", 5890: "texture" };
-  const stacks = { model: [], projection: [], texture: [] };
-  const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
-  const width = s.programs ? 9 + 2 * s.units.length : 7;
-  const commands = new Uint32Array(4096 * width);
-  const values = new Float32Array(commands.buffer);
-  let count = 0, submitted = 0;
-  const u = {};
-  s.attributes ??= [];
-  s.material ??= { 4608: [.2, .2, .2, 1], 4609: [.8, .8, .8, 1], 4610: [0, 0, 0, 1],
-    5632: [0, 0, 0, 1], 5633: [0] };
-  s.lights ??= [0, 1, 2].map(i => ({ 4608: [0, 0, 0, 1], 4609: [1, 1, 1, 1],
-    4610: [1, 1, 1, 1], 4611: [0, 0, 1, 0] }));
-
-  function require(ok, message) {
-    if (!ok) throw Error(`Unsupported graphics state: ${message}`);
-  }
-  function floats(p, n) {
-    const a = data(p, n * 4);
-    return Array.from(new Float32Array(a.buffer, a.byteOffset, n));
-  }
-  function multiply(a, b) {
-    const result = new Array(b.length);
-    for (let j = 0; j < b.length; j += 4) for (let i = 0; i < 4; i++) {
-      result[j + i] = Math.fround(a[i] * b[j] + a[i + 4] * b[j + 1] + a[i + 8] * b[j + 2] + a[i + 12] * b[j + 3]);
-    }
-    return result;
-  }
-  function mult(b) {
-    const key = matrices[s.mode];
-    s[key] = multiply(s[key], b);
-  }
-  function enable(cap, on) {
-    if (on) enabled.add(cap);
-    else enabled.delete(cap);
-    if (direct.includes(cap)) {
-      if (on) gl?.enable(cap);
-      else gl?.disable(cap);
-    } else require(local.includes(cap), `capability ${cap}`);
-  }
-
-  function link(stages, inputs) {
-    const program = gl.createProgram();
-    for (const [type, source] of stages) {
-      const part = gl.createShader(type);
-      gl.shaderSource(part, `#version 300 es\nprecision highp float;\nprecision highp int;\n${source}`);
-      gl.compileShader(part);
-      if (!gl.getShaderParameter(part, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(part));
-      gl.attachShader(program, part);
-      gl.deleteShader(part);
-    }
-    for (const [name, index] of Object.entries(inputs)) gl.bindAttribLocation(program, index, name);
-    gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
-    return program;
-  }
-  if (gl && !s.programs) {
+// Shared by the live CPU player and isolated GPU captures. Without
+// programmable stages, emulate the compatibility pipeline in WebGL 2.
+export function linkProgram(gl, stages, inputs = {}, feedback) {
+  if (!stages) {
     const vertex = `
       layout(location=0) in vec4 position;
       layout(location=1) in vec3 normal;
@@ -125,7 +62,77 @@ export function graphics(initial, data, gl, heap) {
         if (textured) frag *= texture(image, sprite ? gl_PointCoord : coords);
         frag.rgb += shine;
       }`;
-    const program = link([[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]], {});
+    stages = [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]];
+  }
+  const program = gl.createProgram();
+  for (const [type, source] of stages) {
+    const part = gl.createShader(type);
+    gl.shaderSource(part, `#version 300 es\nprecision highp float;\nprecision highp int;\n${source}`);
+    gl.compileShader(part);
+    if (!gl.getShaderParameter(part, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(part));
+    gl.attachShader(program, part);
+    gl.deleteShader(part);
+  }
+  for (const [name, index] of Object.entries(inputs)) gl.bindAttribLocation(program, index, name);
+  if (feedback) gl.transformFeedbackVaryings(program, feedback, gl.INTERLEAVED_ATTRIBS);
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+  return program;
+}
+
+// OpenGL desktop cuts share a resource tracker and two drawing paths:
+// fixed-function emulation and the game's own programmable pipeline.
+// The profiler runs both without a WebGL context.
+export function graphics(initial, data, gl, heap) {
+  const s = structuredClone(initial), enabled = new Set(s.enabled);
+  const textures = new Map(), buffers = new Map(), streams = new Map();
+  const VBO = 34962, EBO = 34963, TEX = 3553, CUBE = 34067, FLOAT = 5126;
+  const attrs = [32884, 32885, 32888, 32886]; // position, normal, UV, color
+  const direct = [2929, 2884, 3042, 32823, 3089]; // depth, cull, blend, polygon offset, scissor
+  const local = [TEX, 2896, 2903, 2977, 3168, 3169, 34913, 16384, 16385, 16386];
+  const matrices = { 5888: "model", 5889: "projection", 5890: "texture" };
+  const stacks = { model: [], projection: [], texture: [] };
+  const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const width = s.programs ? 9 + 2 * s.units.length : 7;
+  const commands = new Uint32Array(4096 * width);
+  const values = new Float32Array(commands.buffer);
+  let count = 0, submitted = 0;
+  const u = {};
+  s.attributes ??= [];
+  s.material ??= { 4608: [.2, .2, .2, 1], 4609: [.8, .8, .8, 1], 4610: [0, 0, 0, 1],
+    5632: [0, 0, 0, 1], 5633: [0] };
+  s.lights ??= [0, 1, 2].map(i => ({ 4608: [0, 0, 0, 1], 4609: [1, 1, 1, 1],
+    4610: [1, 1, 1, 1], 4611: [0, 0, 1, 0] }));
+
+  function require(ok, message) {
+    if (!ok) throw Error(`Unsupported graphics state: ${message}`);
+  }
+  function floats(p, n) {
+    const a = data(p, n * 4);
+    return Array.from(new Float32Array(a.buffer, a.byteOffset, n));
+  }
+  function multiply(a, b) {
+    const result = new Array(b.length);
+    for (let j = 0; j < b.length; j += 4) for (let i = 0; i < 4; i++) {
+      result[j + i] = Math.fround(a[i] * b[j] + a[i + 4] * b[j + 1] + a[i + 8] * b[j + 2] + a[i + 12] * b[j + 3]);
+    }
+    return result;
+  }
+  function mult(b) {
+    const key = matrices[s.mode];
+    s[key] = multiply(s[key], b);
+  }
+  function enable(cap, on) {
+    if (on) enabled.add(cap);
+    else enabled.delete(cap);
+    if (direct.includes(cap)) {
+      if (on) gl?.enable(cap);
+      else gl?.disable(cap);
+    } else require(local.includes(cap), `capability ${cap}`);
+  }
+
+  if (gl && !s.programs) {
+    const program = linkProgram(gl);
     gl.useProgram(program);
     for (let i = 0; i < gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS); i++) {
       const { name, size } = gl.getActiveUniform(program, i);
@@ -173,7 +180,7 @@ export function graphics(initial, data, gl, heap) {
         require(header.test(source), "expected GLSL 330 core");
         return [type, source.replace(header, "")];
       });
-      const handle = gl && link(stages, program.inputs);
+      const handle = gl && linkProgram(gl, stages, program.inputs);
       gl?.useProgram(handle);
       const locations = {}, samplers = [];
       for (const [loc, uniform] of Object.entries(program.uniforms)) {
