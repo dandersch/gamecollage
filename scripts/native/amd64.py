@@ -568,7 +568,7 @@ def scalar(i, value, t):
 
 def instruction(p, i):
     op = i.mnemonic
-    if op in (M.NOP, M.PAUSE, M.ENDBR64, M.PREFETCHT0, M.MFENCE, M.CLD):
+    if op in (M.NOP, M.PAUSE, M.ENDBR64, M.PREFETCHT0, M.PREFETCHT2, M.MFENCE, M.CLD):
         return ''
     if hasattr(p, 'mxcsr'):
         if op == M.STMXCSR:
