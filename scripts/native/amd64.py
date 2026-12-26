@@ -39,6 +39,7 @@ TYPES = {'i': 'i32', 'p': 'f64', 'f': 'f32', 'd': 'f64'}
 ARGUMENTS = {
     'playSound': 'pf',
     'sin': 'd', 'cos': 'd', 'acos': 'd', 'asin': 'd', 'atan2': 'dd', 'pow': 'dd', 'fmod': 'dd',
+    'sinf': 'f', 'cosf': 'f', 'logf': 'f', 'sqrtf': 'f', 'fmodf': 'ff',
     'sincos': 'dpp', 'sincosf': 'fpp',
     'glClear': 'i', 'glClearColor': 'ffff', 'glViewport': 'iiii', 'glEnable': 'i', 'glDisable': 'i',
     'glCullFace': 'i', 'glFrontFace': 'i', 'glDepthMask': 'i', 'glDepthFunc': 'i', 'glBlendFunc': 'ii',
@@ -56,13 +57,18 @@ ARGUMENTS = {
     'glNormalPointer': 'iip', 'glColorPointer': 'iiip', 'glDrawElements': 'iiip', 'glDrawArrays': 'iii',
 }
 DOUBLES = {'sin', 'cos', 'acos', 'asin', 'atan2', 'pow', 'fmod'}
+SINGLES = {'sinf', 'cosf', 'logf', 'sqrtf', 'fmodf'}
 
 
 def abi(name):
     if name not in ARGUMENTS:
-        return 'lib', '(param i64 i64 i64 i64 i64 i64 i64) (result i64)'
+        # The first variadic double lives in xmm0 even when all integer
+        # argument registers are already occupied by the printf header.
+        extra = ' f64' if name == '__snprintf_chk' else ''
+        return 'lib', f'(param i64 i64 i64 i64 i64 i64 i64{extra}) (result i64)'
     params = ' '.join(TYPES[kind] for kind in ARGUMENTS[name])
-    return 'api', f'(param {params})' + (' (result f64)' if name in DOUBLES else '')
+    result = ' (result f64)' if name in DOUBLES else ' (result f32)' if name in SINGLES else ''
+    return 'api', f'(param {params}){result}'
 
 
 def decode(binary):
@@ -119,7 +125,7 @@ def prelude(program, used):
         yield f'(global $v{i} (mut v128) {ZERO})'
     for name in 'czsop':
         yield f'(global ${name} (mut i32) (i32.const 0))'
-    program.fmod = next((p for p in used if program.imports[p] == 'fmod'), None)
+    program.fmod = next((p for p in used if program.imports[p] in ('fmod', 'fmodf')), None)
     if program.fmod:
         yield '(global $st0 (mut f64) (f64.const 0)) (global $st1 (mut f64) (f64.const 0))'
 
@@ -167,9 +173,11 @@ def prelude(program, used):
             call = f'(call $api{target} {" ".join(args)})'
             if name in DOUBLES:
                 call = f'(global.set $v0 (f64x2.replace_lane 0 {ZERO} {call}))'
+            elif name in SINGLES:
+                call = f'(global.set $v0 (f32x4.replace_lane 0 {ZERO} {call}))'
             yield f'{call} (return_call $run)'
         elif name not in ('SDL_RenderPresent', 'SDL_GL_SwapWindow'):
-            extra = stack[0] if name == '__snprintf_chk' else '(i64.const 0)'
+            extra = stack[0] + ' (f64x2.extract_lane 0 (global.get $v0))' if name == '__snprintf_chk' else '(i64.const 0)'
             yield f'(global.set $r0 (call $api{target} {" ".join(params)} {extra})) (return_call $run)'
         yield ')'
 
@@ -395,6 +403,8 @@ def vector(p, i):
     elif op in (M.MOVLHPS, M.MOVHLPS):
         lane = int(op == M.MOVLHPS)
         result = f'(i64x2.replace_lane {lane} {a} (i64x2.extract_lane {1-lane} {b}))'
+    elif op == M.CVTDQ2PS:
+        result = f'(f32x4.convert_i32x4_s {b})'
     elif op == M.CVTPD2PS:
         result = f'(f32x4.demote_f64x2_zero {b})'
     elif op == M.CVTPS2PD:
@@ -409,6 +419,9 @@ def vector(p, i):
         # Multiply the low dword of each qword, not adjacent lanes.
         mask = '(v128.const i64x2 4294967295 4294967295)'
         result = f'(i64x2.mul (v128.and {a} {mask}) (v128.and {b} {mask}))'
+    elif op == M.SHUFPD:
+        lanes = [i.immediate8 & 1, 2 + ((i.immediate8 >> 1) & 1)]
+        result = shuffle(a, b, (lane * 8 + k for lane in lanes for k in range(8)))
     elif op in (M.PSHUFD, M.SHUFPS):
         lanes = [(i.immediate8 >> (2 * n)) & 3 for n in range(4)]
         if op == M.SHUFPS:
@@ -479,6 +492,9 @@ def instruction(p, i):
         x = f'(f32.reinterpret_i32 (i32.wrap_i64 {operand(p, i, 0)}))'
         return f'(global.set $st1 (global.get $st0)) (global.set $st0 (f64.promote_f32 {x}))'
     if p.fmod and op == M.FPREM:
+        if p.imports[p.fmod] == 'fmodf':
+            return f'''(global.set $st0 (f64.promote_f32 (call $api{p.fmod}
+                (f32.demote_f64 (global.get $st0)) (f32.demote_f64 (global.get $st1)))))'''
         return f'(global.set $st0 (call $api{p.fmod} (global.get $st0) (global.get $st1)))'
     if p.fmod and op == M.FNSTSW and i.op0_register == R.AX:
         test = p.code[i.next_ip]
@@ -487,6 +503,8 @@ def instruction(p, i):
     if p.fmod and op == M.FSTP:
         if i.op0_register == R.ST1:
             return ''
+        if i.op0_kind == Kind.MEMORY and width(i, 0) == 4:
+            return write(p, i, '(i64.extend_i32_u (i32.reinterpret_f32 (f32.demote_f64 (global.get $st0))))')
         if i.op0_kind == Kind.MEMORY and width(i, 0) == 8:
             return write(p, i, '(i64.reinterpret_f64 (global.get $st0))')
     if op == M.RET and i.op_count == 0:
@@ -529,6 +547,10 @@ def instruction(p, i):
         return divide(p, i)
     if op == M.NOT:
         return write(p, i, f'(i64.xor {operand(p, i, 0)} (i64.const -1))')
+    if op == M.BSR:
+        index = '(i64.sub (i64.const 63) (i64.clz (local.get $b)))'
+        return f'''(local.set $b {operand(p, i, 1)}) (global.set $z (i64.eqz (local.get $b)))
+            (if (i32.eqz (global.get $z)) (then {write(p, i, index)}))'''
     if op == M.BT and i.op0_kind == Kind.REGISTER:
         bit = f'(i64.and {operand(p, i, 1)} (i64.const {8 * width(i, 0) - 1}))'
         return f'(global.set $c (i32.and (i32.wrap_i64 (i64.shr_u {operand(p, i, 0)} {bit})) (i32.const 1)))'

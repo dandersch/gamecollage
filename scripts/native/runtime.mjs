@@ -89,6 +89,27 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound }
     labels.push(entry);
     return entry;
   }
+  // The HUD promotes floats to double. At an exact half, printf rounds to
+  // even while Number.toFixed rounds away from zero.
+  function fixed(x, digits) {
+    const scale = 10 ** digits;
+    if (Math.abs(x * scale) % 2 === 0.5) x = Math.trunc(x * scale) / scale;
+    return x.toFixed(digits);
+  }
+  // Rounding Math.sin to float is not the same as calling sinf. A one-bit
+  // change here can alter the next collision. Evaluate the guest libm's
+  // single-precision polynomial on the nearest quadrant, in double precision.
+  function sincosf(angle) {
+    if (angle === 0) return [angle, 1];
+    if (Math.abs(angle) >= 120) angle = Math.atan2(Math.sin(angle), Math.cos(angle));
+    const q = Math.round(angle * (2 / Math.PI));
+    const x = angle - q * (Math.PI / 2), t = x * x;
+    const sin = x * (1 + t * (-0.16666654943701084 + t * (0.008332178146138854 - t * 0.00019517298981385725)));
+    const cos = 1 + t * (-0.49999999725108224 + t * (0.041666623324344516
+      + t * (-0.001388676379437604 + t * 0.000024390450703564542)));
+    const values = [sin, cos, -sin, -cos];
+    return [values[q & 3], values[(q + 1) & 3]];
+  }
   const lib = {
     memcpy: copy, memmove: copy,
     malloc(size) {
@@ -185,11 +206,13 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound }
       return lib.__snprintf_chk(p, size, flag, size, format, a, b);
     },
     dcgettext(domain, message) { return message; },
-    __snprintf_chk(p, max, flag, size, format, a, b) {
+    __snprintf_chk(p, max, flag, size, format, a, b, x) {
       const fmt = string(format);
       if ((max >>> 0) > (size >>> 0)) throw Error("Invalid printf size");
       let text;
       if (fmt === "%d") text = String(a | 0);
+      else if (/^%\.[0-9]f[^%]*$/.test(fmt)) text = fixed(x, Number(fmt[2])) + fmt.slice(4);
+      else if (fmt === "%d:%05.2f") text = `${a | 0}:${fixed(x, 2).padStart(5, "0")}`;
       else if (/^[^%]*%02d$/.test(fmt)) text = fmt.slice(0, -4) + String(a | 0).padStart(2, "0");
       else if (fmt === "%-11s- %s") text = `${string(a).padEnd(11)}- ${string(b)}`;
       else throw Error(`Unsupported format: ${fmt}`);
@@ -258,6 +281,9 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound }
     SDL_LockAudio() {}, SDL_UnlockAudio() {},
     SDL_RenderClear() { return 0; }, SDL_RenderCopy() { return 0; }, SDL_SetRenderTarget() { return 0; },
   };
+  // libstdc++ operator new(size_t) and sized delete(void *, size_t).
+  lib._Znwm = lib.malloc;
+  lib._ZdlPvm = lib.free;
   const gpu = state.gpu && graphics(state.gpu, data, gl, lib);
   const api = {
     playSound(p, gain) {
@@ -266,14 +292,16 @@ export function restore(module, image, state, { graphics, gl, rasterize, sound }
       sound?.(name, Math.max(0, Math.min(1, gain)));
     },
     sin: Math.sin, cos: Math.cos, acos: Math.acos, asin: Math.asin, atan2: Math.atan2, pow: Math.pow,
-    fmod: (x, y) => x % y,
+    sinf: x => sincosf(x)[0], cosf: x => sincosf(x)[1], logf: Math.log, sqrtf: Math.sqrt,
+    fmod: (x, y) => x % y, fmodf: (x, y) => x % y,
     sincos(x, s, c) {
       view.setFloat64(touch(s, 8), Math.sin(x), true);
       view.setFloat64(touch(c, 8), Math.cos(x), true);
     },
     sincosf(x, s, c) {
-      view.setFloat32(touch(s, 4), Math.sin(x), true);
-      view.setFloat32(touch(c, 4), Math.cos(x), true);
+      const [sin, cos] = sincosf(x);
+      view.setFloat32(touch(s, 4), sin, true);
+      view.setFloat32(touch(c, 4), cos, true);
     },
     ...gpu?.api,
   };
