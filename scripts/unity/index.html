@@ -113,6 +113,10 @@
   #range b {color:#ffce77}
   #range #export-clip {color:#231938;background:#ffce77;font-weight:800}
   #range #export-clip:hover {background:#ffe4b3}
+  #job {margin:0 auto 10px;width:fit-content;max-width:94%;padding:8px 12px;background:#14102ff5;
+    border-radius:12px;flex-wrap:wrap;justify-content:center;pointer-events:auto;font-size:13px;font-variant-numeric:tabular-nums}
+  #job button {background:#77f6da;color:#14102f;font-weight:800;min-height:36px}
+  #job button:hover {background:#b9ffed}
   p {font-size:15px;text-shadow:0 2px 8px #211336,0 1px 3px #211336;margin:0 auto 16px}
   #cuts {gap:3px;background:#110d26b5;border-radius:13px;padding:4px;border:1px solid #ffffff29}
   #cuts button {font-size:13px;min-height:36px;padding:0 12px;background:transparent;color:#cac1df;border:0;border-radius:9px}
@@ -285,6 +289,7 @@
   <button id="takeover" hidden>Take control</button>
   <section>
     <p role="status"></p>
+    <nav id="job" aria-label="Build status" hidden><span role="status"></span><button hidden>Download HTML</button></nav>
     <nav id="timeline" aria-label="Recorded run" hidden>
       <button id="prev" aria-label="Previous frame" title="Previous frame (,)"><svg viewBox="0 0 24 24"><path d="M6 5v14m12-13L9 12l9 6Z"/></svg></button>
       <input id="seek" type="range" aria-label="Select frame" step="1">

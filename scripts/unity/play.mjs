@@ -203,7 +203,7 @@ export async function mount(data, save, restore) {
         $('#mark-out b').textContent = trim.to;
         $('#mark-in').disabled = state.tick >= trim.to;
         $('#mark-out').disabled = state.tick <= trim.from;
-        $('#export-clip').textContent = `Save ${((trim.to-trim.from)*state.dt).toFixed(2)} s`;
+        $('#export-clip').textContent = `${game.compile ? 'Build' : 'Save'} ${((trim.to-trim.from)*state.dt).toFixed(2)} s`;
       } else seek.removeAttribute('style');
     }
     if (game.repairing) {
@@ -221,7 +221,8 @@ export async function mount(data, save, restore) {
         start === cut.saved ? 'Continue from your saved moment.' : hint;
       if (game.record && !state.over) {
         $('#play').textContent = game.busy ? 'Saving frame…' : atCut ? 'Record' : rewound ? 'Record from here' : 'Resume';
-        if (atCut) $('p').textContent = 'Play on the desktop CPU. Pause with P, then trim and save inputs.';
+        if (atCut) $('p').textContent = game.compile ? 'Record a run. Press P to pause, then trim and build a playable clip.' :
+          'Play on the desktop CPU. Pause with P, then trim and save inputs.';
       }
     }
     window.sceneState = info;
@@ -485,7 +486,7 @@ export async function mount(data, save, restore) {
   };
   $('#mark-in').onclick = () => { game.trim.from = game.state.tick; refresh(); };
   $('#mark-out').onclick = () => { game.trim.to = game.state.tick; refresh(); };
-  $('#export-clip').onclick = () => $('#save').click();
+  $('#export-clip').onclick = () => game.compile ? game.compile(game.trim) : $('#save').click();
   $('#pause').onclick = pause;
   $('#retry').onclick = () => select(start);
   async function capture({cut, game, start}) {
