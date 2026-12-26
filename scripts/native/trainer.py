@@ -31,14 +31,14 @@ def serve(port, out, name, ticks, buttons, trace, references, check, expand):
         result = expand(prefix)
         if result is None:
             return packed
-        pages, data, sizes, reference = result
+        pages, reads, sizes, reference = result
         if len(reference['states']) < len(prefix):
             raise ValueError('Trace terminated before the requested input')
         # Decode into new dictionaries. A compiler failure or a different
         # outcome on a previously verified route must not poison the union.
         candidate = copy(trace)
-        candidate.pages, candidate.data, candidate.sizes = trace.pages.copy(), trace.data.copy(), trace.sizes.copy()
-        candidate.merge(pages, data, sizes)
+        candidate.pages, candidate.reads, candidate.sizes = trace.pages.copy(), trace.reads.copy(), trace.sizes.copy()
+        candidate.merge(pages, reads, sizes)
         binary = out / 'candidate.wasm'
         candidate.lift(binary)
         ref = {f'live-{len(references)}': reference}

@@ -78,17 +78,15 @@ class Trace:
         self.entry, self.mxcsr, self.read_page = entry, mxcsr, read_page
         self.worker = worker
         self.regs = [0] * 16 + [fs]
-        self.pages, self.data, self.sizes = {}, {}, {}
+        self.pages, self.reads, self.sizes = {}, {}, {}
 
-    def merge(self, pages, data, sizes):
+    def merge(self, pages, reads, sizes):
         """Union reads from alternate executions of the same stopped process."""
         self.pages.update(pages)
         for pc, size in sizes.items():
             self.sizes[pc] = max(size, self.sizes.get(pc, 0))
-        for addr, page in data.items():
-            # Each partial page contains only original bytes or zeros.
-            previous = self.data.get(addr, b'')
-            self.data[addr] = (int.from_bytes(page, 'little') | int.from_bytes(previous, 'little')).to_bytes(PAGE, 'little')
+        for addr, mask in reads.items():
+            self.reads[addr] = self.reads.get(addr, 0) | mask
 
     def train(self, inputs, *, resume=None, bookmarks=None):
         # Unicorn's ctypes callbacks form cycles. Python's allocation
@@ -194,8 +192,7 @@ class Trace:
                     continue
                 mask = int.from_bytes(record[:PAGE], 'little')
                 if mask:
-                    data = int.from_bytes(self.pages[page], 'little') & mask
-                    self.data[page] = (data | int.from_bytes(self.data.get(page, b''), 'little')).to_bytes(PAGE, 'little')
+                    self.reads[page] = self.reads.get(page, 0) | mask
                 if record.count(0, PAGE) != PAGE * 2:
                     for off, size in enumerate(memoryview(record)[PAGE:].cast('H')):
                         if size > PAGE:
@@ -232,9 +229,7 @@ class Trace:
         for j, addr in enumerate(sorted(self.pages)):
             bits = int.from_bytes(mask[j*PAGE:(j+1)*PAGE], 'little')
             if bits:
-                value = int.from_bytes(self.pages[addr], 'little') & bits
-                original = int.from_bytes(self.data.get(addr, b''), 'little')
-                self.data[addr] = (original | value).to_bytes(PAGE, 'little')
+                self.reads[addr] = self.reads.get(addr, 0) | bits
 
     def lift(self, path, *, survey=False):
         self.decode()
@@ -245,9 +240,12 @@ class Trace:
         offset = STOP + PAGE
         start = offset + sum(16 << (len(keys).bit_length() + 1) for keys in (self.blocks, pages))
         space = len(pages)*PAGE
+        # An unaligned 16-byte load fits in a 32-bit window of the validity
+        # bitmap. Pad the last window even when it ends on a Wasm page.
+        size = start + space + (space if survey else space//8 + 3)
         module = ['(module (type $block (func))',
                   '(import "host" "miss" (func $miss (param i64)))',
-                  f'(memory (export "memory") {(start + space*(2 if survey else 1) + 65535)//65536})',
+                  f'(memory (export "memory") {(size + 65535)//65536})',
                   f'(table {len(self.blocks)} funcref)']
         for name, keys, values in [('code', self.blocks, range(len(self.blocks))),
                                    ('page', pages, range(start, start + PAGE*len(pages), PAGE))]:
@@ -284,9 +282,43 @@ class Trace:
                     (i32.sub (i32.const 4096) (local.get $limit)))))
                 (local.get $at))''')
         else:
+            # A missing byte used to look like an observed zero. Track the
+            # *reads*, never the pattern of nonzero bytes in private memory.
+            # Only the former are safe to publish alongside the slice.
+            valid = start + space
+            low = int.from_bytes(b'\1' * (PAGE//8), 'little')
             for j, page in enumerate(pages):
-                if page in self.data and any(self.data[page]):
-                    module.append(segment(start + j * PAGE, self.data[page]))
+                mask = self.reads.get(page, 0)
+                if not mask:
+                    continue
+                data = int.from_bytes(self.pages[page], 'little') & mask
+                if data:
+                    module.append(segment(start + j * PAGE, data.to_bytes(PAGE, 'little')))
+                lanes = mask.to_bytes(PAGE, 'little')
+                bits = sum((int.from_bytes(lanes[i::8], 'little') & low) << i for i in range(8))
+                module.append(segment(valid + j * (PAGE//8), bits.to_bytes(PAGE//8, 'little')))
+            module.append(f'''(func $bitmap (param $at i32) (result i32)
+                (i32.add (i32.const {valid - start//8}) (i32.shr_u (local.get $at) (i32.const 3))))
+              (func $read (param $p i64) (param $limit i32) (result i32) (local $at i32) (local $bits i32)
+                (local.set $at (call $ptr (local.get $p) (local.get $limit)))
+                (if (i32.ge_u (local.get $at) (i32.const {start})) (then
+                  (local.set $bits (i32.shl
+                    (i32.sub (i32.shl (i32.const 1) (i32.sub (i32.const 4096) (local.get $limit))) (i32.const 1))
+                    (i32.and (local.get $at) (i32.const 7))))
+                  (if (i32.ne (local.get $bits) (i32.and (local.get $bits) (i32.load (call $bitmap (local.get $at)))))
+                    (then (call $miss (local.get $p)) unreachable))))
+                (local.get $at))
+              (func $mark (param $at i32) (param $bits i32) (local $word i32)
+                (if (i32.ge_u (local.get $at) (i32.const {start})) (then
+                  (local.set $word (call $bitmap (local.get $at)))
+                  (i32.store (local.get $word) (i32.or (i32.load (local.get $word))
+                    (i32.shl (local.get $bits) (i32.and (local.get $at) (i32.const 7))))))))''')
+            # Evaluate the source before marking the destination. A string
+            # move can read and write overlapping ranges in the same step.
+            for width, store in amd64.STORE.items():
+                module.append(f'''(func ${store} (param $at i32) (param $v {store.split('.')[0]})
+                    ({store} (local.get $at) (local.get $v))
+                    (call $mark (local.get $at) (i32.const {(1 << width)-1})))''')
         module.extend(amd64.prelude(self, [], [f'''
           (global $pc (export "pc") (mut i64) (i64.const 0))
           (global $budget (mut i32) (i32.const 0))
@@ -353,9 +385,10 @@ class Trace:
             module.append(')')
         module.append(')')
         wat = '\n'.join(module)
-        if survey:
-            # Instrument guest loads only, not stores or the lookup tables.
-            wat = re.sub(r'(\(\w+\.load\w* \(call )\$ptr ', r'\1$read ', wat)
+        # Instrument guest accesses only, not the lookup tables or bitmap.
+        wat = re.sub(r'(\(\w+\.load\w* \(call )\$ptr ', r'\1$read ', wat)
+        if not survey:
+            wat = re.sub(r'\((\w+\.store\w*) \(call \$ptr ', r'(call $\1 (call $ptr ', wat)
         subprocess.run(['wat2wasm', '--enable-tail-call', '-', '-o', path],
                        input=wat, text=True, check=True)
 

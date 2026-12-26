@@ -111,9 +111,9 @@ def compile_cut(out, args):
                     jobs[pool.submit(train, fd, entry, worker, route, at, mark, save)] = name, at
                 for job in as_completed(jobs):
                     name, at = jobs.pop(job)
-                    pages, data, sizes, frames, marks = job.result()
+                    pages, reads, sizes, frames, marks = job.result()
                     bookmarks.update(marks)
-                    trace.merge(pages, data, sizes)
+                    trace.merge(pages, reads, sizes)
                     prefix = references[control]['states'][:at] if at else ()
                     references[name] = reference(pending[name], frames, prefix)
                     print(f'{name}: {at}+{len(frames)} frames, {len(trace.sizes)} blocks', flush=True)
@@ -158,8 +158,8 @@ def compile_cut(out, args):
                 # without charging a short input for a 30-second x86 run.
                 route = (keys + [0]*90)[:TICKS]
                 at, mark = fork(route)
-                pages, data, sizes, frames, _ = train(fd, entry, worker, route, at, mark)
-                return pages, data, sizes, reference(route, frames, references[control]['states'][:at])
+                pages, reads, sizes, frames, _ = train(fd, entry, worker, route, at, mark)
+                return pages, reads, sizes, reference(route, frames, references[control]['states'][:at])
 
             bundle(out, args.pair, demo)
             serve(args.serve, out, stage['game'], TICKS, None if fps else bytes(range(48, 80)),

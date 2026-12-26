@@ -731,7 +731,7 @@ def instruction(p, i):
                 if not restore or mask.mnemonic != M.AND or restore.mnemonic != M.FLDENV or \
                         address(p, i) != address(p, restore) or mask.memory_displacement != i.memory_displacement + 4:
                     raise NotImplementedError
-                return f'(i32.store16 offset=4 (call $ptr {address(p, i)} (i32.const 4068)) (i32.const 0))'
+                return f'(i64.store16 (call $ptr (i64.add {address(p, i)} (i64.const 4)) (i32.const 4094)) (i64.const 0))'
             return ''
         if op == M.FLD and i.op0_kind == Kind.MEMORY and width(i, 0) == 8:
             return f'(global.set $st1 (global.get $st0)) (global.set $st0 (f64.reinterpret_i64 {operand(p, i, 0)}))'

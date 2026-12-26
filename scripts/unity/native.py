@@ -49,7 +49,7 @@ def train(fd, entry, worker, route, words, stop_on_fall=False):
             states.append(struct.unpack_from(f'<{words}I', frame, 8))
         if (stop_on_fall or not words) and struct.unpack_from('<f', frame, 12)[0] < -.1:
             break
-    return trace.pages, trace.data, trace.sizes, states
+    return trace.pages, trace.reads, trace.sizes, states
 
 
 def throws(ticks):
@@ -107,15 +107,15 @@ def lift(out, pid, entry, worker, shots, words, on_demand=False):
         for _ in range(24):
             traces = pool.map(train, repeat(mem.fileno()), repeat(entry), repeat(worker), routes,
                               repeat(words), repeat(not shots))
-            for index, (pages, data, sizes, states) in enumerate(traces):
+            for index, (pages, reads, sizes, states) in enumerate(traces):
                 if states:
                     route = routes[index][:len(states)]
                     references[route] = dict(keys=route, states=states)
                     if (index+1) % 12 == 0 or index+1 == len(routes):
                         print(f'Traced {index+1}/{len(routes)} routes', flush=True)
-                trace.merge(pages, data, sizes)
+                trace.merge(pages, reads, sizes)
             trace.lift(wasm)
-            print(f'{len(trace.blocks)} blocks, {len(trace.data)} data pages, {wasm.stat().st_size} bytes', flush=True)
+            print(f'{len(trace.blocks)} blocks, {len(trace.reads)} data pages, {wasm.stat().st_size} bytes', flush=True)
             if on_demand:
                 break
             # Recheck every failure, even when several hit the same address.
@@ -249,8 +249,8 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
                             if not json.loads(subprocess.check_output(command, input=json.dumps([prefix]).encode())):
                                 return None
                             route = prefix.ljust(ticks, '0')
-                            pages, data, sizes, states = train(mem.fileno(), entry, worker, route, words, not shots)
-                            return pages, data, sizes, dict(keys=route[:len(states)], states=states)
+                            pages, reads, sizes, states = train(mem.fileno(), entry, worker, route, words, not shots)
+                            return pages, reads, sizes, dict(keys=route[:len(states)], states=states)
 
                         serve(port, out, 'bowling' if shots else 'native', ticks, bytes(range(48, 52 if shots else 64)),
                               trace, references, check, expand)

@@ -68,7 +68,7 @@ class CodeSliceTest(unittest.TestCase):
                 import {{readFileSync}} from 'node:fs';
                 const module = new WebAssembly.Module(readFileSync(process.argv[2]));
                 probe(module, (mod, prepare) => {{
-                  const g = new WebAssembly.Instance(mod, {{host:{{miss() {{throw Error();}}}}}}).exports;
+                  const g = new WebAssembly.Instance(mod, {{host:{{miss(p) {{throw RangeError(String(p));}}}}}}).exports;
                   prepare?.(g);
                   const io = new Uint32Array(g.memory.buffer, g.io.value, 1);
                   return n => {{ io[0] = n; g.step(); return io; }};
@@ -77,12 +77,38 @@ class CodeSliceTest(unittest.TestCase):
             routes = [[PAGE-1], [PAGE+12, 0]]
             trace.lift(wasm)
             before = probe(check, routes, wasm=wasm)
+            self.assertEqual([int(addr) for addr, _, _ in before[2]], [table+PAGE-1, table+PAGE+12])
             full = probe(check, routes, trace=trace)
-            self.assertNotEqual(before, full)
+            self.assertEqual(full[2], [])
             trace.lift(wasm)
             self.assertEqual(probe(check, routes, wasm=wasm), full)
-            self.assertEqual(trace.data[table][-1:] + trace.data[table+PAGE][:4], b'WXYZ\0')
+            self.assertIn(b'XYZ\0', wasm.read_bytes())
             self.assertNotIn(b'private data', wasm.read_bytes())
+
+    @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
+    def test_guest_writes_validate_only_the_bytes_written(self):
+        from sparse import Trace
+        # Store a dword at one offset and read back at another. Training
+        # visits both pages, but never the bytes around their boundary.
+        entry, table = 0x400000, 0x500000
+        code = b'\x48\xb8' + struct.pack('<Q', table) + bytes.fromhex(
+            '8b0f 8b5708 891408 8b4f04 8b0408 8907 c3')
+        trace = Trace(entry, 0, 0x1f80, lambda a: (code if a == entry else b'').ljust(PAGE, b'\0'))
+        list(trace.train([struct.pack('<III', n, n, 17) for n in (0, PAGE+8)]))
+        with TemporaryDirectory() as tmp:
+            wasm = Path(tmp) / 'step.wasm'
+            trace.lift(wasm)
+            subprocess.run(['node', '--input-type=module', '-', wasm], text=True, check=True, timeout=10, input='''
+                import assert from 'node:assert/strict';
+                import {readFileSync} from 'node:fs';
+                const mod = new WebAssembly.Module(readFileSync(process.argv[2]));
+                const g = new WebAssembly.Instance(mod, {host:{miss(p) { throw RangeError(String(p)); }}}).exports;
+                const io = new Uint32Array(g.memory.buffer, g.io.value, 3);
+                io.set([4095, 4095, 0x12345678]); g.step(); assert.equal(io[0], 0x12345678);
+                io.set([32, 4095, 0]); g.step(); assert.equal(io[0], 0x12345678);
+                io.set([4095, 4096, 0]); assert.throws(g.step, RangeError);
+                io.set([4095, 4094, 0]); assert.throws(g.step, RangeError);
+            ''')
 
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
     def test_sparse_step_bounds_a_spin_on_covered_code(self):

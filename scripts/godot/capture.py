@@ -125,4 +125,4 @@ def train(fd, entry, worker, route, offset=0, resume=None, save=()):
         lost = (count <= 0 or height < -5) if fps else (not count or first)
         if lost:
             break  # Stop before a scene reload on death.
-    return trace.pages, trace.data, trace.sizes, states, marks
+    return trace.pages, trace.reads, trace.sizes, states, marks
