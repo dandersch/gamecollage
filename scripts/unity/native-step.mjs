@@ -43,6 +43,5 @@ export function compare(module, references) {
     if (!advance.wakes.value) throw Error(`${name}: worker never ran`);
     wakes += advance.wakes.value;
   }
-  console.log(`${wakes} completed Unity worker handoffs`);
-  return playable;
+  return {steps:playable, wakes};
 }
