@@ -13,7 +13,7 @@
 
 uint64_t registers[64];
 static uint32_t cut, frame, ticks, want, held, nkeys, codes[32], nwatch;
-static struct { uint32_t offset, size; } watch[32];
+static struct { uint32_t offset, size, indirect, skip; } watch[32];
 static FILE *trace;
 static const void *pixels;
 static int width, height, capture;
@@ -36,7 +36,7 @@ __attribute__((constructor)) static void start(int argc, char **argv) {
     // A little-endian header followed by one requested key mask per frame.
     check(fread(&cut, 4, 1, stdin) && fread(&nkeys, 4, 1, stdin) && nkeys <= 32 &&
           fread(codes, 4, nkeys, stdin) == nkeys && fread(&nwatch, 4, 1, stdin) &&
-          nwatch <= 32 && fread(watch, 8, nwatch, stdin) == nwatch &&
+          nwatch <= 32 && fread(watch, sizeof *watch, nwatch, stdin) == nwatch &&
           fread(&want, 4, 1, stdin), "bad input plan");
     capture = getenv("SNAPSHOT") && *getenv("SNAPSHOT") == '1';
     trace = fopen("frames.bin", "wb");
@@ -139,8 +139,12 @@ void present(SDL_Renderer *renderer) {
     if (++frame == cut && capture) snapshot((uintptr_t)info.dli_fbase);
     if (frame >= cut) {
         save(trace, &ticks, 4);
-        for (unsigned i = 0; i < nwatch; ++i)
-            save(trace, (char *)info.dli_fbase + watch[i].offset, watch[i].size);
+        for (unsigned i = 0; i < nwatch; ++i) {
+            void *data = (char *)info.dli_fbase + watch[i].offset;
+            if (watch[i].indirect) memcpy(&data, data, sizeof data);
+            check(data != NULL, "unavailable object");
+            save(trace, (char *)data + watch[i].skip, watch[i].size);
+        }
         save(trace, pixels, width * height * 4);
     }
     pixels = NULL;

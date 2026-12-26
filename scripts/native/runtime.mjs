@@ -171,17 +171,22 @@ export function restore(module, image, state) {
     bytes.fill(1, start >>> 12, (start + size) >>> 12);
     pos += size;
   }
-  const watch = Object.values(state.watch).map(([p, n]) => {
-    touch(p, n);
-    return bytes.subarray(p, p + n);
-  });
+  function address([p, , indirect, skip]) {
+    return indirect ? read(p) + skip : p;
+  }
   function sample([name, offset, scale = 1]) {
-    const [addr, size] = state.watch[name];
-    if (offset < 0 || offset + 4 > size || offset % 4 || !scale) throw Error(`Bad metric: ${name}`);
-    return (read(addr + offset) | 0) / scale;
+    const range = state.watch[name];
+    if (offset < 0 || offset + 4 > range[1] || offset % 4 || !scale) throw Error(`Bad metric: ${name}`);
+    return (read(address(range) + offset) | 0) / scale;
   }
   return {
-    watch,
+    get watch() {
+      return Object.values(state.watch).map(range => {
+        const p = address(range), size = range[1];
+        touch(p, size);
+        return bytes.subarray(p, p + size);
+      });
+    },
     coverage: bytes.subarray(0, 0x100000),
     get ticks() { return ticks; },
     get ended() { return !!state.playing && !sample(state.playing); },

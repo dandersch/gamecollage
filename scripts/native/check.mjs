@@ -1,0 +1,94 @@
+// A fresh Wasm instance per branch, including branches excluded from profiling.
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { restore } from "./runtime.mjs";
+
+const [dir, evidence, mode = "verify", count] = process.argv.slice(2);
+const state = JSON.parse(readFileSync(join(dir, "scene.json")));
+const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+const path = join(evidence, "coverage.bin");
+const coverage = mode === "explore" ? readFileSync(path) : new Uint8Array(0x100000);
+
+async function load(dir) {
+  const module = await WebAssembly.compile(readFileSync(join(dir, "data/game.wasm")));
+  const image = readFileSync(join(dir, "data/state.bin"));
+  return () => restore(module, image, state);
+}
+
+function collect(game) {
+  const tags = game.coverage;
+  for (let j = 0; j < tags.length; j++) coverage[j] = Math.max(coverage[j], tags[j]);
+}
+
+function probe(game, plan) {
+  let frames = 0;
+  for (const [until, mask] of plan) {
+    while (!game.ended && game.ticks < state.ticks + until) {
+      game.step(mask);
+      game.pixels; // Include the host's final framebuffer read.
+      frames++;
+    }
+  }
+  return frames;
+}
+
+const fresh = await load(dir);
+if (mode === "explore") {
+  // Keep the native test routes sealed. Instead, probe the candidate with
+  // idling, sustained keys and deterministic chords of varying durations.
+  const n = Object.keys(state.keys).length;
+  let seed = 1, explored = 0, full;
+  const random = max => Math.floor((seed = seed * 16807 % 2147483647) * max / 2147483647);
+  const gaps = [];
+  for (let i = 0; i <= n + 32; i++) {
+    const plan = [];
+    if (i <= n) {
+      plan.push([90000, i ? 1 << (i - 1) : 0]);
+    } else {
+      for (let t = 0; t < 15000;) {
+        t = Math.min(t + 100 + random(1400), 15000);
+        plan.push([t, (1 << random(n)) | (1 << random(n))]);
+      }
+    }
+    try {
+      explored += probe(fresh(), plan);
+    } catch (error) {
+      // Re-run the *whole* failing path, not just up to the first miss.
+      // If the full lift also fails, this is not a repairable omission.
+      full ??= await load(evidence);
+      const game = full();
+      explored += probe(game, plan);
+      collect(game);
+      gaps.push({ plan, reason: error.message });
+    }
+  }
+  if (gaps.length) {
+    writeFileSync(path, coverage);
+    writeFileSync(join(evidence, "gaps.json"), JSON.stringify(gaps));
+    console.log(`Found ${gaps.length} incomplete paths; first: ${gaps[0].reason}`);
+  } else {
+    console.log(`Ran ${explored} frames on ${n + 33} additional input branches without a miss`);
+  }
+} else {
+  const checks = JSON.parse(readFileSync(join(evidence, "reference.json")));
+  let steps = 0;
+  for (const [i, { keys, frames }] of checks.entries()) {
+    if (mode === "profile" && i >= Number(count)) break;
+    const game = fresh();
+    for (const [j, [ticks, data, pixels]] of frames.entries()) {
+      try {
+        if (j) game.step(keys[j - 1]);
+        if (game.ticks !== ticks) throw Error(`Clock: ${game.ticks} instead of ${ticks}`);
+        if (hash(Buffer.concat(game.watch)) !== data) throw Error("Game state differs");
+        if (hash(game.pixels) !== pixels) throw Error("Frame differs");
+      } catch (error) {
+        throw Error(`Branch ${i}, frame ${j}: ${error.message}`, { cause: error });
+      }
+    }
+    steps += keys.length;
+    if (mode === "profile") collect(game);
+  }
+  if (mode === "profile") writeFileSync(path, coverage);
+  console.log(`Matched ${steps} post-cut frames, game objects and clock (${mode})`);
+}

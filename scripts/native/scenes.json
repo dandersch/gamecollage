@@ -1,0 +1,68 @@
+{
+  "games": {
+    "Freedoom": {
+      "binary": "usr/games/chocolate-doom",
+      "args": ["-iwad", "/usr/share/games/doom/freedoom2.wad", "-mmap", "-nosound", "-nomouse", "-nograbmouse", "-nogui", "-1", "-skill", "2"],
+      "keys": { "W": 82, "S": 81, "J": 80, "L": 79, "A": 54, "D": 55, " ": 224, "E": 44 },
+      "hint": "WASD move · ← → turn · Space fire · E use",
+      "observe": ["viewx", "viewy", "viewz", "viewangle", "leveltime", "rndindex", "players"],
+      "playing": ["players", 44],
+      "train": [
+        [[40, "W "], [33, "A "], [20, "L"], [40, "W"]],
+        [[100, " "], [30, "D "], [60, "J"]]
+      ],
+      "test": [
+        [[13, "W"], [11, "J "], [30, "A "], [50, ""]],
+        [[72, "W"], [25, "D"], [17, "E"], [17, "L "], [46, "S "]]
+      ]
+    },
+    "Sopwith": {
+      "binary": "usr/games/sopwith",
+      "args": ["-q"],
+      "keys": { "D": 27, "A": 29, "W": 54, "F": 55, "S": 56, "H": 11, " ": 44, "B": 5 },
+      "hint": "W/S pitch · A/D speed · F flip · Space fire · B bomb · H home",
+      "observe": ["displx", "countmove", "explseed", "endstat", "keysdown", "numtarg", "playmode", ["consoleplayer", 240, 12]],
+      "playing": ["playmode", 0],
+      "train": [
+        [[35, " B"], [18, "W"], [10, "A"], [8, "F"], [11, "D"]],
+        [[50, ""], [40, "B"]]
+      ],
+      "test": [
+        [[6, "S"], [33, " B"], [30, "D"], [22, ""]],
+        [[75, "B"], [12, "D"], [31, "H"]]
+      ]
+    }
+  },
+  "pairs": [
+    {
+      "id": "crossfire", "title": "Crossfire",
+      "scenes": [
+        {
+          "id": "concourse", "game": "Freedoom", "title": "Concourse",
+          "args": ["-warp", "1"], "approach": [[75, ""], [20, "W"], [30, "W "], [17, "J"]],
+          "goal": "Cross the hall with W", "metric": ["viewy", 0, 65536], "target": 150, "action": "W"
+        },
+        {
+          "id": "low-pass", "game": "Sopwith", "title": "Low pass",
+          "args": ["-n"], "approach": [[10, ""], [15, "D"], [2, "WD"], [7, "D"], [1, "S"], [25, "D"], [1, "S"], [23, " "]],
+          "goal": "Hold B to score 100 points", "metric": ["consoleplayer", 0], "target": 100, "action": "B"
+        }
+      ]
+    },
+    {
+      "id": "free-fall", "title": "Free fall",
+      "scenes": [
+        {
+          "id": "intercept", "game": "Sopwith", "title": "Intercept",
+          "args": ["-c"], "approach": [[10, ""], [15, "D"], [2, "WD"], [7, "D"], [1, "S"], [21, "D"]],
+          "goal": "Hold H to land at base", "metric": ["consoleplayer", 8], "target": 8, "action": "H"
+        },
+        {
+          "id": "red-sky", "game": "Freedoom", "title": "Red sky",
+          "args": ["-warp", "23"], "approach": [[75, ""], [19, "W"]],
+          "goal": "Run off the ledge with W", "metric": ["viewz", 0, 65536], "target": 1780, "action": "W"
+        }
+      ]
+    }
+  ]
+}

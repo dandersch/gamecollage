@@ -28,7 +28,19 @@ def observations(binary, names):
         if len(parts) == 4 and parts[2] in 'BDR':
             addr, size, _, name = parts
             symbols[name] = (int(addr, 16), int(size, 16))
-    return {name: symbols[name] for name in names}
+    watches = {}
+    for item in names:
+        if isinstance(item, str):
+            watches[item] = (*symbols[item], False, 0)
+        else:
+            # Follow a global pointer to a specific range. Heap links in
+            # other fields need not have identical addresses in both runs.
+            name, skip, length = item
+            addr, size = symbols[name]
+            if size != 8 or skip < 0 or length <= 0:
+                raise ValueError(f'Expected a pointer and byte range: {name}')
+            watches[name] = (addr, length, True, skip)
+    return watches
 
 
 def masks(steps, keys):
@@ -70,12 +82,12 @@ def record(root, recorder, scene, work):
                 image = f.read()
             state = dict(width=w, height=h, ticks=ticks, held=held, pixels=pixels,
                          classes=classes, upper=upper, keys=syms,
-                         watch={k: [base + p, n] for k, (p, n) in watch.items()})
+                         watch={k: [base + p, *span] for k, (p, *span) in watch.items()})
         # Keep digests, not a movie, for the comparison. Hash every byte of
         # the watched objects including internal pointers and padding.
         path = work / 'frames.bin'
         frames = []
-        length = sum(size for _, size in watch.values())
+        length = sum(span[1] for span in watch.values())
         if path.stat().st_size != (len(route) + 1) * (4 + length + w * h * 4):
             raise ValueError('Unexpected frame count or resolution change')
         with path.open('rb') as f:
