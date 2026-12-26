@@ -43,13 +43,15 @@ def capture(recipe, archive, out):
         for name, segments in recipe['routes'].items():
             # One character per frame; the probe reads the low four bits.
             keys = ''.join(chr(48 + mask) * count for count, mask in segments)
+            extra = recipe['extra']['offset'] if name == recipe['extra']['route'] else 0
             with tempfile.TemporaryDirectory(dir=root) as home:
                 directory = Path(home)
                 log = out / f'{name}.log'
                 run('timeout', '-k', '2', '20', player, '-batchmode', '-nographics', '-logFile', log,
                     cwd=root, stdout=subprocess.DEVNULL,
                     env=dict(HOME=home, XDG_RUNTIME_DIR=home, PATH='/usr/bin:/bin', CUT_DIR=home, CUT_TYPES=types,
-                             CUT_FRAME=str(recipe['frame']), CUT_SEED=str(recipe['seed']), CUT_INPUT=keys))
+                             CUT_FRAME=str(recipe['frame']), CUT_SEED=str(recipe['seed']), CUT_INPUT=keys,
+                             CUT_EXTRA=str(extra)))
                 scene = (directory / 'scene.jsonl').read_bytes()
                 trace = (directory / 'trace.jsonl').read_text().splitlines()
                 frames = [s['frame'] for s in map(json.loads, trace) if s['type'] == recipe['begin']]
@@ -58,6 +60,8 @@ def capture(recipe, archive, out):
                 if first is not None and first != scene:
                     raise ValueError(f'{name} diverged before the cut')
                 first = scene
+                if extra:
+                    shutil.copyfile(directory / 'extra.jsonl', out / 'extra.jsonl')
                 (out / f'{name}.jsonl').write_text('\n'.join(trace) + '\n')
                 print(f'{name}: {len(frames)} native frames')
         (out / 'scene.jsonl').write_bytes(first)

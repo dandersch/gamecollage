@@ -14,6 +14,13 @@ public static class Probe {
         public float value;
         public int[] refs;
     }
+    [Serializable] class Iterator {
+        public int id, wake, state;
+        public string type, owner;
+        public string[] intNames, vectorNames;
+        public int[] ints;
+        public Vector3[] vectors;
+    }
     [Serializable] class Entity {
         public int id, parent, constraints;
         public string name, tag, shape;
@@ -24,7 +31,8 @@ public static class Probe {
         public bool trigger, active, prefab, gravity;
     }
     [Serializable] class Scene {
-        public float dt, fixedDt, bounceThreshold, contactOffset;
+        public float dt, fixedDt, bounceThreshold, contactOffset, h, v;
+        public int tick;
         public Vector3 gravity;
         public UnityEngine.Random.State random;
     }
@@ -38,6 +46,7 @@ public static class Probe {
     static string Env(string key) { return Environment.GetEnvironmentVariable(key); }
     static readonly string dir = Env("CUT_DIR");
     static readonly int cut = int.Parse(Env("CUT_FRAME"));
+    static readonly int extra = int.Parse(Env("CUT_EXTRA"));
     static readonly string route = Env("CUT_INPUT");
     static readonly HashSet<string> types = new HashSet<string>(Env("CUT_TYPES").Split(','));
     static int last = -1, frame = -1;
@@ -85,7 +94,7 @@ public static class Probe {
     }
 
     static void Snapshot() {
-        var scene = new Scene { dt = Time.deltaTime, fixedDt = Time.fixedDeltaTime,
+        var scene = new Scene { dt = Time.deltaTime, fixedDt = Time.fixedDeltaTime, h = h, v = v, tick = frame - cut,
             bounceThreshold = Physics.bounceThreshold, contactOffset = Physics.defaultContactOffset,
             gravity = Physics.gravity, random = UnityEngine.Random.state };
         var lines = new List<string> { JsonUtility.ToJson(scene) };
@@ -141,19 +150,35 @@ public static class Probe {
                 }
             }
         }
-        // This recipe cuts during the first WaitForSeconds, before nested work.
+        // Preserve iterator locals that survive a yield, including a projectile's
+        // original position, which is no longer its current transform.
         foreach (var entry in waiting) {
             var it = entry.Key;
             var type = it.GetType();
             var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
             var owner = (Component)type.GetField("<>4__this", flags).GetValue(it);
             var duration = (float)typeof(WaitForSeconds).GetField("m_Seconds", flags).GetValue(it.Current);
-            lines.Add(JsonUtility.ToJson(new Field { id = owner.gameObject.GetInstanceID(),
-                name = type.Name, kind = "Coroutine", script = type.DeclaringType.Name,
-                value = (int)type.GetField("<>1__state", flags).GetValue(it),
-                refs = new[] { Mathf.FloorToInt(duration / Time.deltaTime) + 1 - (Time.frameCount - entry.Value) } }));
+            var intNames = new List<string>();
+            var vectorNames = new List<string>();
+            var ints = new List<int>();
+            var vectors = new List<Vector3>();
+            foreach (var field in type.GetFields(flags)) {
+                if (field.Name.StartsWith("<>")) continue;
+                if (field.FieldType == typeof(int)) {
+                    intNames.Add(field.Name); ints.Add((int)field.GetValue(it));
+                } else if (field.FieldType == typeof(Vector3)) {
+                    vectorNames.Add(field.Name); vectors.Add((Vector3)field.GetValue(it));
+                }
+                else throw new NotSupportedException(field.Name);
+            }
+            lines.Add(JsonUtility.ToJson(new Iterator { id = owner.gameObject.GetInstanceID(),
+                type = type.Name, owner = type.DeclaringType.Name,
+                state = (int)type.GetField("<>1__state", flags).GetValue(it),
+                intNames = intNames.ToArray(), vectorNames = vectorNames.ToArray(),
+                ints = ints.ToArray(), vectors = vectors.ToArray(),
+                wake = scene.tick + Mathf.FloorToInt(duration / Time.deltaTime) + 1 - (Time.frameCount - entry.Value) }));
         }
-        File.WriteAllLines(Path.Combine(dir, "scene.jsonl"), lines.ToArray());
+        File.WriteAllLines(Path.Combine(dir, frame == cut ? "scene.jsonl" : "extra.jsonl"), lines.ToArray());
     }
 
     // Sample before the first selected Update, after the native physics step.
@@ -161,7 +186,7 @@ public static class Probe {
         if (last != Time.frameCount) {
             last = Time.frameCount;
             frame++;
-            if (frame == cut) Snapshot();
+            if (frame == cut || (extra > 0 && frame == cut + extra)) Snapshot();
             if (frame >= cut + route.Length) {
                 trace.Close();
                 Application.Quit();

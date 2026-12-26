@@ -15,6 +15,7 @@
   },
   "seed": 41,
   "frame": 25,
+  "extra": {"route": "breakthrough", "offset": 305},
   "routes": {
     "impact": [[310, 0]],
     "edge": [[180, 4]],

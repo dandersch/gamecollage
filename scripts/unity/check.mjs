@@ -6,15 +6,19 @@ import {restore} from './runtime.mjs';
 const read = name => readFileSync(new URL(name, import.meta.url), 'utf8');
 const out = '../../.cache/unity/';
 const cut = JSON.parse(read(out + 'cut.json'));
-const {routes} = JSON.parse(read('dont-fall.json'));
+const {routes, extra} = JSON.parse(read('dont-fall.json'));
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 
-for (const [name, segments] of Object.entries(routes)) {
+for (const name of Object.keys(routes)) compare(name, cut.snapshot);
+compare(extra.route, cut.extra);
+
+function compare(name, snapshot) {
+  const segments = routes[name];
   const keys = segments.flatMap(([count, mask]) => Array(count).fill(mask));
   const frames = Object.groupBy(read(out + name + '.jsonl').trim().split('\n').map(JSON.parse), s => s.frame);
   let worst = 0, calls = 0;
   const tags = new Map();
-  const game = restore(cut, state => ({
+  const game = restore({...cut, snapshot}, state => ({
     simulate(objects, forces) {
       const frame = frames[state.tick];
       const expected = frame.filter(s => ['Untagged', 'Enemy', 'impulse'].includes(s.type));
@@ -39,16 +43,16 @@ for (const [name, segments] of Object.entries(routes)) {
           objects.find(e => e.tag === s.tag && !e.scripts.MoveForward).id]);
     },
   }));
-  for (const [i, mask] of keys.entries()) {
+  for (let i = snapshot.tick; i < keys.length; i++) {
     for (const e of Object.values(game.state.entities)) tags.set(e.id, e.tag);
     assert.deepEqual(game.state.random, frames[i].find(s => s.type === 'SpawnManager').random);
     for (const pickup of frames[i].filter(s => s.type === 'YRotate' && s.tag !== 'Untagged')) {
       const live = Object.values(game.state.entities).find(e => !e.prefab && e.tag === pickup.tag);
       assert.deepEqual(live.position, pickup.position);
     }
-    game.step(mask);
+    game.step(keys[i]);
   }
-  console.log(`${name}: ${calls} force calls, max vector error ${worst}`);
+  console.log(`${name} from ${snapshot.tick}: ${calls} force calls, max vector error ${worst}`);
   assert.equal(game.state.tick, keys.length);
   assert.ok(worst < 0.0001);
 }
