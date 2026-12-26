@@ -1,11 +1,25 @@
+from io import BytesIO
 import struct
 import unittest
 
 from build import slice_image
+from record import read_image
 from rv64 import PAGE
 
 
 class MemoryImageTest(unittest.TestCase):
+    def test_high_addresses_with_identical_low_bits_do_not_alias(self):
+        first, second = 0x555500001000, 0x7fff00001000
+        pointers = struct.pack('<QQ', first, second).ljust(PAGE, b'\0')
+        raw = BytesIO(b''.join(struct.pack('<QQ', p, PAGE) + pointers
+                               for p in [first, first + 2 * PAGE, second]))
+        regions, image = read_image(raw, 'amd64')
+        self.assertEqual(len(regions), 2)
+        a, b = (region[2] for region in regions)
+        self.assertGreater(b, a + 3 * PAGE)
+        self.assertEqual(image, b''.join(struct.pack('<II', p, PAGE) + pointers
+                                         for p in [a, a + 2 * PAGE, b]))
+
     def test_retain_neighbors_within_mapping_and_erase_only_code(self):
         base = 256 * PAGE
         image = (struct.pack('<II', base, 7 * PAGE) + b''.join(bytes([i]) * PAGE for i in range(1, 8))

@@ -183,7 +183,7 @@ export function restore(module, image, state) {
     pos += size;
   }
   function address([p, , indirect, skip]) {
-    return indirect ? read(p) + skip : p;
+    return (indirect ? read(p) : p) + skip;
   }
   function sample([name, offset, scale = 1]) {
     const range = state.watch[name];

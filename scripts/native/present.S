@@ -1,11 +1,24 @@
-// At a void SDL_RenderPresent call, only the return PC, stack, fixed
-// registers and the LP64D callee-saved registers survive the boundary.
-// Capture before the C prologue can reuse any of them. The rest start zero.
+// Capture the return PC, post-call SP, fixed and callee-saved registers
+// before the C prologue can reuse them. Caller-saved registers start zero.
 .text
 .globl SDL_RenderPresent
 .type SDL_RenderPresent, @function
 .hidden registers, present
 SDL_RenderPresent:
+#ifdef __x86_64__
+    mov (%rsp), %rax
+    mov %rax, registers+8(%rip)
+    lea 8(%rsp), %rax
+    mov %rax, registers+16(%rip)
+    mov %rbx, registers+24(%rip)
+    mov %rbp, registers+40(%rip)
+    .irp i,12,13,14,15
+        mov %r\i, registers+8*\i(%rip)
+    .endr
+    mov %fs:0, %rax
+    mov %rax, registers+128(%rip)
+    jmp present
+#else
     lla t0, registers
     .irp i,1,2,3,4,8,9,18,19,20,21,22,23,24,25,26,27
         sd x\i, 8*\i(t0)
@@ -14,5 +27,6 @@ SDL_RenderPresent:
         fsd f\i, 8*(32+\i)(t0)
     .endr
     tail present
+#endif
 .size SDL_RenderPresent, .-SDL_RenderPresent
 .section .note.GNU-stack,"",@progbits

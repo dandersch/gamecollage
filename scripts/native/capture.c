@@ -75,9 +75,9 @@ int SDL_UpdateTexture(SDL_Texture *texture, const SDL_Rect *rect, const void *sr
     return update(texture, rect, src, pitch);
 }
 
-// This private image is a build input, never a web file. QEMU -R confines
-// guest mappings to 32-bit offsets, so pointers need no relocation in Wasm.
-static void snapshot(uint32_t base) {
+// This private image is a build input, never a web file. Preserve full
+// pointers even when the browser will store the pages at lower addresses.
+static void snapshot(uintptr_t base) {
     FILE *out = fopen("snapshot.bin", "wb");
     FILE *maps = fopen("/proc/self/maps", "r");
     check(out && maps, "cannot snapshot guest");
@@ -94,7 +94,7 @@ static void snapshot(uint32_t base) {
     memcpy(locale.letters, *__ctype_toupper_loc() - 128, sizeof locale.letters);
     locale.classes = locale.flags + 128;
     locale.upper = locale.letters + 128;
-    uint32_t header[] = {base, (uintptr_t)pixels, width, height, ticks, held,
+    uint64_t header[] = {base, (uintptr_t)pixels, width, height, ticks, held,
                          (uintptr_t)&locale.classes, (uintptr_t)&locale.upper};
     save(out, header, sizeof header);
     save(out, registers, sizeof registers);
@@ -102,17 +102,17 @@ static void snapshot(uint32_t base) {
         const char *name = SDL_GetScancodeName(codes[i]);
         check(strlen(name) < sizeof locale.names[i], "key name too long");
         strcpy(locale.names[i], name);
-        uint32_t key[] = {SDL_GetKeyFromScancode(codes[i]), (uintptr_t)locale.names[i]};
+        uint64_t key[] = {SDL_GetKeyFromScancode(codes[i]), (uintptr_t)locale.names[i]};
         save(out, key, sizeof key);
     }
     char line[1024], perms[5];
     uintptr_t lo, hi;
     while (fgets(line, sizeof line, maps)) {
         if (sscanf(line, "%lx-%lx %4s", &lo, &hi, perms) != 3 || perms[0] != 'r') continue;
-        // The main executable shares its RX mapping with read-only data.
+        // The RV64 executable shares its RX mapping with read-only data.
         if (perms[2] == 'x' && lo != base) continue;
-        check(lo >= 0x100000 && hi <= UINT32_MAX, "unexpected guest address space");
-        uint32_t range[] = {lo, hi - lo};
+        if (strstr(line, "[vvar")) continue; // kernel pages, not process state
+        uint64_t range[] = {lo, hi - lo};
         save(out, range, sizeof range);
         uintptr_t sp = registers[2];
         if (lo <= sp && sp < hi) {
@@ -121,7 +121,8 @@ static void snapshot(uint32_t base) {
             check(sp <= stack_end && stack_end < hi, "unexpected stack layout");
             check(!fseek(out, sp - lo, SEEK_CUR), "stack seek failed");
             save(out, (void *)sp, stack_end - sp);
-            check(!fseek(out, hi - stack_end, SEEK_CUR), "stack seek failed");
+            // The stack may be the last mapping. A seek alone doesn't extend a file.
+            check(!fseek(out, hi - stack_end - 1, SEEK_CUR) && !fputc(0, out), "stack seek failed");
         } else {
             save(out, (void *)lo, hi - lo);
         }

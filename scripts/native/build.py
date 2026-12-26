@@ -64,7 +64,7 @@ def compile_slice(program, base, regs, state, image, work, out):
     print(f'{len(hits)} observed blocks → {len(keep)}/{len(blocks)} retained, {pages}/{total} pages', flush=True)
 
 
-def scene_build(linux, dest, game, scene):
+def scene_build(linux, dest, game, scene, arch):
     name = scene['id']
     if not re.fullmatch('[a-z0-9-]+', name) or not game['train'] or not game['test']:
         raise ValueError('Expected a scene id, training routes and independent tests')
@@ -72,7 +72,7 @@ def scene_build(linux, dest, game, scene):
     work, out = dest / 'private' / name, dest / 'scenes' / name
     (work / 'data').mkdir(parents=True)
     plan = dict(game, args=game['args'] + scene['args'], approach=scene['approach'])
-    binary, base, regs, state, image = record(linux / 'root', dest / 'private/capture.so', plan, work)
+    binary, base, regs, state, image = record(linux / 'root', dest / 'private/capture.so', plan, work, arch)
     (work / 'snapshot.bin').unlink()
     program = rv64.read(binary)
     state.update(scene=name, game=scene['game'], title=scene['title'], hint=game['hint'] + ' · P pause · R retry',
@@ -122,9 +122,10 @@ def main():
     config = json.loads(args.recipe.read_text())
     dest.mkdir(parents=True)
     (dest / 'private').mkdir(mode=0o700)
-    build_recorder(linux / 'root', dest / 'private/capture.so')
+    arch = (linux / 'arch').read_text().strip()
+    build_recorder(linux / 'root', dest / 'private/capture.so', arch)
     for pair in config['pairs']:
-        pair['scenes'] = [scene_build(linux, dest, config['games'][scene['game']], scene)
+        pair['scenes'] = [scene_build(linux, dest, config['games'][scene['game']], scene, arch)
                           for scene in pair['scenes']]
     (dest / 'pairs.json').write_text(json.dumps(config['pairs']))
     site = dest / 'site'

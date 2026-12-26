@@ -6,8 +6,8 @@
       "args": ["-iwad", "/usr/share/games/doom/freedoom2.wad", "-mmap", "-nosound", "-nomouse", "-nograbmouse", "-nogui", "-1", "-skill", "2"],
       "keys": { "W": 82, "S": 81, "J": 80, "L": 79, "A": 54, "D": 55, " ": 224, "E": 44 },
       "hint": "WASD move · ← → turn · Space fire · E use",
-      "observe": ["viewx", "viewy", "viewz", "viewangle", "leveltime", "rndindex", "players"],
-      "playing": ["players", 44],
+      "observe": ["viewx", "viewy", "viewz", "viewangle", "leveltime", "rndindex", ["players", 8, 224, "object"]],
+      "playing": ["players", 36],
       "train": [
         [[40, "W "], [33, "A "], [20, "L"], [40, "W"]],
         [[100, " "], [30, "D "], [60, "J"]]
@@ -23,7 +23,7 @@
       "args": ["-q"],
       "keys": { "D": 27, "A": 29, "W": 54, "F": 55, "S": 56, "H": 11, " ": 44, "B": 5 },
       "hint": "W/S pitch · A/D speed · F flip · Space fire · B bomb · H home",
-      "observe": ["displx", "countmove", "explseed", "endstat", "keysdown", "numtarg", "playmode", ["consoleplayer", 240, 12]],
+      "observe": ["displx", "countmove", "explseed", "endstat", "keysdown", "numtarg", "playmode", ["consoleplayer", 240, 12, "pointer"]],
       "playing": ["playmode", 0],
       "train": [
         [[35, " B"], [18, "W"], [10, "A"], [8, "F"], [11, "D"]],
