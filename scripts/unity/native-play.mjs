@@ -51,15 +51,17 @@ export async function play(data, load, save) {
     if (cut.game === 'bowling') cut.snapshot.down = 0;
     if (!packed) cut.snapshot.entities = {camera:{fov, rim, parent:'focus', scripts:{}}, focus:{scripts:{}}};
     update(cut.snapshot, frame, cut.stage);
+    const saves = new Map();
+    for (const save of [cut.snapshot, cut.saved]) if (save?.delta) saves.set(save.delta, await thaw(save));
     modules.set(cut.game, {module:await WebAssembly.compile(await load(cut.game)), initial:cut.snapshot,
-      prepare:cut.saved && await thaw(cut.saved), update,
+      saves, update,
       create:packed ? godot : (module, prepare, tick) => start(module, frame.length, prepare, tick)});
   }
   await mount(data, save, ({game, stage, snapshot, ticks}, sound) => {
     const source = modules.get(game);
     const state = structuredClone(source.initial);
     state.tick = snapshot.tick;
-    const prepare = snapshot.delta ? source.prepare : undefined;
+    const prepare = source.saves.get(snapshot.delta);
     function open() {
       const next = source.create(source.module, prepare, prepare ? snapshot.tick : 0);
       for (const mask of snapshot.inputs ?? []) next(mask);
@@ -81,15 +83,29 @@ export async function play(data, load, save) {
       source.update(state, entry.frame, stage);
       preview = true;
     }
-    function materialize() {
-      if (!preview) return;
-      const end = state.tick - snapshot.tick;
+    function atFrame(tick) {
+      const end = tick - snapshot.tick;
       let at = end;
       while (at && !frames[at].checkpoint) at--;
       const saved = frames[at].checkpoint;
-      advance = saved ? source.create(source.module, restore(saved), snapshot.tick + at) : open();
-      while (at < end) advance(frames[++at].mask);
+      const next = saved ? source.create(source.module, restore(saved), snapshot.tick + at) : open();
+      while (at < end) next(frames[++at].mask);
+      return next;
+    }
+    function materialize() {
+      if (!preview) return;
+      advance = atFrame(state.tick);
       preview = false;
+    }
+    // Export from a separate guest. Neither the playhead nor the recorded
+    // future moves, even when the player is looking at the losing frame.
+    async function clip(from, to) {
+      const first = from - snapshot.tick, last = to - snapshot.tick;
+      if (first < 0 || first >= last || last >= frames.length) throw RangeError('Outside the recorded run');
+      const frame = [...frames[first].frame];
+      const demo = frames.slice(first+1, last+1).map(f => f.mask);
+      const saved = await freeze(source.module, atFrame(from).guest, from);
+      return {stage:{...stage, frame}, ticks:to, demo, snapshot:{dt:state.dt, ...saved}};
     }
     async function repair(mask) {
       try {
@@ -163,7 +179,11 @@ export async function play(data, load, save) {
       }
       return frame;
     }
-    return {state, step, seek:frames && seek, materialize,
+    return {state, step, seek:frames && seek, materialize, clip,
+      // A resumed save deliberately has no input history. Native recapture
+      // needs a complete tape back to the desktop fixture's entry point.
+      recording:frames && snapshot.inputs && stage.origin === undefined ?
+        to => snapshot.inputs.concat(frames.slice(1, to - snapshot.tick + 1).map(f => f.mask)) : null,
       get end() { return frames ? snapshot.tick + frames.length - 1 : state.tick; },
       freeze() { materialize(); return freeze(source.module, advance.guest, state.tick); },
       get wakes() { return preview ? {value:frames[state.tick - snapshot.tick].wakes} : advance.wakes; },

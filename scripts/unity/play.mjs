@@ -136,9 +136,18 @@ export async function mount(data, save, restore) {
       hint = state.over ? `You fell on wave ${info.wave}` : start === cut.extra ?
         'Grab the gold diamond to launch your rival.' : 'Knock the red balls off the platform. Stay on it.';
     }
+    const trim = game.trim;
+    if (atCut && !state.over && (cut.snapshot.delta || cut.stage?.origin !== undefined)) {
+      hint = `Play this ${((cut.ticks-start.tick)*state.dt).toFixed(2)} s clip or watch and take control.`;
+    }
     $('section').hidden = running && !game.repairing;
     $('#pause').disabled = !running;
-    $('#save').disabled = !!state.over || !!game.repairing;
+    $('#save').disabled = (!!state.over && !trim) || !!game.repairing;
+    const label = trim ? 'Save clip' : 'Save moment';
+    $('#save').setAttribute('aria-label', label);
+    $('#save span').textContent = label;
+    $('.actions').hidden = !!trim;
+    $('#range').hidden = !trim;
     $('#play').disabled = !!game.repairing;
     $('#takeover').hidden = !running || !game.watching || !!game.repairing;
     $('#watch').hidden = !cut.demo || start === cut.saved || !!state.over || !!game.repairing ||
@@ -153,6 +162,18 @@ export async function mount(data, save, restore) {
       $('#next').disabled = state.tick === game.end;
       $('#timeline b').textContent = `Frame ${state.tick}`;
       $('#timeline small').textContent = `${(state.tick*state.dt).toFixed(2)} s`;
+      $('#trim').textContent = trim ? 'Done' : 'Trim';
+      $('#trim').setAttribute('aria-pressed', !!trim);
+      if (trim) {
+        const percent = tick => (tick-start.tick) / (game.end-start.tick) * 100 + '%';
+        seek.style.setProperty('--in', percent(trim.from));
+        seek.style.setProperty('--out', percent(trim.to));
+        $('#mark-in b').textContent = trim.from;
+        $('#mark-out b').textContent = trim.to;
+        $('#mark-in').disabled = state.tick >= trim.to;
+        $('#mark-out').disabled = state.tick <= trim.from;
+        $('#export-clip').textContent = `Save ${((trim.to-trim.from)*state.dt).toFixed(2)} s`;
+      } else seek.removeAttribute('style');
     }
     if (game.repairing) {
       info.repairing = true;
@@ -164,7 +185,7 @@ export async function mount(data, save, restore) {
       $('#play').textContent = state.over ? 'Try again' : rewound || game.watching ? 'Play from here' : atCut ? 'Play' : 'Resume';
       $('#watch').textContent = atCut ? 'Watch run' : 'Keep watching';
       // The collage already shows the objective and controls below the game.
-      $('p').hidden = (!!window.Clip && atCut && !state.over) || (!$('#timeline').hidden && !state.over);
+      $('p').hidden = !!trim || (!!window.Clip && atCut && !state.over) || (!$('#timeline').hidden && !state.over);
       $('p').textContent = state.over ? hint : !atCut ? 'Paused' :
         start === cut.saved ? 'Continue from your saved moment.' : hint;
     }
@@ -255,8 +276,9 @@ export async function mount(data, save, restore) {
       keys[i].setAttribute('aria-label', `${squash || fps ? 'Move' : i < 2 ? 'Turn' : 'Roll'} ${label}`);
     }
     $('#cuts').replaceChildren();
-    $('#cuts').hidden = (lane && !cut.saved) || !!window.Clip;
-    for (const [name, label] of [['snapshot', squash || fps ? 'Opening' : lane ? 'Release' : racing ? 'First gates' : cut.game === 'native' ? 'Native · Second hit' : 'First clash'],
+    const clipped = cut.snapshot.delta || cut.stage?.origin !== undefined;
+    $('#cuts').hidden = ((lane || clipped) && !cut.saved) || !!window.Clip;
+    for (const [name, label] of [['snapshot', clipped ? 'Clip start' : squash || fps ? 'Opening' : lane ? 'Release' : racing ? 'First gates' : cut.game === 'native' ? 'Native · Second hit' : 'First clash'],
       ['extra', fps ? 'Under fire' : squash ? 'Surrounded' : racing ? 'Slalom' : cut.game === 'native' ? 'Wave 2' : 'Power play'], ['saved', 'Saved']]) {
       if (!cut[name]) continue;
       const button = document.createElement('button');
@@ -270,6 +292,7 @@ export async function mount(data, save, restore) {
   function resume(watch = false) {
     if (running || game.repairing) return;
     $('#export').hidePopover();
+    game.trim = null;
     if (game.state.over) select(start);
     // Restoring the selected frame must not consume play time.
     game.materialize?.();
@@ -293,7 +316,7 @@ export async function mount(data, save, restore) {
     while (elapsed >= game.state.dt && !game.state.over) {
       const buttons = fps ? (bits | delta(dx) << 8 | delta(dy) << 20) >>> 0 : bits;
       dx = dy = 0;
-      const result = game.step(game.watching ? cut.demo[game.state.tick] : buttons);
+      const result = game.step(game.watching ? cut.demo[game.state.tick - cut.snapshot.tick] : buttons);
       elapsed -= game.state.dt;
       if (result instanceof Promise) {
         const pending = game;
@@ -386,9 +409,20 @@ export async function mount(data, save, restore) {
   $('#seek').onpointerup = event => event.target.blur();
   $('#prev').onclick = () => seek(game.state.tick - 1);
   $('#next').onclick = () => seek(game.state.tick + 1);
+  $('#trim').onclick = () => {
+    game.trim = game.trim ? null : {from:game.state.tick < game.end ? game.state.tick : start.tick, to:game.end};
+    refresh();
+  };
+  $('#mark-in').onclick = () => { game.trim.from = game.state.tick; refresh(); };
+  $('#mark-out').onclick = () => { game.trim.to = game.state.tick; refresh(); };
+  $('#export-clip').onclick = () => $('#save').click();
   $('#pause').onclick = pause;
   $('#retry').onclick = () => select(start);
   async function capture({cut, game, start}) {
+    if (game?.trim) {
+      const {from, to} = game.trim;
+      return {...cut, extra:undefined, saved:undefined, ...await game.clip(from, to)};
+    }
     // The second game may not have been opened yet. Snapshot its selected
     // starting point without disturbing the current view or either timeline.
     game ??= restore({...cut, snapshot:start});
@@ -403,17 +437,33 @@ export async function mount(data, save, restore) {
   }
   $('#single').onclick = () => download(false);
   $('#pair').onclick = () => download(true);
+  $('#recipe').onclick = () => {
+    $('#export').hidePopover();
+    const {from, to} = game.trim;
+    const tape = {game:cut.game, from, to, keys:game.recording(to)};
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(tape)], {type:'application/json'}));
+    link.download = `${cut.game}-${from}-${to}.json`;
+    link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  };
   $('#save').onclick = () => {
-    if (slots.length === 1 || !game.freeze || window.Clip) return download(false);
+    if ((slots.length === 1 && !(game.trim && game.recording)) || !game.freeze || window.Clip) return download(false);
     pause();
     const other = slots.find(s => s !== slot);
-    const current = `${$('h1').textContent} · ${game.state.tick}`;
-    const name = $('#swap span').textContent;
-    $('#single small').textContent = `${$('h1').textContent} · Frame ${game.state.tick}`;
-    $('#pair').disabled = !!other.game?.state.over || !!other.game?.repairing;
-    $('#pair small').textContent = other.game?.state.over ? `Rewind ${name} first` :
-      other.game?.repairing ? `Waiting for ${name} to rebuild` :
-      `${current}  /  ${name} · ${other.game?.state.tick ?? other.start.tick}`;
+    const selection = ({game, start}) => game?.trim ? `${game.trim.from}–${game.trim.to}` : game?.state.tick ?? start.tick;
+    const current = `${$('h1').textContent} · ${selection(slot)}`;
+    $('#single span').textContent = game.trim ? 'Save playable clip' : 'Save this moment';
+    $('#single small').textContent = current;
+    $('#pair').hidden = !other;
+    if (other) {
+      const name = $('#swap span').textContent;
+      const ended = other.game?.state.over && !other.game.trim;
+      $('#pair').disabled = !!ended || !!other.game?.repairing;
+      $('#pair small').textContent = ended ? `Rewind ${name} first` :
+        other.game?.repairing ? `Waiting for ${name} to rebuild` : `${current}  /  ${name} · ${selection(other)}`;
+    }
+    $('#recipe').hidden = !(game.trim && game.recording);
+    if (!$('#recipe').hidden) $('#recipe small').textContent = `JSON for native extraction · Includes inputs from frame 0 to ${game.trim.to}`;
     $('#export').showPopover({source:$('#save')});
   };
   if (window.Clip) {

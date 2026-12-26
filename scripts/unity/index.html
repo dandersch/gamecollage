@@ -98,6 +98,17 @@
   .squash #timeline input {accent-color:#77f6da}
   #timeline label {min-width:76px;font-size:12px;font-variant-numeric:tabular-nums;color:#fff}
   #timeline small {display:block;font-size:11px;color:#ccc4e7}
+  #timeline #trim {width:56px;font-size:13px}
+  #trim[aria-pressed=true] {background:#554479;border-color:#ffce77;color:#ffdc99}
+  #seek[style] {appearance:none;border-radius:10px;background:linear-gradient(to right,#79748d var(--in),
+    #ffce77 var(--in) var(--out),#79748d var(--out)) center/100% 6px no-repeat}
+  #seek[style]::-webkit-slider-thumb {appearance:none;width:16px;height:16px;border-radius:50%;background:white;box-shadow:0 1px 4px #0009}
+  #range {justify-content:center;pointer-events:auto;gap:6px;width:fit-content;max-width:94%;margin:auto;
+    font-variant-numeric:tabular-nums;background:#14102ff5;border-radius:15px;padding:6px}
+  #range button {font-size:13px;min-height:42px;gap:6px;padding:0 10px;border-radius:10px}
+  #range b {color:#ffce77}
+  #range #export-clip {color:#231938;background:#ffce77;font-weight:800}
+  #range #export-clip:hover {background:#ffe4b3}
   p {font-size:15px;text-shadow:0 2px 8px #211336,0 1px 3px #211336;margin:0 auto 16px}
   #cuts {gap:3px;background:#110d26b5;border-radius:13px;padding:4px;border:1px solid #ffffff29}
   #cuts button {font-size:13px;min-height:36px;padding:0 12px;background:transparent;color:#cac1df;border:0;border-radius:9px}
@@ -184,6 +195,9 @@
     #timeline {flex-wrap:wrap;justify-content:center}
     #timeline input {flex-basis:100%;order:-1}
     #timeline label {min-width:62px}
+    #range {flex-wrap:wrap;max-width:204px}
+    #range button {min-height:34px;font-size:12px;padding:0 7px}
+    #range #export-clip {width:100%}
     .actions {flex-direction:column;align-items:center}
     canvas {top:0;height:100%;width:80%}
     .original canvas {width:100%}
@@ -211,6 +225,7 @@
     .bowling #swap {position:absolute;top:52px;min-height:34px}
   }
   @media(max-width:360px) {
+    #range button {font-size:12px;padding:0 6px}
     .bowling #swap span {display:none}
     .bowling h1 {font-size:21px}
   }
@@ -250,8 +265,9 @@
     </nav>
   </header>
   <div id="export" popover aria-label="Download playable HTML">
-    <button id="single">Save this moment<small></small></button>
+    <button id="single"><span>Save this moment</span><small></small></button>
     <button id="pair"><strong>Save both games</strong><small></small></button>
+    <button id="recipe" hidden>Save input recording<small></small></button>
   </div>
   <div class="wave"><span>WAVE</span><b id="number">01</b></div>
   <output></output>
@@ -263,6 +279,12 @@
       <input id="seek" type="range" aria-label="Select frame" step="1">
       <label for="seek"><b></b><small></small></label>
       <button id="next" aria-label="Next frame" title="Next frame (.)"><svg viewBox="0 0 24 24"><path d="M18 5v14M6 6l9 6-9 6Z"/></svg></button>
+      <button id="trim" aria-pressed="false" aria-controls="range" title="Choose a playable interval">Trim</button>
+    </nav>
+    <nav id="range" aria-label="Playable clip" hidden>
+      <button id="mark-in" title="Start at the current frame">Set in <b></b></button>
+      <button id="mark-out" title="End at the current frame">Set out <b></b></button>
+      <button id="export-clip"></button>
     </nav>
     <div class="actions"><button id="play" disabled>Loading…</button><button id="watch" hidden>Watch run</button></div>
   </section>
@@ -301,7 +323,7 @@ __WASM__
       $('#bundle').outerHTML, ...modules.map(m => m.outerHTML), $('#credits').outerHTML, $('#boot').outerHTML];
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob(html, {type:'text/html'}));
-    link.download = cuts.map(c => `${c.game}-${c.saved.tick}`).join('+') + '.html';
+    link.download = cuts.map(c => `${c.game}-${c.saved?.tick ?? `${c.snapshot.tick}-${c.ticks}`}`).join('+') + '.html';
     link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 10000);
   }
   try {
