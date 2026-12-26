@@ -4,6 +4,7 @@
 #include <SDL2/SDL.h>
 #include <ctype.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,13 +12,17 @@
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef CAPTURE_THREADS
+#include <valgrind/callgrind.h>
+unsigned thread_checkpoint(FILE *out);
+#endif
 
 uint64_t registers[64];
 static uint32_t cut, frame, ticks, tick_step, want, held, nkeys, codes[32], nwatch;
 static struct { uint32_t offset, size, indirect, skip, stack; } watch[32];
 static FILE *trace;
 static const void *pixels;
-static int width, height, capture;
+static int width, height, capture, directory, bpp = 4;
 static uintptr_t stack_end;
 
 static void check(int ok, const char *message) {
@@ -92,6 +97,7 @@ __attribute__((constructor)) static void start(int argc, char **argv) {
           nwatch <= 32 && fread(watch, sizeof *watch, nwatch, stdin) == nwatch &&
           fread(&want, 4, 1, stdin), "bad input plan");
     capture = getenv("SNAPSHOT") && *getenv("SNAPSHOT") == '1';
+    directory = open(".", O_RDONLY | O_DIRECTORY);
     trace = fopen("frames.bin", "wb");
     check(trace != NULL, "cannot open frame trace");
 }
@@ -125,9 +131,10 @@ int SDL_PollEvent(SDL_Event *event) {
 
 int SDL_UpdateTexture(SDL_Texture *texture, const SDL_Rect *rect, const void *src, int pitch) {
     Uint32 format;
-    check(!SDL_QueryTexture(texture, &format, NULL, &width, &height) &&
-          (format == SDL_PIXELFORMAT_RGB888 || format == SDL_PIXELFORMAT_ARGB8888) &&
-          !rect && pitch == width * 4, "expected a full XRGB/ARGB8888 texture");
+    check(!SDL_QueryTexture(texture, &format, NULL, &width, &height), "cannot query texture");
+    bpp = format == SDL_PIXELFORMAT_RGB565 ? 2 : 4;
+    check((bpp == 2 || format == SDL_PIXELFORMAT_RGB888 || format == SDL_PIXELFORMAT_ARGB8888) &&
+          !rect && pitch == width * bpp, "expected a full RGB565 or XRGB/ARGB8888 texture");
     pixels = src;
     typeof(SDL_UpdateTexture) *update = dlsym(RTLD_NEXT, "SDL_UpdateTexture");
     return update(texture, rect, src, pitch);
@@ -136,7 +143,8 @@ int SDL_UpdateTexture(SDL_Texture *texture, const SDL_Rect *rect, const void *sr
 // This private image is a build input, never a web file. Preserve full
 // pointers even when the browser will store the pages at lower addresses.
 static void snapshot(uintptr_t base) {
-    FILE *out = fopen("snapshot.bin", "wb");
+    // A game can chdir to its data directory before reaching the cut.
+    FILE *out = fdopen(openat(directory, "snapshot.bin", O_WRONLY | O_CREAT | O_TRUNC, 0600), "wb");
     FILE *maps = fopen("/proc/self/maps", "r");
     check(out && maps, "cannot snapshot guest");
     // glibc's C locale tables share an executable mapping. Copy just the
@@ -158,9 +166,12 @@ static void snapshot(uintptr_t base) {
     char *random_state = initstate(1, temporary, sizeof temporary);
     check(random_state && setstate(random_state), "cannot save random state");
     uint64_t header[] = {base, (uintptr_t)pixels, width, height, ticks, held,
-                         (uintptr_t)&locale.classes, (uintptr_t)&locale.upper, (uintptr_t)random_state};
+                         (uintptr_t)&locale.classes, (uintptr_t)&locale.upper, (uintptr_t)random_state, bpp};
     save(out, header, sizeof header);
     save(out, registers, sizeof registers);
+#ifdef CAPTURE_THREADS
+    thread_checkpoint(out);
+#endif
     for (unsigned i = 0; i < nkeys; ++i) {
         const char *name = SDL_GetScancodeName(codes[i]);
         check(strlen(name) < sizeof locale.names[i], "key name too long");
@@ -230,6 +241,11 @@ void present(SDL_Renderer *renderer) {
     check(dladdr((void *)registers[1], &info), "missing game return address");
     if (++frame == cut && capture) snapshot((uintptr_t)info.dli_fbase);
     if (frame >= cut) {
+#ifdef CAPTURE_THREADS
+        if (frame == cut) CALLGRIND_START_INSTRUMENTATION;
+        unsigned generations = thread_checkpoint(NULL);
+        save(trace, &generations, 4);
+#endif
         save(trace, &ticks, 4);
         for (unsigned i = 0; i < nwatch; ++i) {
             uintptr_t base = (uintptr_t)info.dli_fbase;
@@ -242,7 +258,13 @@ void present(SDL_Renderer *renderer) {
             check(data != NULL, "unavailable object");
             save(trace, (char *)data + watch[i].skip, watch[i].size);
         }
-        if (pixels) save(trace, pixels, width * height * 4);
+        if (pixels && bpp == 2) {
+            static void *converted;
+            if (!converted) converted = malloc(width * height * 4);
+            check(converted && !SDL_ConvertPixels(width, height, SDL_PIXELFORMAT_RGB565, pixels, width * 2,
+                  SDL_PIXELFORMAT_ARGB8888, converted, width * 4), "cannot convert RGB565");
+            save(trace, converted, width * height * 4);
+        } else if (pixels) save(trace, pixels, width * height * 4);
     }
     int more = fread(&want, 4, 1, stdin);
 #ifdef CAPTURE_GL

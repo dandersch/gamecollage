@@ -34,4 +34,30 @@ PRESENT:
     tail present
 #endif
 .size PRESENT, .-PRESENT
+
+#ifdef CAPTURE_THREADS
+// Each arriving thread owns this save area on its own stack. The C hook
+// copies it before entering glibc, while the caller's frames stay live.
+.globl pthread_barrier_wait
+.type pthread_barrier_wait, @function
+.hidden arrive
+pthread_barrier_wait:
+    sub $136, %rsp
+    mov 136(%rsp), %rax
+    mov %rax, 8(%rsp)
+    lea 144(%rsp), %rax
+    mov %rax, 16(%rsp)
+    mov %rbx, 24(%rsp)
+    mov %rbp, 40(%rsp)
+    .irp i,12,13,14,15
+        mov %r\i, 8*\i(%rsp)
+    .endr
+    mov %fs:0, %rax
+    mov %rax, 128(%rsp)
+    mov %rsp, %rsi
+    call arrive
+    add $136, %rsp
+    ret
+.size pthread_barrier_wait, .-pthread_barrier_wait
+#endif
 .section .note.GNU-stack,"",@progbits

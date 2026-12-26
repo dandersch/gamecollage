@@ -12,14 +12,16 @@ HERE = Path(__file__).resolve().parent
 MEMORY_MB = 384
 
 
-def build_recorder(root, output, arch, gl=False, openal=False):
+def build_recorder(root, output, arch, gl=False, openal=False, threads=False):
     include = root / 'usr/include'
     target = {'riscv64': 'riscv64-linux-gnu', 'amd64': 'x86_64-linux-gnu'}[arch]
     cc = [target + '-gcc', '-O2', '-Wall', '-Wextra', '-I', include, '-I', include / target]
     hooks = []
     libs = root / 'usr/lib' / target
-    if (gl or openal) and arch != 'amd64':
-        raise ValueError('OpenGL and OpenAL capture require x86-64')
+    if (gl or openal or threads) and arch != 'amd64':
+        raise ValueError('OpenGL, OpenAL and worker capture require x86-64')
+    if threads:
+        hooks.extend(['-DCAPTURE_THREADS', HERE / 'threads.c'])
     if gl:
         hooks.extend(['-DCAPTURE_GL', HERE / 'gpu.c', '-L', libs, '-l:libGL.so.1'])
         subprocess.run([*cc, HERE / 'label.c', '-L', libs, f'-Wl,--disable-new-dtags,-rpath,{libs}',
@@ -151,6 +153,9 @@ def record(root, recorder, scene, work, arch):
     # Neither launch is a sandbox. Only run trusted binaries and recipes.
     env = {'HOME': '.', 'SDL_VIDEODRIVER': 'dummy', 'SDL_AUDIODRIVER': 'dummy',
            'SDL_RENDER_DRIVER': 'software'}
+    threads = scene.get('threads')
+    if threads:
+        env.update(GUEST_CPUS=str(threads['cpus']), GUEST_WORKERS=str(threads['workers']), MALLOC_ARENA_MAX='1')
     if gl:
         env.update(GUEST_ROOT=str(root), ALSOFT_DRIVERS='null',
                    SDL_VIDEODRIVER='offscreen', LIBGL_ALWAYS_SOFTWARE='1',
@@ -167,8 +172,8 @@ def record(root, recorder, scene, work, arch):
         words = header + approach + route
         # One lap can write a new ghost. No later reference run should
         # find it at startup and change the world before the cut.
-        home = work / f'home-{i}' if gl else work
-        if gl:
+        home = work / f'home-{i}' if gl or threads else work
+        if home != work:
             home.mkdir()
             env['HOME'] = str(home)
         for path, lines in scene.get('settings', {}).items():
@@ -176,26 +181,53 @@ def record(root, recorder, scene, work, arch):
             if not file.is_relative_to(home):
                 raise ValueError('Settings must be inside the capture directory')
             file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_text('\n'.join(lines) + '\n')
+            if isinstance(lines, dict):
+                source = (root / lines['copy']).resolve()
+                if not source.is_relative_to(root):
+                    raise ValueError('Save files must come from the guest installation')
+                file.write_bytes(source.read_bytes())
+            else:
+                file.write_text('\n'.join(lines) + '\n')
         (work / 'procedures.txt').unlink(missing_ok=True)
         with (work / 'native.log').open('ab') as log:
+            # Profile training inputs only. The reference and snapshot below
+            # always come from a separate run without instrumentation.
+            plan = struct.pack(f'<{len(words)}I', *words)
+            if threads and i < len(scene['train']):
+                subprocess.run([root / 'usr/bin/valgrind', '--tool=callgrind', '--instr-atstart=no',
+                                '--dump-instr=yes', '--compress-pos=no', '--compress-strings=no',
+                                f'--extra-debuginfo-path={root}', f'--callgrind-out-file={work}/calls-{i}', *command],
+                               env=dict(env, VALGRIND_LIB=str(root / 'usr/libexec/valgrind')), cwd=work,
+                               input=plan, stdout=log, stderr=log, check=True, timeout=180)
             subprocess.run(command, env=dict(env, SNAPSHOT=str(int(i == 0))), cwd=work,
-                           input=struct.pack(f'<{len(words)}I', *words), stdout=log,
-                           check=True, timeout=90)
+                           input=plan, stdout=log, check=True, timeout=90)
         if not i:
             with (work / 'snapshot.bin').open('rb') as f:
-                base, pixels, w, h, ticks, held, classes, upper, random = struct.unpack('<9Q', f.read(72))
+                base, pixels, w, h, ticks, held, classes, upper, random, bpp = struct.unpack('<10Q', f.read(80))
                 regs = struct.unpack('<64Q', f.read(512))
+                if threads:
+                    barriers, workers = {}, []
+                    while True:
+                        addr, count = struct.unpack('<QQ', f.read(16))
+                        if not addr:
+                            break
+                        barriers[addr] = count
+                    for _ in range(count):
+                        barrier, pc, *values = struct.unpack('<10Q', f.read(80))
+                        names = ['r4', 'r3', 'r5', 'r12', 'r13', 'r14', 'r15', 'fs']
+                        workers.append(dict(barrier=barrier, pc=pc & 0xffffffff, registers=dict(zip(names, map(str, values)))))
                 syms = {k: [controls[k], *struct.unpack('<qQ', f.read(16))] for k in keys}
                 output, paths = {}, []
                 for file, path, offset in iter(lambda: struct.unpack('<3Q', f.read(24)), (0, 0, 0)):
                     output[file] = offset
                     paths.append(path)
                 regions, image = read_image(f, arch)
-            state = dict(arch=arch, regions=regions, width=w, height=h, ticks=ticks, held=held, pixels=pixels,
+            state = dict(arch=arch, regions=regions, width=w, height=h, ticks=ticks, held=held, pixels=pixels, bpp=bpp,
                          classes=classes, upper=upper, random=random, keys=syms, tickStep=step, output=output, paths=paths,
                          watch={k: [(regs[2] if stack else base) + p, *span]
                                 for k, (p, *span, stack) in watch.items()})
+            if threads:
+                state.update(barriers=barriers, workers=workers)
             if effects:
                 state['replacements'] = {functions[effects['function']]: 'playSound'}
             if scene.get('openal'):
@@ -215,6 +247,8 @@ def record(root, recorder, scene, work, arch):
         length = sum(span[1] for span in watch.values())
         with path.open('rb') as f:
             for j in range(len(route) + 1):
+                if threads:
+                    generations, = struct.unpack('<I', f.read(4))
                 clock, = struct.unpack('<I', f.read(4))
                 data = f.read(length)
                 size = struct.unpack('<I', f.read(4))[0] if j and gl else w * h * 4
@@ -222,6 +256,8 @@ def record(root, recorder, scene, work, arch):
                 if len(frame) != size or not size:
                     raise ValueError('Missing frame or graphics commands')
                 frames.append([clock, sha256(data).hexdigest(), sha256(frame).hexdigest()])
+                if threads:
+                    frames[-1].append(generations if j else 0)
                 if j and scene.get('openal'):
                     size, = struct.unpack('<I', f.read(4))
                     audio = f.read(size)
