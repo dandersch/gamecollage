@@ -61,38 +61,56 @@ export async function play(data) {
     }
     show(0);
     async function record(buttons, hold, count) {
-      const at = state.tick;
-      const keys = new Uint32Array(Math.min(count, ticks-at)).fill(hold);
+      const keys = new Uint32Array(Math.min(count, ticks-state.tick)).fill(hold);
       keys[0] = (buttons | state.pending) >>> 0;
       state.pending = 0;
       try {
-        const response = await fetch('/step', {method:'POST', mode:'same-origin', headers,
-          body:new Uint32Array([session, track, at, ...keys]),
-          signal:AbortSignal.timeout(30000)});
-        if (!response.ok) throw Error(`Recorder returned ${response.status}`);
-        const words = new Float32Array(await response.arrayBuffer());
-        if (disposed) return;
-        let cursor = 0;
-        for (const key of keys) {
-          const n = !stage.actions ? stage.frame.length :
-            words[cursor] === 1234567 ? 6 + stride*words[cursor+3] : words[cursor+2];
-          if (!Number.isInteger(n) || n < 6 || n > 1023 || cursor+n > words.length) throw Error('Incomplete frame');
-          tape.length = state.tick;
-          frames.length = state.tick + 1;
-          tape.push(key);
-          frames.push(words.subarray(cursor, cursor+n));
-          cursor += n;
-          show(state.tick+1, sound);
-          if (state.over) break;
-        }
+        await send(keys, sound);
       } catch (error) {
         console.error(error);
         state.over = 'Desktop disconnected. Save your inputs or restart.';
       }
     }
+    async function send(keys, audio) {
+      const response = await fetch('/step', {method:'POST', mode:'same-origin', headers,
+        body:new Uint32Array([session, track, state.tick, ...keys]),
+        signal:AbortSignal.timeout(30000)});
+      if (!response.ok) throw Error(`Recorder returned ${response.status}`);
+      const words = new Float32Array(await response.arrayBuffer());
+      if (disposed) return;
+      let cursor = 0;
+      for (const key of keys) {
+        const n = !stage.actions ? stage.frame.length :
+          words[cursor] === 1234567 ? 6 + stride*words[cursor+3] : words[cursor+2];
+        if (!Number.isInteger(n) || n < 6 || n > 1023 || cursor+n > words.length) throw Error('Incomplete frame');
+        tape.length = state.tick;
+        frames.length = state.tick + 1;
+        tape.push(key);
+        frames.push(words.subarray(cursor, cursor+n));
+        cursor += n;
+        show(state.tick+1, audio);
+        if (state.over) break;
+      }
+    }
     return {state, record, wakes:{value:0}, get end() { return tape.length; },
       seek(tick) { state.pending = 0; show(tick); },
       recording:to => tape.slice(0, to),
+      async load(file) {
+        // Only replay bounded button batches. Treat observations as a check,
+        // never as state to install in the desktop process.
+        if (file.size > 128*1024) throw Error('Choose an input recording under 128 KiB.');
+        const input = JSON.parse(await file.text());
+        const {from, to, keys, observations} = input;
+        if (input.game !== game) throw Error('These inputs belong to a different game.');
+        if (!Array.isArray(keys) || !Number.isInteger(from) ||
+            from < 0 || from >= to || to !== keys.length || to > ticks ||
+            keys.some(k => k !== (k >>> 0))) throw Error('Invalid input recording.');
+        for (let i = 0; i < to && !disposed && !state.over; i += 12) await send(keys.slice(i, i+12));
+        if (disposed) return;
+        if (state.tick !== to || (observations !== undefined && observations !== await this.digest(from, to)))
+          throw Error('Desktop replay differed from the recording. Check the game version.');
+        this.trim = {from, to};
+      },
       compile:data.compiler && (async ranges => {
         build.disabled = true;
         try {

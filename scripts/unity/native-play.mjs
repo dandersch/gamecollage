@@ -85,6 +85,7 @@ export async function play(data, load, save) {
       if (!entry) throw RangeError('Outside the recorded run');
       state.tick = tick;
       state.over = entry.over;
+      delete state.missed;
       state.pending = 0;
       source.update(state, entry.frame, stage);
       preview = true;
@@ -157,6 +158,9 @@ export async function play(data, load, save) {
         frame = advance(mask);
       } catch (error) {
         if (error instanceof RangeError && sound && trainer?.dataset.game === game) return repair(mask);
+        // The failed tick may already have modified guest memory. Only the
+        // inputs up to and including the trap can safely leave this instance.
+        if (error instanceof RangeError && frames && snapshot.inputs && !stage.origin) state.missed = mask;
         console.error(error);
         state.over = 'This move reached an uncaptured path.';
         return;
@@ -191,7 +195,7 @@ export async function play(data, load, save) {
     return {state, step, seek:frames && seek, materialize, clip,
       // A resumed save deliberately has no input history. Native recapture
       // needs a complete tape back to the desktop fixture's entry point.
-      recording:frames && snapshot.inputs && stage.origin === undefined ?
+      recording:frames && snapshot.inputs && !stage.origin ?
         to => snapshot.inputs.concat(frames.slice(1, to - snapshot.tick + 1).map(f => f.mask)) : null,
       get end() { return frames ? snapshot.tick + frames.length - 1 : state.tick; },
       freeze() { materialize(); return freeze(source.module, advance.guest, state.tick); },

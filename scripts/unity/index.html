@@ -89,9 +89,9 @@
   @keyframes spin {to {transform:rotate(1turn)}}
   .actions {display:flex;justify-content:center;gap:9px}
   .actions #play {margin:0}
-  .actions:has(#watch:not([hidden])) #play {min-width:120px}
-  #watch {pointer-events:auto;font-weight:750;background:#171331ed}
-  #watch:hover,#takeover:hover {background:#443164}
+  .actions:has(button:not(#play,[hidden])) #play {min-width:120px}
+  #watch,#load,#miss {pointer-events:auto;font-weight:750;background:#171331ed}
+  #watch:hover,#load:hover,#miss:hover,#takeover:hover {background:#443164}
   #takeover {position:absolute;top:85px;left:50%;transform:translateX(-50%);font-size:13px;min-height:36px;background:#171331eb}
   #takeover:before {content:'';width:7px;height:7px;border-radius:50%;background:#71f6df}
   #timeline {margin:0 auto 12px;padding:7px;width:min(448px,94%);border-radius:15px;gap:6px;
@@ -302,7 +302,11 @@
       <button id="mark-out" title="End at the current frame">Set out <b></b></button>
       <button id="export-clip"></button>
     </nav>
-    <div class="actions"><button id="play" disabled>Loading…</button><button id="watch" hidden>Watch run</button></div>
+    <div class="actions">
+      <button id="play" disabled>Loading…</button><button id="watch" hidden>Watch run</button>
+      <button id="load" hidden>Load inputs</button><input id="file" type="file" accept=".json" hidden>
+      <button id="miss" hidden title="Save inputs through the failed move for the desktop recorder">Save missed move</button>
+    </div>
   </section>
   <footer>
     <nav id="cuts" aria-label="Starting moment"></nav>

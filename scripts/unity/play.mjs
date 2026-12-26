@@ -181,6 +181,8 @@ export async function mount(data, save, restore) {
     $('#range').hidden = !trim;
     $('#play').disabled = !!game.repairing || !!game.busy;
     $('#takeover').hidden = !running || !game.watching || !!game.repairing;
+    $('#miss').hidden = state.missed === undefined;
+    $('#load').hidden = !game.load || !!game.end || !!game.busy;
     $('#watch').hidden = !cut.demo || start === cut.saved || !!state.over || !!game.repairing ||
       (!atCut && !game.watching) || !!window.Clip;
     $('#timeline').hidden = running || !!game.repairing || !!game.busy || !game.seek || game.end === start.tick || !!window.Clip;
@@ -222,12 +224,13 @@ export async function mount(data, save, restore) {
       $('p').textContent = state.over ? hint : !atCut ? 'Paused' :
         start === cut.saved ? 'Continue from your saved moment.' : hint;
       if (game.record && !state.over) {
-        $('#play').textContent = game.busy ? 'Saving frame…' : atCut ? 'Record' : rewound ? 'Record from here' : 'Resume';
+        $('#play').textContent = game.loading ? 'Replaying inputs…' : game.busy ? 'Saving frame…' :
+          atCut ? 'Record' : rewound ? 'Record from here' : 'Resume';
         if (atCut) {
           const paired = slots.length > 1;
           const finish = !game.compile ? 'save inputs' : !paired ? 'build a playable clip' :
             slots.some(s => s !== slot && s.game?.trim) ? 'build both games' : 'repeat in the other game';
-          $('p').textContent = `Record a run. Press ${godot ? 'P' : 'Space'} to pause, then trim and ${finish}.`;
+          $('p').textContent = game.loadError ?? `Record a run. Press ${godot ? 'P' : 'Space'} to pause, then trim and ${finish}.`;
         }
       }
     }
@@ -417,6 +420,7 @@ export async function mount(data, save, restore) {
   }
   // Steering taps can be shorter than one rendered frame at 100 Hz.
   function input(id, bit) {
+    if (game.loading) return;
     if (running) advance();
     if (bit) {
       if (game.repairing) return;
@@ -520,14 +524,42 @@ export async function mount(data, save, restore) {
   }
   $('#single').onclick = () => download(false);
   $('#pair').onclick = () => download(true);
-  $('#recipe').onclick = async () => {
+  $('#load').onclick = () => $('#file').click();
+  $('#file').onchange = async event => {
+    const file = event.target.files[0];
+    event.target.value = '';
+    if (!file || running || game.busy || game.end || !game.load) return;
+    const pending = game, target = slot;
+    pending.busy = pending.loading = true;
+    delete pending.loadError;
+    refresh();
+    try {
+      await pending.load(file);
+    } catch (error) {
+      if (target.game !== pending) return;
+      pending.dispose();
+      target.game = restore({...target.cut, snapshot:target.start}, sound.bind(null, target));
+      target.game.loadError = error.constructor === Error ? error.message : 'Could not load this input recording.';
+      if (slot === target) game = target.game;
+    } finally {
+      pending.busy = pending.loading = false;
+      if (slot === target) refresh();
+    }
+  };
+  $('#recipe').onclick = $('#miss').onclick = async event => {
     $('#export').hidePopover();
     const {from, to} = game.trim ?? {from:0, to:game.end};
     const tape = {game:cut.game, from, to, keys:game.recording(to)};
+    if (event.target === $('#miss')) {
+      // Include the failed input, never the half-executed guest frame.
+      tape.keys.push(game.state.missed);
+      tape.to++;
+      tape.from = Math.max(0, tape.to - Math.round(2/game.state.dt));
+    }
     if (game.digest) tape.observations = await game.digest(from, to);
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([JSON.stringify(tape)], {type:'application/json'}));
-    link.download = `${cut.game}-${from}-${to}.json`;
+    link.download = `${tape.game}-${tape.from}-${tape.to}.json`;
     link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 10000);
   };
   $('#save').onclick = () => {
