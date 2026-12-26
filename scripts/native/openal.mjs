@@ -1,3 +1,16 @@
+// OpenAL sources and Unity one-shots both use a separate gain stage per
+// voice. Multiple contacts can play the same sample on a single tick.
+export function playBuffer(audio, buffer, { pitch, gain, loop, offset = 0 }) {
+  const node = audio.createBufferSource(), volume = audio.createGain();
+  node.buffer = buffer;
+  node.loop = !!loop;
+  node.playbackRate.value = pitch;
+  volume.gain.value = gain;
+  node.connect(volume).connect(audio.destination);
+  node.start(0, offset);
+  return { node, volume };
+}
+
 // One Web Audio node per playing OpenAL source. The compiler runs the same
 // commands without speakers and touches samples only when a voice needs them.
 export function mixer(initial, data, audio, clock) {
@@ -13,7 +26,7 @@ export function mixer(initial, data, audio, clock) {
   }
   function start(source) {
     stop(source);
-    const { buffer, gain, pitch, loop, offset } = source;
+    const { buffer } = source;
     const [p, bytes, rate] = buffers[buffer];
     if (!samples.has(buffer)) {
       const raw = data(p, bytes);
@@ -24,16 +37,8 @@ export function mixer(initial, data, audio, clock) {
       }
       samples.set(buffer, clip);
     }
-    const node = audio?.createBufferSource(), volume = audio?.createGain();
-    if (node) {
-      node.buffer = samples.get(buffer);
-      node.loop = !!loop;
-      node.playbackRate.value = pitch;
-      volume.gain.value = gain;
-      node.connect(volume).connect(audio.destination);
-      node.start(0, offset);
-    }
-    playing.set(source, { node, volume, time: now(), duration: bytes / (2 * rate) });
+    const voice = audio && playBuffer(audio, samples.get(buffer), source);
+    playing.set(source, { ...voice, time: now(), duration: bytes / (2 * rate) });
   }
 
   // Integrate the previous pitch up to the instant it changes. Wall time

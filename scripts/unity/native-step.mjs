@@ -1,4 +1,4 @@
-// Two input axes, one slot per body or trigger, camera and phase counters.
+// Two input axes, one slot per body or trigger, audio cues, camera and phase counters.
 export const stride = 12, cameraWords = 11;
 
 // The only host call is a diagnostic trap for paths outside this slice.

@@ -218,7 +218,7 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False):
         run('mcs', '-target:library', '-unsafe', '-nostdlib', '-noconfig',
             *(f'-r:{lib}/{name}.dll' for name in ['mscorlib', 'System', 'UnityEngine.CoreModule',
                                                   'UnityEngine.PhysicsModule', 'UnityEngine.JSONSerializeModule',
-                                                  'UnityEngine.ImageConversionModule', 'netstandard']),
+                                                  'UnityEngine.AudioModule', 'UnityEngine.ImageConversionModule', 'netstandard']),
             f'-out:{lib}/Probe.dll', SRC / 'Native.cs', SRC / 'Support.cs', SRC / 'Lighting.cs')
         run('mcs', f'-r:{CECIL}', f'-out:{root}/instrument.exe', SRC / 'Instrument.cs')
         run('mono', root / 'instrument.exe', root / dll, lib / 'Probe.dll',

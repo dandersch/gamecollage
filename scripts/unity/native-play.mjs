@@ -3,10 +3,11 @@ import {cameraWords, fallen, start, stride} from './native-step.mjs';
 
 // Slots belong to collider lifetimes. A despawn clears the slot, even
 // when its replacement has the same dimensions and uses the same material.
-function observe(state, frame) {
+function observe(state, frame, stage, sound) {
   const {entities} = state;
   const camera = frame.length - cameraWords;
-  for (let i = 2; i < camera; i += stride) {
+  const cues = 2 + stage.bodies.length * stride;
+  for (let i = 2; i < cues; i += stride) {
     const id = (i - 2) / stride;
     const body = entities[id] ??= {id, controlled:id === 0, scripts:{}, scale:{x:1}};
     body.radius = frame[i+10];
@@ -18,6 +19,11 @@ function observe(state, frame) {
     body.position = {x:frame[i], y:frame[i+1], z:frame[i+2]};
     body.rotation = {x:frame[i+6], y:frame[i+7], z:frame[i+8], w:frame[i+9]};
     body.yaw = 2 * Math.atan2(body.rotation.y, body.rotation.w);
+  }
+  // During restore we only need poses. Never replay the sounds leading
+  // up to a save or a failed instruction.
+  for (let i = cues; i < camera && frame[i]; i += 3) {
+    sound?.(frame[i] - 1, frame[i+1], frame[i+2]);
   }
   const eye = entities.camera;
   eye.position = {x:frame[camera], y:frame[camera+1], z:frame[camera+2]};
@@ -31,7 +37,7 @@ export async function play(data, load, save) {
   for (const cut of [data].flat()) {
     const {fov, rim, frame} = cut.stage;
     cut.snapshot.entities = {camera:{fov, rim, parent:'focus', scripts:{}}, focus:{scripts:{}}};
-    observe(cut.snapshot, frame);
+    observe(cut.snapshot, frame, cut.stage);
     modules.set(cut.game, {module:await WebAssembly.compile(await load(cut.game)), initial:cut.snapshot});
   }
   await mount(data, save, ({game, stage, snapshot, ticks}, sound) => {
@@ -39,7 +45,7 @@ export async function play(data, load, save) {
     const state = structuredClone({...source.initial, ...snapshot});
     let advance = start(source.module, stage.frame.length), disposed = false;
     // Rebuild both stacks and the warm solver before branching on new input.
-    for (const mask of state.inputs) observe(state, advance(mask));
+    for (const mask of state.inputs) observe(state, advance(mask), stage);
     async function repair(mask) {
       try {
         const response = await fetch('/repair', {
@@ -85,7 +91,7 @@ export async function play(data, load, save) {
     function accept(mask, frame) {
       state.inputs.push(mask);
       state.tick++;
-      observe(state, frame);
+      observe(state, frame, stage, disposed ? undefined : sound);
       if (game === 'bowling') {
         // GameManager.PinCount tests the world height of local +Z. Report
         // the live count without entering the release's score/menu phase.
@@ -94,7 +100,6 @@ export async function play(data, load, save) {
           const pin = state.entities[id], {x,y,z,w} = pin.rotation;
           if (pin.position.y + 2*(y*z - x*w) < 1.245) down++;
         }
-        if (down > (state.down ?? 0)) sound?.(3);
         state.down = down;
         if (state.tick === ticks) state.over = down === 10 ? 'Strike!' : down ? `${down} of 10 pins down` : 'Gutter ball!';
       } else if (fallen(frame)) state.over = 'Over the edge! Turn and roll together.';

@@ -13,7 +13,7 @@ public static partial class Probe {
     static Camera eye;
     static Collider ground;
     const int Stride = 12;
-    static int CameraOffset, Words;
+    static int CueOffset, Words;
     static Collider[] shapes;
     static int count;
     static float h, v;
@@ -21,6 +21,9 @@ public static partial class Probe {
     static int pass;
     static int frame;
     static readonly int action = int.Parse(Environment.GetEnvironmentVariable("CUT_SPACE") ?? "-1");
+    static AudioClip[] clips;
+    static readonly float[] cues = new float[32 * 3];
+    static int used;
 
     [Serializable] class Stage {
         public float fov = eye.fieldOfView;
@@ -29,6 +32,7 @@ public static partial class Probe {
         public Vector3 size = ground.bounds.size;
         public Vector3 center = ground.bounds.center;
         public Vector3[] bodies = Array.ConvertAll(shapes, s => s ? s.bounds.size : Vector3.zero);
+        public float[] durations = Array.ConvertAll(clips, c => c.length);
         public float[] frame = new float[Words];
     }
 
@@ -36,6 +40,8 @@ public static partial class Probe {
         Time.captureFramerate = Mathf.RoundToInt(1 / Time.fixedDeltaTime);
         UnityEngine.Random.InitState(int.Parse(Environment.GetEnvironmentVariable("CUT_SEED")));
         shapes = null;
+        clips = null;
+        used = 0;
         reader = null;
         frame = 0;
         new GameObject().AddComponent<Cut>();
@@ -46,6 +52,21 @@ public static partial class Probe {
     public static bool aKey(Component component) { return Horizontal(component) < 0; }
     public static bool dKey(Component component) { return Horizontal(component) > 0; }
     public static bool spaceKey(Component component) { actionReader = component; return frame == action; }
+
+    public static void OneShot(AudioSource source, AudioClip clip) { ScaledShot(source, clip, 1); }
+
+    public static void ScaledShot(AudioSource source, AudioClip clip, float scale) {
+        if (clips == null) return;
+        for (int i = 0; i < clips.Length; i++) {
+            if (!ReferenceEquals(clips[i], clip)) continue;
+            if (used == cues.Length) throw new InvalidOperationException("Audio buffer exhausted");
+            cues[used++] = i + 1;
+            cues[used++] = source.pitch;
+            cues[used++] = source.volume * scale;
+            return;
+        }
+        throw new InvalidOperationException("Unknown audio clip");
+    }
 
     static void Track(Collider shape) {
         if (!shape || !shape.enabled || (!shape.attachedRigidbody && !shape.isTrigger)) return;
@@ -73,8 +94,10 @@ public static partial class Probe {
             if (body ? !all.Exists(s => s.attachedRigidbody == body) : shape.isTrigger) all.Add(shape);
         }
         int capacity = Math.Max(8, all.Count);
-        CameraOffset = 2 + capacity * Stride;
-        Words = CameraOffset + 11;
+        clips = Resources.FindObjectsOfTypeAll<AudioClip>();
+        Array.Sort(clips, (a, b) => String.CompareOrdinal(a.name, b.name));
+        CueOffset = 2 + capacity * Stride;
+        Words = CueOffset + cues.Length + 11;
         if (Words > 1024) throw new InvalidOperationException("Scene exceeds exchange page");
         shapes = new Collider[capacity];
         count = 0;
@@ -99,12 +122,14 @@ public static partial class Probe {
     }
 
     public static unsafe void Observe(float* io) {
-        for (int i = 2; i < CameraOffset; i++) io[i] = 0;
+        for (int i = 2; i < CueOffset; i++) io[i] = 0;
         for (int i = 0; i < count; i++) {
             var shape = shapes[i];
             if (shape && shape.enabled && shape.gameObject.activeInHierarchy) Sample(shape, io + 2 + i * Stride);
         }
-        var camera = io + CameraOffset;
+        for (int i = 0; i < cues.Length; i++) io[CueOffset + i] = i < used ? cues[i] : 0;
+        used = 0;
+        var camera = io + CueOffset + cues.Length;
         var pos = eye.transform.position;
         var q = eye.transform.rotation;
         camera[0] = pos.x; camera[1] = pos.y; camera[2] = pos.z;
@@ -185,6 +210,7 @@ public static partial class Probe {
             if (frame == StartFrame - 1) {
                 origin = Time.frameCount;
                 fixedSteps = updates = lateSteps = 0;
+                used = 0;
                 if (route != null) {
                     if (lightingDir != null) Measure(lightingDir);
                     writer = new BinaryWriter(File.Create("reference.bin"));

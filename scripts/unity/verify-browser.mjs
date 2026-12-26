@@ -141,11 +141,41 @@ function arena() {
   browser('press', 'Space');
 }
 
+function verifyCues(route, offset) {
+  // Observe real Web Audio starts on the live player. Replaying an offline
+  // prefix must not create an extra volley of impacts on resume.
+  const bodies = Number(browser('eval', `[JSON.parse(document.querySelector('#data').textContent)].flat()
+    .find(c => c.game === sceneState.scene).stage.bodies.length`));
+  const expected = [];
+  for (const words of route.states.slice(offset)) {
+    for (let i = bodies*12; i < words.length-11 && words[i]; i += 3) expected.push(words.slice(i+1, i+3));
+  }
+  if (!expected.length) return;
+  browser('eval', `(() => {
+    window.cues = [];
+    const proto = AudioBufferSourceNode.prototype, start = proto.start, connect = proto.connect;
+    proto.connect = function(node) { this.level = node.gain; return connect.apply(this, arguments); };
+    proto.start = function() {
+      if (!this.buffer.getChannelData(0).some(x => x)) throw Error('Empty audio buffer');
+      const pair = new Float32Array([this.playbackRate.value, this.level.value]);
+      cues.push([...new Uint32Array(pair.buffer)]);
+      return start.apply(this, arguments);
+    };
+    window.resetAudioCheck = () => { proto.start = start; delete proto.connect; };
+  })()`);
+  browser('click', '#play');
+  browser('wait', '--fn', 'sceneState.over');
+  assert.deepEqual(JSON.parse(browser('eval', 'cues')), expected);
+  browser('eval', 'resetAudioCheck()');
+  browser('press', 'r');
+  console.log(`${expected.length} Web Audio starts matched x86 pitch and gain`);
+}
+
 function native(offset = 0) {
   const scene = state().scene;
   const lane = scene === 'bowling';
   const file = new URL(`../../.cache/unity/${scene}/references.json`, import.meta.url);
-  const refs = JSON.parse(readFileSync(scene === first && process.argv[3] ? process.argv[3] : file));
+  const refs = JSON.parse(readFileSync(process.argv[scene === first ? 3 : 4] || file));
   const routes = lane ? ['straight', 'left', 'right'] : ['wave'];
   const ticks = JSON.parse(read('bowling.json')).ticks;
   let steps = 0, handoffs = 0;
@@ -170,6 +200,7 @@ function native(offset = 0) {
   }
   assert.ok(steps > 0);
   console.log(`native Unity from ${offset}: ${steps} exact browser steps, ${handoffs} completed worker handoffs`);
+  verifyCues(lane ? refs.straight : offset ? refs.wave : refs.impact, offset);
   if (lane) {
     if (offset) {
       assert.equal(steps, routes.length * (ticks - offset));

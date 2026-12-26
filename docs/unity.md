@@ -128,9 +128,9 @@ includes the original meshes, textures, skybox, UI or audio.
 
 Eleven fresh desktop players run the default loop without warmup, phase
 filter or clock shim. The switch, pivot and brake routes stay out of training.
-The checker compares 107 words per frame: eight collider slots (position,
-velocity, rotation, radius and trigger scale), camera pose and four frame
-and callback counters. Only input masks go to the browser during verification.
+The checker compares 203 words per frame: eight collider slots (position,
+velocity, rotation, radius and trigger scale), 32 audio cues, camera pose
+and four frame and callback counters. Only input masks go to the browser during verification.
 Chromium matched **2,449 frames** with 5,961 completed worker handoffs.
 On the wave route the first rival disappeared on step 232 and two spawned
 on step 233. Holding W from step 240 enlarged the player on step 311.
@@ -181,8 +181,17 @@ the ball and ten pins eleven slots in the observation buffer. The
 warmups and checkpoint. The game applies torque in `FixedUpdate` and its
 own physics resolves the contacts. The [new alley](../scripts/unity/bowling.mjs)
 uses the measured lane and live camera and body poses. The HUD estimates
-fallen pins using the game's height test. One-shot audio calls are muted.
+fallen pins using the game's height test.
 The original art, mixer, score screen and next throw are outside the cut.
+
+Both native cuts intercept `AudioSource.PlayOneShot`. The lifted code
+chooses the clip, pitch and gain, including overlapping impacts on the same
+tick. Each frame has room for 32 triples; overflow fails the capture. The
+browser uses the [same Web Audio voices](../scripts/native/openal.mjs) as
+the OpenAL cuts, with synthesized effects in place of the recordings.
+Restoring a save or repairing a missed step silently replays past inputs.
+The browser check compares nonempty voice starts with the x86 pitch and
+gain words during play and after restoring a save.
 
 **Coverage expands at build time.** The builder starts with 21 x86 traces
 and probes the resulting Wasm with 4,625 distinct throws. These include
@@ -198,7 +207,7 @@ no reference trajectories and needs no training server. A new combination
 can still reach an uncaptured path. The player bounds each step and stops
 the throw on a trap.
 
-Completion alone doesn't establish accuracy. The checker compares 143
+Completion alone doesn't establish accuracy. The checker compares 239
 words per tick against x86, including 24 probe routes that contributed no
 code or data to the build. It also resumes the stopped Linux player on the
 CPU for a right turn followed by a left correction. Fresh launches can

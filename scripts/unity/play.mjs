@@ -5,6 +5,27 @@ import {capturedView} from './graphics.mjs';
 import {gpuView} from './gpu.mjs';
 import {litView} from './lighting.mjs';
 import {bowling} from './bowling.mjs';
+import {playBuffer} from '../native/openal.mjs';
+
+// The release clips have no separate redistribution grants. Excite a few
+// damped modes instead, keeping distinct timbres for the game's clip IDs.
+function effect(audio, id, length, wood) {
+  const rate = 24000, duration = Math.min(length, wood ? .25 : .65);
+  const clip = audio.createBuffer(1, Math.max(1, Math.ceil(rate * duration)), rate);
+  const samples = clip.getChannelData(0);
+  const hz = wood ? 390 + id*44 : 220 * 2**(id/6);
+  let seed = id+1;
+  for (let i = 0; i < samples.length; i++) {
+    const t = i / rate, u = i / samples.length;
+    const phase = 2*Math.PI*hz*t * (wood ? 1 : 1 + .38*u);
+    seed = (Math.imul(seed,1664525) + 1013904223) >>> 0;
+    const noise = (seed / 2147483648 - 1)*Math.exp(-t*175);
+    const decay = Math.exp(-u*6);
+    samples[i] = wood ? .13*(noise + decay*(Math.sin(phase) + .55*Math.sin(phase*2.71))) :
+      .19*decay*(Math.sin(phase) + .4*Math.sin(phase*1.5));
+  }
+  return clip;
+}
 
 export async function mount(data, save, restore) {
   const $ = selector => document.querySelector(selector);
@@ -27,8 +48,17 @@ export async function mount(data, save, restore) {
     slot.draw = slot.original;
   }
   let slot, cut, game, start, racing, lane, running = false, then, elapsed, audio;
-  function sound(index) {
-    if (!audio || !running) return;
+  const voices = new Set();
+  function sound(owner, index, speed, level) {
+    if (!audio || !running || owner !== slot) return;
+    if (cut.stage?.durations) {
+      slot.clips ??= [];
+      const clip = slot.clips[index] ??= effect(audio, index, cut.stage.durations[index], lane);
+      const {node} = playBuffer(audio, clip, {pitch:speed, gain:level});
+      voices.add(node);
+      node.onended = () => voices.delete(node);
+      return;
+    }
     const tone = audio.createOscillator(), gain = audio.createGain(), t = audio.currentTime;
     const pitch = [0, 0, 155, 270, 570, 680, 410, 245][index];
     tone.frequency.setValueAtTime(pitch, t);
@@ -104,12 +134,14 @@ export async function mount(data, save, restore) {
   }
   function pause() {
     running = false;
+    for (const voice of voices) voice.stop();
+    voices.clear();
     held.clear(); mask(); refresh();
   }
   function select(snapshot) {
     if (game) game.dispose();
     slot.start = start = snapshot;
-    slot.game = game = restore({...cut, snapshot}, sound);
+    slot.game = game = restore({...cut, snapshot}, sound.bind(null, slot));
     for (const button of $('#cuts').children) button.setAttribute('aria-pressed', cut[button.dataset.start] === start);
     pause();
   }

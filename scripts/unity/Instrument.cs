@@ -15,13 +15,11 @@ class Instrument {
                 foreach (var op in method.Body.Instructions.ToArray()) {
                     var call = op.Operand as MethodReference;
                     if (call == null) continue;
-                    // The cut has no mixer thread. Consume the arguments without
-                    // submitting clips to the player-owned audio queue.
-                    if (call.FullName == "System.Void UnityEngine.AudioSource::PlayOneShot(UnityEngine.AudioClip,System.Single)") {
-                        op.OpCode = OpCodes.Pop;
-                        op.Operand = null;
-                        il.InsertAfter(op, il.Create(OpCodes.Pop));
-                        il.InsertAfter(op, il.Create(OpCodes.Pop));
+                    // Keep the game's clip selection and volume calculation.
+                    // Forward both overloads without starting a mixer thread.
+                    if (call.DeclaringType.FullName == "UnityEngine.AudioSource" && call.Name == "PlayOneShot") {
+                        op.OpCode = OpCodes.Call;
+                        op.Operand = hooks[call.Parameters.Count == 1 ? "OneShot" : "ScaledShot"];
                         continue;
                     }
                     // The new Input System compiles Keyboard.current.<key>.isPressed
