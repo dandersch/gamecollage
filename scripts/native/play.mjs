@@ -1,9 +1,13 @@
 import { graphics } from "./gl.mjs";
 import { restore } from "./runtime.mjs";
 
-// This function and restore also run verbatim in a downloaded HTML file.
-// Only include the static player shell, never the parent, injected scripts,
-// URLs, inputs, or any of the build-time reference traces.
+// The compiler and the in-game save button use the same player. Include
+// the writer itself so even an offline file can make another playable cut.
+export function embed(payload) {
+  const json = JSON.stringify(payload).replaceAll("<", "\\u003c");
+  return [payload.state.gpu ? graphics : "", restore, play, embed, openScene, `openScene(${json});`].join("\n");
+}
+
 async function play(payload) {
   const $ = selector => document.querySelector(selector);
   const shell = $("#screen").outerHTML;
@@ -107,8 +111,8 @@ async function play(payload) {
     // Match the guest's clock (not the monitor refresh rate). Never try
     // to catch up a long interval spent with the browser tab hidden.
     if (time >= next) {
-      // Count only simulated frames, including the failing one. Offline
-      // files start at a different cut and never carry input history.
+      // Count only simulated frames, including the failing one. Keep the
+      // reproduction in memory on the hosted site, never in offline files.
       if (!payload) {
         const last = route.at(-1);
         if (last?.[1] === mask) last[0]++;
@@ -166,10 +170,7 @@ async function play(payload) {
       if (effects) data["effects.bin"] = await pack(effects);
       const file = new Blob([
         '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
-        $("style").outerHTML, "<body>", shell, '<script type="module">\n',
-        state.gpu ? graphics.toString() + "\n" : "",
-        restore.toString(), "\n", play.toString(), "\nplay(", JSON.stringify(data).replaceAll("<", "\\u003c"),
-        ').catch(e => document.querySelector("#prompt").textContent = e.message);<\/script></body></html>',
+        $("style").outerHTML, "<body>", shell, '<script type="module">\n', embed(data), '<\/script></body></html>',
       ], { type: "text/html" });
       const link = document.createElement("a");
       link.href = URL.createObjectURL(file);
@@ -221,7 +222,11 @@ async function play(payload) {
   restart();
 }
 
-play().catch(error => {
-  document.querySelector("#prompt").textContent = error.message;
-  window.Clip?.fail(error.message);
-});
+function openScene(payload) {
+  play(payload).catch(error => {
+    document.querySelector("#prompt").textContent = error.message;
+    window.Clip?.fail(error.message);
+  });
+}
+
+if (typeof window !== "undefined") openScene();

@@ -17,12 +17,13 @@
       <nav id="pairs" aria-label="Collages"></nav>
       <footer>
         <span id="controls">Desktop · Keyboard &amp; mouse</span>
+        <a id="download" hidden href="collection.html" download>Save collection offline ↓</a>
         <a id="source">Deus Ex runtime source</a>
       </footer>
     </main>
     <main id="player" hidden>
       <header>
-        <a href="./" class="back" aria-label="Back to collages">←</a>
+        <a href="?" class="back" aria-label="Back to collages">←</a>
         <nav id="tabs" aria-label="Scenes"></nav>
         <button id="switch" disabled><kbd>F1</kbd> Switch</button>
         <button id="save" hidden title="Download a playable HTML file at this frame"><kbd>M</kbd> Save moment ↓</button>
@@ -41,7 +42,7 @@
         <h2 id="title">Opening collection…</h2>
         <div id="progress" aria-live="polite"></div>
         <button id="start" disabled>Loading scenes…</button>
-        <a class="return" href="./">Back to collages</a>
+        <a class="return" href="?">Back to collages</a>
       </div>
     </section>
     <template id="card">

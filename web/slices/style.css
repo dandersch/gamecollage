@@ -80,6 +80,8 @@ input { accent-color: var(--lime); }
 }
 @media (max-width: 700px) {
   #pairs { grid-template-columns: 1fr; }
+  #library footer:has(#download:not([hidden])) { flex-wrap: wrap; }
+  #controls:has(+ #download:not([hidden])) { width: 100%; }
   header { flex-wrap: wrap; padding: 5px; gap: 4px; }
   button { padding: 6px; font-size: 12px; }
   #player footer { padding: 6px; font-size: 12px; }

@@ -1,23 +1,34 @@
 const $ = id => document.getElementById(id);
 const label = index => `Collage ${String(index + 1).padStart(2, "0")}`;
 const size = bytes => bytes < 1e6 ? `${Math.ceil(bytes / 1000)} KB` : `${+(bytes / 1e6).toFixed(1)} MB`;
+const file = window.collectionFile;
 
 function library(pairs) {
+  if (pairs.every(pair => pair.scenes.every(scene => scene.portable))) {
+    $("portable").hidden = false;
+    $("controls").textContent = pairs.some(p => p.scenes.some(s => s.sound))
+      ? "Desktop · Keyboard · Sound effects" : "Desktop · Keyboard · Silent";
+    if (file) {
+      $("source").href = URL.createObjectURL(new Blob([file.licenses], { type: "text/plain" }));
+      $("source").download = "licenses.txt";
+      $("source").textContent = "Licenses ↓";
+    } else {
+      $("download").hidden = false;
+      $("source").href = "native-source.tar";
+      $("source").textContent = "Source & licenses ↓";
+    }
+  }
   pairs.forEach(({ id, title, scenes }, i) => {
     const card = $("card").content.firstElementChild.cloneNode(true);
     card.href = `?play=${encodeURIComponent(id)}`;
     card.querySelector(".kicker").textContent = label(i);
     if (scenes.every(scene => scene.portable)) {
-      card.querySelector(".kicker").append(` · ${size(scenes[0].bytes + scenes[1].bytes)}`);
-      $("portable").hidden = false;
-      $("controls").textContent = pairs.some(p => p.scenes.some(s => s.sound))
-        ? "Desktop · Keyboard · Sound effects" : "Desktop · Keyboard · Silent";
-      $("source").href = "native-source.tar";
-      $("source").textContent = "Source & licenses ↓";
+      card.querySelector(".kicker").append(file ? " · Offline" : ` · ${size(scenes[0].bytes + scenes[1].bytes)}`);
     }
     card.querySelector("h2").textContent = title;
     scenes.forEach((scene, j) => {
-      if (scene.cover) card.querySelectorAll(".art div")[j].style.backgroundImage = `url(${scene.id}/cover.webp)`;
+      const cover = file?.covers[scene.id] ?? `${scene.id}/cover.webp`;
+      if (scene.cover) card.querySelectorAll(".art div")[j].style.backgroundImage = `url(${cover})`;
       const line = card.querySelectorAll(".line")[j];
       const game = document.createElement("b");
       game.textContent = scene.game;
@@ -112,7 +123,9 @@ function play({ title, scenes }, index) {
   });
   addEventListener("message", event => {
     const m = event.data;
-    if (failed || event.origin !== location.origin || !m?.clip) return;
+    // On disk, the frames inherit the document's opaque origin, not the
+    // file:// URL's origin. Still require the exact sending window below.
+    if (failed || event.origin !== window.origin || !m?.clip) return;
     const scene = scenes.find(s => s.id === m.id && s.frame.contentWindow === event.source);
     if (!scene) return;
     if (m.type === "error") return stop(`${scene.title}: ${m.message}`);
@@ -134,7 +147,8 @@ function play({ title, scenes }, index) {
     frame.dataset.scene = scene.id;
     frame.inert = true;
     frame.allow = "autoplay";
-    frame.src = `${scene.id}/?id=${scene.id}`;
+    if (file) frame.srcdoc = file.frames[scene.id];
+    else frame.src = `${scene.id}/?id=${scene.id}`;
     $("stage").append(frame);
     const tab = scene.tab = document.createElement("button");
     tab.textContent = scene.title;
@@ -180,7 +194,7 @@ function play({ title, scenes }, index) {
 }
 
 try {
-  const pairs = await fetch("pairs.json").then(r => r.json());
+  const pairs = file?.pairs ?? await fetch("pairs.json").then(r => r.json());
   const id = new URLSearchParams(location.search).get("play");
   const index = pairs.findIndex(pair => pair.id === id);
   if (index === -1) library(pairs);

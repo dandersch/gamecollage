@@ -1,5 +1,6 @@
 import { copyFileSync, cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
+import { gzipSync } from "node:zlib";
 import { packFiles } from "./blocks.mjs";
 
 const [root, out, recipe = join(import.meta.dirname, "pairs.json")] = process.argv.slice(2);
@@ -60,3 +61,32 @@ for (const [id, { dir, files }] of scenes) {
     <script src="../frame.js"></script>`));
 }
 writeFileSync(join(out, "pairs.json"), JSON.stringify(pairs));
+
+// A file:// page can't fetch neighboring modules or blocks. Embed the
+// same player and compressed payload used by a single moment, inside
+// same-origin srcdoc frames so the normal switch and pause logic still runs.
+if (pairs.every(pair => pair.scenes.every(scene => scene.portable))) {
+  const { embed } = await import("../native/play.mjs");
+  const text = name => readFileSync(join(out, name), "utf8");
+  const bridge = `${text("bridge.js")}\n${text("frame.js")}`;
+  const frames = {}, covers = {}, licenses = new Set();
+  for (const [id, { dir, files }] of scenes) {
+    const payload = { state: JSON.parse(text(`${id}/scene.json`)) };
+    for (const file of files) {
+      const name = relative(join(dir, "data"), file);
+      const bytes = readFileSync(file);
+      if (name === "licenses.txt") licenses.add(bytes.toString());
+      payload[name] = gzipSync(bytes).toString("base64");
+    }
+    covers[id] = `data:image/webp;base64,${readFileSync(join(dir, "cover.webp"), "base64")}`;
+    frames[id] = readFileSync(join(dir, "index.html"), "utf8").replace(
+      '<script type="module" src="play.mjs"></script>',
+      () => `<script>${bridge}</script><script type="module">${embed(payload)}</script>`);
+  }
+  const data = JSON.stringify({ pairs, covers, frames, licenses: [...licenses].join("\n\n") }).replaceAll("<", "\\u003c");
+  const html = text("index.html")
+    .replace('<link rel="stylesheet" href="style.css" />', () => `<style>${text("style.css")}</style>`)
+    .replace('<script src="player.js" type="module"></script>',
+      () => `<script type="module">window.collectionFile = ${data};\n${text("player.js")}</script>`);
+  writeFileSync(join(out, "collection.html"), html);
+}

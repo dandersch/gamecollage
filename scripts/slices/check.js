@@ -15,7 +15,8 @@
     }
   }
   const active = id => !Collage.snapshot().busy && game(id).active;
-  const pairs = await fetch("pairs.json").then(r => r.json());
+  if (location.protocol === "file:") assert(!navigator.onLine, "Expected an offline browser");
+  const pairs = window.collectionFile?.pairs ?? await fetch("pairs.json").then(r => r.json());
   const pair = pairs.find(p => p.id === new URLSearchParams(location.search).get("play"));
   for (const { id, route, axis, target, portable, sound } of pair.scenes) {
     await until(() => active(id), `Activate ${id}`);

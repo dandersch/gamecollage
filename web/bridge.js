@@ -11,12 +11,14 @@
   const releases = new WeakSet();
   const id =
     new URLSearchParams(location.search).get("id") ||
+    window.frameElement?.dataset.scene ||
     location.pathname
       .split("/")
       .pop()
       .replace(/\.html$/, "");
+  // Target the sender's own origin, including an inherited srcdoc origin.
   const notify = (type, extra = {}) =>
-    parent.postMessage({ clip: true, id, type, ...extra }, location.origin);
+    parent.postMessage({ clip: true, id, type, ...extra }, "/");
 
   window.addEventListener(
     "error",
