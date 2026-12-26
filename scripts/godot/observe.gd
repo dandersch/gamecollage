@@ -31,7 +31,7 @@ func removed(node):
 
 func _physics_process(_dt):
 	tick += 1
-	var keys = OS.get_environment("CUT_KEYS").unicode_at(0) - 48
+	var keys = OS.get_environment("CUT_KEYS").hex_to_int()
 	for i in actions.size():
 		if keys & (1 << i):
 			Input.action_press(actions[i])

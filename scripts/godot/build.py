@@ -1,6 +1,6 @@
 """Turn a stopped Godot player into a verified, playable native slice."""
 import argparse
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from itertools import repeat
 import json
 import multiprocessing
@@ -44,14 +44,14 @@ def probes(seed, count):
         yield route[:TICKS]
 
 
-def reference(route, frames):
+def reference(route, frames, prefix=()):
     # Preserve the exact float bits, including negative zeros. Padding and
     # the input word aren't part of the observation.
-    states = []
+    states = list(prefix)
     for frame in frames:
         count, = struct.unpack_from('<f', frame, 16)
         states.append(struct.unpack_from(f'<{6+15*int(count)}I', frame, 4))
-    return dict(keys=list(route[:len(frames)]), states=states)
+    return dict(keys=list(route[:len(states)]), states=states)
 
 
 def compile_cut(out, args):
@@ -64,9 +64,23 @@ def compile_cut(out, args):
     routes = [[key | (16 if i % period == 0 else 0) for i in range(TICKS)]
               for key in DIRECTIONS for period in (1, 32, 35, 38, TICKS+1)]
     routes.extend(probes(217, 24 if args.quick else 384))
+    # An opening-only corpus rarely gets past the first few spawns. Sample
+    # takeovers across the entire demo, with and without a jump on takeover.
+    for at in range(90, TICKS, 360 if args.quick else 90):
+        for key in (*DIRECTIONS, 17, 18, 20, 24):
+            moves = [key if i % 35 == 0 else key & 15 for i in range(min(180, TICKS-at))]
+            routes.append(SCORE[:at] + moves)
     # Keep the long jump-only cases from all landing on the same worker.
     random.Random(41).shuffle(routes)
     references = {}
+    bookmarks = {}
+
+    def fork(route):
+        # The bookmark contains both x86 stacks and dirty pages. Never
+        # reuse it past even a single input that differs from the demo.
+        at = max((n for n in bookmarks if route[:n] == SCORE[:n]), default=0)
+        return at, bookmarks.get(at)
+
     with checkpoint(args.source) as (player, fd, entry, worker, stage):
         if stage['actions'] != ['move_left', 'move_right', 'move_forward', 'move_back', 'jump']:
             raise ValueError(f"Unexpected action map: {stage['actions']}")
@@ -77,17 +91,25 @@ def compile_cut(out, args):
         # memory; each runs a separate pair of guest stacks in Unicorn.
         with ProcessPoolExecutor(max_workers=6, mp_context=multiprocessing.get_context('fork')) as pool:
             for iteration in range(16):
-                jobs = pool.map(train, repeat(fd), repeat(entry), repeat(worker), pending.values())
-                for name, (pages, data, sizes, frames) in zip(pending, jobs, strict=True):
+                jobs = {}
+                for name, route in pending.items():
+                    at, mark = fork(route)
+                    save = range(90, TICKS, 90) if name == 'score' else ()
+                    jobs[pool.submit(train, fd, entry, worker, route, at, mark, save)] = name, at
+                for job in as_completed(jobs):
+                    name, at = jobs.pop(job)
+                    pages, data, sizes, frames, marks = job.result()
+                    bookmarks.update(marks)
                     trace.merge(pages, data, sizes)
-                    references[name] = reference(pending[name], frames)
-                    print(f'{name}: {len(frames)} frames, {len(trace.sizes)} blocks', flush=True)
+                    prefix = references['score']['states'][:at] if at else ()
+                    references[name] = reference(pending[name], frames, prefix)
+                    print(f'{name}: {at}+{len(frames)} frames, {len(trace.sizes)} blocks', flush=True)
                 if args.on_demand:
                     break
-                report = probe(CHECK, checks, trace=trace)
+                report = probe(CHECK, checks, trace=trace, demo=SCORE)
                 if not report[2] and checks is not routes:
                     checks = routes
-                    report = probe(CHECK, checks, trace=trace)
+                    report = probe(CHECK, checks, trace=trace, demo=SCORE)
                 steps, _, missing = report
                 print(f'{steps} frames, {len(missing)}/{len(checks)} routes need x86 expansion', flush=True)
                 if not missing:
@@ -105,11 +127,11 @@ def compile_cut(out, args):
             # compiled code can branch on inputs it wasn't trained on.
             samples = [] if args.on_demand else list(probes(904, 8))
             controls = pool.map(train, repeat(fd), repeat(entry), repeat(worker), samples)
-            for i, (_, _, _, frames) in enumerate(controls):
+            for i, (_, _, _, frames, _) in enumerate(controls):
                 references[f'control-{i}'] = reference(samples[i], frames)
         trace.lift(wasm)
         if not args.on_demand:
-            if probe(CHECK, routes, wasm=wasm) != report:
+            if probe(CHECK, routes, wasm=wasm, demo=SCORE) != report:
                 raise ValueError('Stripping the checkpoint changed the probe results')
             print(f'{steps} frames on {len(routes)} routes matched the full-page survey; {wasm.stat().st_size} bytes')
         if args.serve:
@@ -122,8 +144,9 @@ def compile_cut(out, args):
                 # Include the immediate successors of the missed branch,
                 # without charging a short input for a 30-second x86 run.
                 route = (keys + [0]*90)[:TICKS]
-                pages, data, sizes, frames = train(fd, entry, worker, route)
-                return pages, data, sizes, reference(route, frames)
+                at, mark = fork(route)
+                pages, data, sizes, frames, _ = train(fd, entry, worker, route, at, mark)
+                return pages, data, sizes, reference(route, frames, references['score']['states'][:at])
 
             bundle(out, args.pair)
             serve(args.serve, out, 'squash', TICKS, bytes(range(48, 80)), trace, references, CHECK, expand)

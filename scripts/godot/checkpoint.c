@@ -72,7 +72,7 @@ static int *depth;
 static _Atomic uint64_t nanos;
 static _Thread_local int armed;
 static unsigned char *io;
-static char keys[2] = "0";
+static char keys[9] = "00000000";
 static _Atomic(FILE *) exchange;
 
 // The observer writes packed vectors to a private stream. Route just that
@@ -123,7 +123,9 @@ int setenv(const char *name, const char *value, int overwrite) {
 
 static void frame(unsigned char *page) {
     io = page;
-    keys[0] = '0' + page[0];
+    uint32_t input;
+    memcpy(&input, page, sizeof input);
+    for (int i = 7; i >= 0; --i, input >>= 4) keys[i] = "0123456789abcdef"[input & 15];
     atomic_store_explicit(&nanos, nanos + 16666667, memory_order_release);
     iteration();
 }
@@ -144,8 +146,8 @@ static void checkpoint(clockid_t id) {
     raise(SIGSTOP);
     // Continue the same checkpoint on the CPU as an independent control.
     unsigned char page[4096];
-    while (read(STDIN_FILENO, page, 1) == 1) {
-        memset(page + 1, 0, sizeof page - 1);
+    while (read(STDIN_FILENO, page, 4) == 4) {
+        memset(page + 4, 0, sizeof page - 4);
         frame(page);
         if (write(STDOUT_FILENO, page, sizeof page) != sizeof page) _exit(1);
     }

@@ -30,7 +30,7 @@ def fetch(path, url, digest):
 
 
 @contextmanager
-def checkpoint(source=None):
+def checkpoint(source=None, observer=SRC / 'observe.gd'):
     OUT.mkdir(mode=0o700, parents=True, exist_ok=True)
     pack = source or fetch(OUT / 'squash.pck',
                            'https://godotengine.github.io/godot-demo-projects/3d/squash_the_creeps/index.pck', PACK_SHA256)
@@ -62,7 +62,7 @@ def checkpoint(source=None):
                    GLIBC_TUNABLES='glibc.cpu.hwcaps=-AVX512F,-AVX512VL,-AVX2,-AVX,-ERMS,-SSSE3,'
                                   '-AVX_Fast_Unaligned_Load,-SSE4_2,-FMA,-FMA4,-SSE4_1')
         cmd = [root / ENGINE, '--quiet', '--headless', '--fixed-fps', '60', '--single-threaded-scene',
-               '--main-pack', root / 'game.pck', '--script', SRC / 'observe.gd']
+               '--main-pack', root / 'game.pck', '--script', observer]
         with subprocess.Popen(cmd, cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as player:
             try:
                 deadline = time.monotonic() + 15
@@ -88,20 +88,22 @@ def checkpoint(source=None):
 
 def desktop(player, route):
     player.send_signal(signal.SIGCONT)
-    raw = player.communicate(route, timeout=30)[0]
+    raw = player.communicate(struct.pack(f'<{len(route)}I', *route), timeout=30)[0]
     if player.returncode or len(raw) != 4096 * len(route):
         raise ValueError(f'Incomplete desktop run: {player.returncode}, {len(raw)} bytes')
     return [raw[i:i+4096] for i in range(0, len(raw), 4096)]
 
 
-def train(fd, entry, worker, route):
+def train(fd, entry, worker, route, offset=0, resume=None, save=()):
     trace = Trace(*entry, lambda addr: os.pread(fd, 4096, addr), worker)
     states = []
-    for page in trace.train(bytes([keys]) + bytes(4095) for keys in route):
+    marks = dict.fromkeys(save)
+    inputs = (struct.pack('<I4092x', key) for key in route[offset:])
+    for page in trace.train(inputs, resume=resume, bookmarks=marks):
         tag, tick, score, count, total, _, first = struct.unpack_from('<7f', page, 4)
-        if tag != 1234567 or tick != 72 + len(states)*2:
-            raise ValueError(f'Missing observation at frame {len(states)}')
+        if tag != 1234567 or tick != 72 + (offset+len(states))*2:
+            raise ValueError(f'Missing observation at frame {offset+len(states)}')
         states.append(page)
         if not count or first:
             break  # The player was removed from the scene.
-    return trace.pages, trace.data, trace.sizes, states
+    return trace.pages, trace.data, trace.sizes, states, marks

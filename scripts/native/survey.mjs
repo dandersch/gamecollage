@@ -14,10 +14,34 @@ export function probe(module, start, finished, pages, mask) {
     new Uint8Array(memory.buffer, image.value, initial.length).set(initial);
     loads = new Uint32Array(memory.buffer, reads.value, used.length);
   }
-  let steps = 0;
-  for (const keys of JSON.parse(readFileSync(0))) {
-    const advance = start(module, initial ? prepare : undefined);
-    let i = 0;
+  const batch = JSON.parse(readFileSync(0));
+  const {routes = batch, demo} = batch;
+  // Walk a known-good run once. Fork a fresh guest (including the read
+  // mask and parked worker) wherever the player's buttons diverge.
+  const cases = routes.map(keys => {
+    let offset = 0;
+    while (demo && offset < keys.length && keys[offset] === demo[offset]) offset++;
+    return {keys, offset:offset < 45 ? 0 : offset};
+  }).sort((a,b) => a.offset - b.offset);
+  let steps = 0, shared, tick = 0;
+  function fork(guest) {
+    const source = shared.guest;
+    new Uint8Array(guest.memory.buffer).set(new Uint8Array(source.memory.buffer));
+    for (const [key, g] of Object.entries(source)) {
+      if (g instanceof WebAssembly.Global && guest[key].value !== g.value) guest[key].value = g.value;
+    }
+    if (initial) loads = new Uint32Array(guest.memory.buffer, guest.reads.value, used.length);
+  }
+  for (const {keys, offset} of cases) {
+    if (offset) shared ??= start(module, initial ? prepare : undefined);
+    while (tick < offset) {
+      const frame = shared(demo[tick++]);
+      if (finished(frame)) throw Error('Demo ended before the branch');
+      digest.update(frame);
+      steps++;
+    }
+    const advance = start(module, offset ? fork : initial ? prepare : undefined, offset);
+    let i = offset;
     try {
       for (; i < keys.length; i++) {
         const frame = advance(keys[i]);

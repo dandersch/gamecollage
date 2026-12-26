@@ -6,7 +6,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 
-def probe(check, routes, *, trace=None, wasm=None, workers=6):
+def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None):
     # Keep even the instrumented build away from the site directory. Only
     # the authoring checks see full pages, never a browser or a download.
     with TemporaryDirectory() as tmp:
@@ -23,7 +23,8 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6):
             command = ['node', check, wasm, 'probe']
             if trace is not None:
                 command.extend([root / 'image', root / str(i)])
-            batch = json.dumps(routes[i::count]).encode()
+            cases = routes[i::count]
+            batch = json.dumps(dict(routes=cases, demo=demo) if demo else cases).encode()
             return json.loads(subprocess.check_output(command, input=batch))
 
         with ThreadPoolExecutor(count) as pool:
