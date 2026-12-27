@@ -593,6 +593,12 @@ def vector(p, i):
         # overflow and NaNs also produce INT_MIN on x86, not INT_MAX or 0.
         rounded = f'(f32x4.nearest {b})' if op == M.CVTPS2DQ else b
         result = f'(v128.bitselect (i32x4.trunc_sat_f32x4_s {rounded}) (i32x4.splat (i32.const -2147483648)) (f32x4.lt {rounded} (f32x4.splat (f32.const 2147483648))))'
+    elif op == M.CVTTPD2DQ:
+        # Narrow the two double-width comparison masks alongside the
+        # results. The unused upper half must be zero, even for NaNs.
+        valid = f'(f64x2.lt {b} (f64x2.splat (f64.const 2147483648)))'
+        mask = shuffle(valid, ZERO, [0, 1, 2, 3, 8, 9, 10, 11, *range(16, 24)])
+        result = f'(v128.bitselect (i32x4.trunc_sat_f64x2_s_zero {b}) (v128.const i32x4 -2147483648 -2147483648 0 0) {mask})'
     elif op in (M.PANDN, M.ANDNPS, M.ANDNPD):
         result = f'(v128.andnot {b} {a})'
     elif op in (M.MOVLHPS, M.MOVHLPS):
@@ -602,11 +608,13 @@ def vector(p, i):
         result = f'(f32x4.convert_i32x4_s {b})'
     elif op == M.CVTPD2PS:
         result = f'(f32x4.demote_f64x2_zero {b})'
-    elif op in (M.CVTPS2PD, M.PMOVZXWD, M.PMOVZXDQ, M.PMOVSXWQ):
+    elif op in (M.CVTPS2PD, M.CVTDQ2PD, M.PMOVZXWD, M.PMOVZXDQ, M.PMOVSXWQ):
         if i.op1_kind == Kind.MEMORY:
             b = f'(i64x2.replace_lane 0 {ZERO} {b})'
         if op == M.CVTPS2PD:
             result = f'(f64x2.promote_low_f32x4 {b})'
+        elif op == M.CVTDQ2PD:
+            result = f'(f64x2.convert_low_i32x4_s {b})'
         elif op == M.PMOVZXWD:
             result = f'(i32x4.extend_low_i16x8_u {b})'
         elif op == M.PMOVZXDQ:
