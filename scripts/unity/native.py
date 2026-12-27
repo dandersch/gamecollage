@@ -840,8 +840,16 @@ def cut(out, game, gpu=False):
             capture = json.loads(world.read_bytes())
             if len(capture['bodies']) != len(positions) or not capture['instances']:
                 raise ValueError('Graphics and simulation have different scene layouts')
+            # Resolve actor identity before the two desktop runs can drift
+            # apart. The GPU view must agree with the graphics process; the
+            # browser supplies the actual camera and body poses every frame.
+            anchors = capture['bodies']
+            if vector and capture.get('opening'):
+                anchors = capture['opening']
+                positions = [[p[k] for k in 'xyz'] for p in stage['bodies']]
+                eye = [capture['eye'][k] for k in 'xyz']
             slots = []
-            for p in capture['bodies']:
+            for p in anchors:
                 errors = [sum((p[k] - xyz[j])**2 for j, k in enumerate('xyz')) for xyz in positions]
                 slot = errors.index(min(errors))
                 if slot in slots or errors[slot] > .25**2 or errors.count(errors[slot]) > 1:

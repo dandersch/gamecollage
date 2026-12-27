@@ -447,8 +447,11 @@ the build with `--graphics-only` and the desired graphics flag.
 
 Use `--gpu` only with permission to capture the artwork. A separate desktop
 run records an opening draw list and each renderer's transform relative to
-its parent body. The builder matches bodies by position across runs, then
-matches each part's world matrix to the active instances in the draw list.
+its parent body. For a later cut, the builder matches bodies by their
+positions at the start of the scene, before collisions can push them apart
+across launches. The graphics run tracks those same objects to the cut.
+If the cast changes, the builder falls back to matching at the cut itself.
+It then matches each part's world matrix to the active instances in the draw list.
 Unity Lab's four cars use 20 parts across 80 uniform block locations. If
 only some parts match, the builder uses the mesh view for the whole scene.
 Ambiguous body positions stop the build.

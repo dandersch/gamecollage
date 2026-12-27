@@ -55,6 +55,10 @@ public static partial class Probe {
         [NonSerialized] public List<Patch> terrain = new List<Patch>();
         [NonSerialized] public List<Follow> follow = new List<Follow>();
         public Vector3[] bodies;
+#if VECTOR
+        public Vector3[] opening;
+        public Vector3 eye;
+#endif
         public Color ambient, background, fog;
         public float near, far, fov, ortho, density;
         public string[] sky;
@@ -89,6 +93,9 @@ public static partial class Probe {
         readonly Dictionary<Material, int> materials = new Dictionary<Material, int>();
         readonly Dictionary<Texture, int> textures = new Dictionary<Texture, int>();
         readonly List<MeshRenderer> renderers = new List<MeshRenderer>();
+#if VECTOR
+        Dictionary<Rigidbody, Vector3> opening;
+#endif
         Rigidbody[] bodies;
 
         static string Encode(Array values) {
@@ -309,6 +316,11 @@ public static partial class Probe {
             if (RenderSettings.skybox && cam.clearFlags == CameraClearFlags.Skybox) Sky();
             bodies = FindObjectsByType<Rigidbody>(FindObjectsSortMode.None);
             scene.bodies = Array.ConvertAll(bodies, b => b.position);
+#if VECTOR
+            scene.eye = cam.transform.position;
+            if (opening != null && opening.Count == bodies.Length && Array.TrueForAll(bodies, opening.ContainsKey))
+                scene.opening = Array.ConvertAll(bodies, b => opening[b]);
+#endif
             foreach (var r in FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None)) {
                 var filter = r.GetComponent<MeshFilter>();
                 if (!r.enabled || !filter || !filter.sharedMesh || (cam.cullingMask & (1 << r.gameObject.layer)) == 0) continue;
@@ -359,6 +371,14 @@ public static partial class Probe {
             // Replay the author's inputs before sampling the selected view.
             // LateUpdate supplies the following frame's controls.
             ReadKeys(tape, tick);
+#if VECTOR
+            // Keep the object references, not a second ordering of the
+            // same scene after contacts have changed the actors' poses.
+            if (tick == 0 && lead > 0) {
+                opening = new Dictionary<Rigidbody, Vector3>();
+                foreach (var b in FindObjectsByType<Rigidbody>(FindObjectsSortMode.None)) opening.Add(b, b.position);
+            }
+#endif
             tick -= lead;
             if (tick < 0) return;
             try {
