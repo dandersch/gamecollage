@@ -25,14 +25,17 @@ export function probe(module, start, finished, pages, mask) {
   const digest = createHash('sha256');
   const missing = [];
   let loads;
-  function prepare({memory, image, reads}) {
-    if (reads.value - image.value !== initial.length) throw Error('Checkpoint size mismatch');
+  function prepare({memory, image, reads, valid}) {
+    if ((reads ?? valid).value - image.value !== initial.length) throw Error('Checkpoint size mismatch');
+    // A live repair replays the released module with its validity checks
+    // intact. Restore even the unobserved bytes on the authoring machine:
+    // a partial write must not zero the rest of a dirty page on x86.
     new Uint8Array(memory.buffer, image.value, initial.length).set(initial);
-    loads = new Uint32Array(memory.buffer, reads.value, used.length);
+    if (reads) loads = new Uint32Array(memory.buffer, reads.value, used.length);
   }
   const batch = JSON.parse(readFileSync(0));
   const {routes = batch, demo, save, verify} = batch;
-  const marks = [];
+  const marks = [], prefixes = [];
   // Walk a known-good run once. Fork a fresh guest (including the read
   // mask and parked worker) wherever the player's buttons diverge.
   const cases = routes.map((keys, index) => {
@@ -47,7 +50,7 @@ export function probe(module, start, finished, pages, mask) {
     for (const [key, g] of Object.entries(source)) {
       if (g instanceof WebAssembly.Global && guest[key].value !== g.value) guest[key].value = g.value;
     }
-    if (initial) loads = new Uint32Array(guest.memory.buffer, guest.reads.value, used.length);
+    if (guest.reads) loads = new Uint32Array(guest.memory.buffer, guest.reads.value, used.length);
   }
   for (const {keys, index, offset} of cases) {
     if (offset) shared ??= start(module, initial ? prepare : undefined);
@@ -58,6 +61,7 @@ export function probe(module, start, finished, pages, mask) {
       steps++;
     }
     const advance = start(module, offset ? fork : initial ? prepare : undefined, offset);
+    const prefix = save && advance.guest.valid ? [] : null;
     let i = offset;
     const expected = verify?.[index];
     try {
@@ -66,6 +70,7 @@ export function probe(module, start, finished, pages, mask) {
         if (!frame.every(Number.isFinite)) throw Error(`Invalid pose at ${i}`);
         if (expected?.[i] && Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength).toString('base64') !== expected[i])
           throw Error(`Resumed x86 disagrees with Wasm at frame ${i}`);
+        prefix?.push([...new Uint32Array(frame.buffer, frame.byteOffset, frame.length)]);
         digest.update(frame);
         steps++;
         if (finished(frame)) break;
@@ -76,9 +81,11 @@ export function probe(module, start, finished, pages, mask) {
       if (!(e instanceof RangeError)) throw e;
       missing.push([e.message, i, keys]);
     }
-    if (save) marks[index] = bookmark(advance.guest, initial, save);
-    else if (initial) for (let j = 0; j < used.length; j++) used[j] |= loads[j];
+    if (save) {
+      marks[index] = bookmark(advance.guest, initial, save);
+      prefixes[index] = prefix;
+    } else if (initial) for (let j = 0; j < used.length; j++) used[j] |= loads[j];
   }
   if (initial && !save) writeFileSync(mask, used);
-  console.log(JSON.stringify({missing, steps, marks, digest:digest.digest('hex')}));
+  console.log(JSON.stringify({missing, steps, marks, prefixes, digest:digest.digest('hex')}));
 }

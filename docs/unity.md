@@ -293,9 +293,9 @@ covers audio cues and frame counters, not poses.
 
 `--game bowling` uses the Bowling recipe and pin-count rule. Both the
 scored and discovered cuts assume stable memory locations for a whole throw.
-Use the offline timeline to trim after capture. `--window` and live
-recompilation can change the layout, and the alternate **Remix** view
-needs collider dimensions the cut no longer reads. `--graphics-only`
+Use the offline timeline to trim after capture. `--window` may miss the
+motion needed for calibration. Live repairs preserve the bindings, but the
+alternate **Remix** view needs collider dimensions the cut no longer reads. `--graphics-only`
 can refresh a scored Bowling build made with the same mode.
 
 ### Discover a Unity cut without a recipe
@@ -600,9 +600,13 @@ the bound poses, before and after a repair.
 On a missing address the browser freezes the simulation and sends **only
 the button history through the failed tick** to the same origin. The
 [trainer](../scripts/native/trainer.py) checks the checkpoint token, input
-alphabet and length, reproduces the trap, then traces those inputs followed
-by up to 90 neutral ticks. It checks the replacement Wasm against the x86 observations
-for the new route and every earlier reference before publishing. The page
+alphabet and length, then reproduces the trap in the released Wasm. It
+discards the failed step and replays the good prefix privately with the
+original backing pages. Both threads' registers, stacks and changed pages
+transfer to the x86 tracer at the last good frame. Only the missing step
+and up to 90 neutral ticks need x86 tracing. The trainer checks the new
+Wasm against the prefix, the new x86 observations and every earlier
+reference before publishing. The page
 rebuilds both stacks from the start, including the interrupted tick, and
 continues without advancing the clock for the wait. Pausing or switching
 games during repair leaves the repaired cut paused.

@@ -731,9 +731,10 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
             verify(out, references)
             bundle(out, game, pair, gpu, trace)
             with open(f'/proc/{p.pid}/mem', 'rb') as mem:
-                def expand(keys):
+                def expand(keys, prefix, mark):
                     route = buttons(keys)
-                    pages, reads, sizes, states, _ = train(mem.fileno(), entry, worker, route, words, name)
+                    pages, reads, sizes, states, _ = train(mem.fileno(), entry, worker, route, words, name, len(prefix), mark)
+                    states = [row[2:] for row in prefix] + states
                     return pages, reads, sizes, dict(keys=route[:len(states)], states=states)
 
                 serve(port, out, trace, references, SRC / 'native-check.mjs', expand)

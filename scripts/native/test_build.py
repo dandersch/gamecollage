@@ -607,12 +607,14 @@ class CodeSliceTest(unittest.TestCase):
                   return Object.assign(n => {{ io[0] = n; guest.step(); return io; }}, {{guest}});
                 }}, () => false, ...process.argv.slice(4));
             ''')
-            frontier = []
-            probe(check, [[0, 0, 0, 42]], trace=trace, frontier=frontier)
-            (at, keys, mark), = frontier
-            self.assertEqual(at, 3)
-            result = list(trace.train([struct.pack('<I', keys[at])], resume=mark))
-            self.assertEqual(result, [struct.pack('<I', 29 + 4)])
+            for release in (None, wasm):
+                frontier = []
+                probe(check, [[0, 0, 0, 42]], trace=trace, wasm=release, frontier=frontier)
+                (at, keys, mark, prefix), = frontier
+                self.assertEqual(at, 3)
+                self.assertEqual(prefix, [[8], [15], [22]] if release else None)
+                result = list(trace.train([struct.pack('<I', keys[at])], resume=mark))
+                self.assertEqual(result, [struct.pack('<I', 29 + 4)])
 
     @unittest.skipUnless(find_spec('iced_x86'), 'requires the x86-64 build tools')
     def test_signal_then_broadcast_across_saves(self):

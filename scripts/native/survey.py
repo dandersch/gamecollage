@@ -15,9 +15,11 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(
     # the authoring checks see full pages, never a browser or a download.
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
-        if trace is not None:
+        surveying = wasm is None
+        if surveying:
             wasm = root / 'survey.wasm'
             trace.lift(wasm, survey=True)
+        if trace is not None:
             with (root / 'image').open('wb') as image:
                 for addr in sorted(trace.pages):
                     image.write(trace.pages[addr])
@@ -25,7 +27,7 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(
 
         def run(i, prefixes=None):
             command = ['node', check, wasm, 'probe', *setup]
-            if trace is not None:
+            if surveying or prefixes is not None:
                 command.extend([root / 'image', root / str(i)])
             cases = (routes if prefixes is None else prefixes)[i::count]
             batch = dict(routes=cases, demo=demo)
@@ -53,11 +55,12 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(
                     result = job.result()
                     if result['missing']:
                         raise ValueError('A known-good Wasm prefix failed during replay')
-                    for case, mark in zip(selected[i::count], result['marks'], strict=True):
+                    for case, mark, prefix in zip(selected[i::count], result['marks'], result['prefixes'], strict=True):
                         active, parked, stack, changed = mark
                         dirty = {pages[int(index)]: b64decode(data) for index, data in changed.items()}
-                        frontier.append((*case, (list(map(int, active)), list(map(int, parked)), b64decode(stack), dirty)))
-        if trace is not None:
+                        saved = list(map(int, active)), list(map(int, parked)), b64decode(stack), dirty
+                        frontier.append((*case, saved, prefix))
+        if surveying:
             for i in range(count):
                 trace.collect_reads((root / str(i)).read_bytes())
     return sum(r['steps'] for r in results), [r['digest'] for r in results], missing
@@ -87,7 +90,7 @@ def expand(check, trace, routes, demo, submit, observations, setup=()):
         stalled = [keys for _, tick, keys in missing if tick in verify.get(tuple(keys), {})]
         if stalled:
             raise Stalled(*stalled)
-        jobs = [(keys, tick, submit(keys[:tick+24], tick, mark)) for tick, keys, mark in frontier]
+        jobs = [(keys, tick, submit(keys[:tick+24], tick, mark)) for tick, keys, mark, _ in frontier]
         count = 0
         for keys, tick, job in jobs:
             pages, reads, sizes, frames, _ = job.result()

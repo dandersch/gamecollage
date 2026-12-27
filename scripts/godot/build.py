@@ -94,7 +94,6 @@ def compile_cut(out, args):
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     wasm = out / 'step.wasm'
     references = {}
-    bookmarks = {}
 
     game = identify(args.source.read_bytes(), args.trust_pck) if args.source else 'squash'
     generic = game.startswith('world-')
@@ -161,16 +160,12 @@ def compile_cut(out, args):
         # The parent owns the stopped player. Forked jobs only pread its
         # memory; each runs a separate pair of guest stacks in Unicorn.
         with ProcessPoolExecutor(max_workers=6, mp_context=multiprocessing.get_context('fork')) as pool:
-            jobs = {}
-            for name, route in seeds.items():
-                save = range(90, len(demo), 90) if name == control and args.serve else ()
-                jobs[pool.submit(run, route, save=save)] = name
+            jobs = {pool.submit(run, route): name for name, route in seeds.items()}
             for job in as_completed(jobs):
                 name = jobs.pop(job)
-                pages, reads, sizes, frames, marks = job.result()
+                pages, reads, sizes, frames, _ = job.result()
                 if name == control and len(frames) != len(demo):
                     raise ValueError(f'Game ended after {len(frames)} frames, before the selected end')
-                bookmarks.update(marks)
                 trace.merge(pages, reads, sizes)
                 references[name] = reference(seeds[name], frames)
                 if name == control and observations is not None:
@@ -217,10 +212,9 @@ def compile_cut(out, args):
         if args.serve:
             from trainer import serve
 
-            def expand(route):
-                at, mark = window.fork(bookmarks, demo, route)
-                pages, reads, sizes, frames, _ = run(route, at, mark)
-                return pages, reads, sizes, reference(route, frames, references[control]['states'][:at])
+            def expand(route, prefix, mark):
+                pages, reads, sizes, frames, _ = run(route, len(prefix), mark)
+                return pages, reads, sizes, reference(route, frames, prefix)
 
             bundle(out, args, trace)
             serve(args.serve, out, trace, references, CHECK, expand)

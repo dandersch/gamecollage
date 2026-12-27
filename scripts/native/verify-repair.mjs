@@ -87,6 +87,7 @@ try {
     console.log(`Matched ${demo.length} frames including bound poses across repair`);
   }
   const ref = Object.values(read('references.json')).at(-1);
+  assert.equal(ref.resumed, tick, 'x86 did not resume at the last good frame');
   const masks = stage.actions ? ref.keys : Array.from(ref.keys, k => k.charCodeAt(0)-48);
   assert.deepEqual(masks.slice(0, keys.length), keys);
   // A missing collision path can be the terminal frame. Back up so the

@@ -30,11 +30,18 @@ def serve(port, out, trace, references, check, expand):
         # Another tab may have repaired this path already. Never take an
         # address, instruction, memory patch or filesystem path from a page.
         start = time.monotonic()
-        if not probe(check, [prefix], wasm=wasm)[2]:
+        frontier = []
+        setup = [] if 'actions' in cut['stage'] else [name, str(len(cut['stage']['frame']))]
+        probe(check, [prefix], wasm=wasm, trace=trace, setup=setup, frontier=frontier)
+        if not frontier:
             return packed
+        (at, _, mark, observed), = frontier
+        if len(observed) != at or at != len(prefix)-1:
+            raise ValueError('Expected the first missed step at the end of the input')
         # Include immediate successors without tracing a whole recording
         # in response to a single missed turn.
-        pages, reads, sizes, reference = expand((prefix + [0]*90)[:ticks])
+        pages, reads, sizes, reference = expand((prefix + [0]*90)[:ticks], observed, mark)
+        reference['resumed'] = at
         if len(reference['states']) < len(prefix):
             raise ValueError('Trace terminated before the requested input')
         # Decode into new dictionaries. A compiler failure or a different

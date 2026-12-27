@@ -41,13 +41,6 @@ def preroll(root, count):
         yield data[at:at+4096]
 
 
-def fork(bookmarks, demo, route):
-    # The bookmark includes both x86 stacks and dirty pages. Never reuse
-    # it past even a single input that differs from the demonstrated run.
-    at = max((n for n in bookmarks if len(route) >= n and route[:n] == demo[:n]), default=0)
-    return at, bookmarks.get(at)
-
-
 def branches(game, demo, quick=False, *, action=True):
     # Probe from the new checkpoint, including switches partway through
     # the clip. Do not carry over opening-only probes or training states.
