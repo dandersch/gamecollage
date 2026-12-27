@@ -74,6 +74,14 @@ class TraceGPUTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Ambiguous'):
             bindings.bind_blocks(payload, [[2,0,0], [2.001,0,0]], eye)
 
+        # An inverse view in a screen-space pass loses several float ulps.
+        # A sky centered at the same eye must translate but not rotate.
+        uniforms['inverse'] = [1,0,0,0, 0,1,0,0, 0,0,-1,0, 0,0,8.000012,1]
+        uniforms['sky'] = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,8,1]
+        bindings.bind_blocks(payload, [[3,0,0], [2,0,0]], eye)
+        self.assertIn((0, 'inverse', 'camera'), payload['fields'])
+        self.assertIn((0, 'sky', 'center'), payload['fields'])
+
         # The active subrange contains two children of one rigid parent.
         # Neither child is at the parent's origin. Ignore duplicate records
         # in the same buffer on both sides of the actual submission.

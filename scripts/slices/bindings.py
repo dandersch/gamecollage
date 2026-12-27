@@ -157,6 +157,10 @@ def bind_blocks(payload, positions, camera_position, parts=None):
     # The sky can have different clipping planes. Some shaders only read
     # the first three columns of the view or view-projection matrix.
     basis = [world[4*r+c] if r < 3 else 0 for c in range(3) for r in range(4)]
+    # Screen-space passes reconstruct world positions with the inverse
+    # view. Its translation has gone through a float matrix inversion;
+    # compare the entire pose, allowing a few ulps far from the origin.
+    pose = [(-x if 8 <= i < 12 else x) for i, x in enumerate(world)]
     fields = []
     projections = []
     for i, cmd in enumerate(draws):
@@ -169,6 +173,8 @@ def bind_blocks(payload, positions, camera_position, parts=None):
                 fields.append((i, name, 'projection'))
             elif len(v) == 3 and math.dist(v, eye) < 1e-5:
                 fields.append((i, name, 'eye'))
+            elif len(v) == 16 and all(math.isclose(x, y, rel_tol=2e-6, abs_tol=1e-5) for x, y in zip(v, pose)):
+                fields.append((i, name, 'camera'))
             elif len(v) == 16 and v[15] == 1 and math.dist(v[12:15], eye) < 1e-5:
                 fields.append((i, name, 'center'))
     if not projections:
