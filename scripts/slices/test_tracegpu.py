@@ -163,6 +163,17 @@ read source:4
             self.assertEqual(blobs[dict(draw[8])['Tint']], b'\x01\0\0\xf0' + bytes(12))
             self.assertEqual(blobs[draw[5]], b'\0\0\0\0\1\0\0\0\2\0\0\0')
 
+            samples = Path(tmp) / 'samples'
+            subprocess.check_output([*TOOL, 'capture', '--uniform-samples', '--frames', '1,4', samples,
+                                     '--', binary, 'animate'], env=env)
+            with gzip.open(samples / 'draws.json.gz') as stream:
+                first, last = json.load(stream)['frames']
+            self.assertTrue(next(c[6] for c in first['commands'] if c[0] == 'draw'))
+            sample = next(c for c in last['commands'] if c[0] == 'draw')
+            self.assertEqual(sample[5:7], [None, []])
+            self.assertEqual(sample[7]['q'][12], .625)
+            self.assertIn('Tint', dict(sample[8]))
+
             motion = Path(tmp) / 'motion'
             addresses = subprocess.check_output([*TOOL, 'capture', '--poses', '--frames', '0,1,2,3,4', motion,
                                                  '--', binary, 'animate'], env=env, text=True).split()

@@ -191,6 +191,8 @@ def run(args):
                        TRACE_GPU_BYTES=str(folder / 'bytes'))
             if args.boundary == 'read':
                 env['TRACE_GPU_READ'] = '1'
+            if args.uniform_samples:
+                env['TRACE_GPU_UNIFORM_SAMPLES'] = '1'
         if probe:
             report = analyze(path)
             if report['gaps'] or any(u['unpack'] for u in report['uploads']):
@@ -248,6 +250,7 @@ def main():
         if mode == 'capture':
             p.add_argument('--frames', required=True, help='zero-based intervals, e.g. 0,30,60')
             p.add_argument('--poses', action='store_true', help='correlate draws with private pre-render memory')
+            p.add_argument('--uniform-samples', action='store_true', help='omit textures and geometry after the first capture')
             p.add_argument('--boundary', choices=['swap', 'read'], default='swap')
         p.add_argument('--i386', action='store_true', help='build the tracer for a 32-bit x86 executable')
         p.add_argument('trace', type=Path)

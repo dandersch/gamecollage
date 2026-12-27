@@ -4,7 +4,7 @@
 #include <signal.h>
 
 static FILE *frames, *binary;
-static int capturing, read_boundary, interval, sample_pose;
+static int capturing, read_boundary, interval, sample_pose, uniforms_only;
 static const char *wanted;
 
 static void *allocate(size_t n) {
@@ -121,6 +121,7 @@ static void frame_end(int x, int y, int w, int h) {
         free(pixels);
         fputs("]\n", frames);
         if (fflush(binary) || fflush(frames)) fail("flushing captured frame");
+        uniforms_only = getenv("TRACE_GPU_UNIFORM_SAMPLES") != NULL;
     }
     interval++;
     begin_interval();
@@ -163,6 +164,7 @@ static GLint level(GLenum target, int mip, GLenum key) {
 }
 
 static void frame_texture(int unit, GLenum key) {
+    if (uniforms_only) return;
     GLuint id = integer(key);
     GLenum target;
     switch (key) {
@@ -469,6 +471,12 @@ static void frame_draw(GLenum mode, int count, GLenum type, const void *ptr, int
     frame_state();
     GLuint program = integer(GL_CURRENT_PROGRAM), saved = integer(GL_ARRAY_BUFFER_BINDING);
     fprintf(frames, "[\"draw\",%u,%u,%d,%d,", program, mode, count, instances);
+    // Later calibration frames need transforms, never geometry or the
+    // textures (including depth buffers) produced by earlier passes.
+    if (uniforms_only) {
+        fputs("null,[],{", frames);
+        goto inputs;
+    }
     size_t vertices = count;
     if (type) {
         size_t width = type == GL_UNSIGNED_INT ? 4 : type == GL_UNSIGNED_SHORT ? 2 : type == GL_UNSIGNED_BYTE ? 1 : 0;
@@ -566,6 +574,7 @@ static void frame_draw(GLenum mode, int count, GLenum type, const void *ptr, int
         sep = ",";
     }
     fputs("],{", frames);
+inputs:
     if (program) uniforms(program); else fixed_uniforms();
     fputc('}', frames);
     if (program) blocks(program);
