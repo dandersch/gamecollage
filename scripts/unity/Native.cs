@@ -259,6 +259,14 @@ public static partial class Probe {
         boundary = false;
         eye = Camera.main;
         actors = UnityEngine.Object.FindObjectsOfType<Rigidbody>();
+        // A reload can assign different instance IDs to identical scenes.
+        // Order the observation slots once, before any recorded input.
+        Array.Sort(actors, (a, b) => {
+            var p = a.position;
+            var q = b.position;
+            int x = p.x.CompareTo(q.x), z = p.z.CompareTo(q.z);
+            return x != 0 ? x : z != 0 ? z : p.y.CompareTo(q.y);
+        });
         int capacity = actors.Length;
 #elif MEMORY_POSES
         const int capacity = 0;
@@ -442,6 +450,11 @@ public static partial class Probe {
                 Observe(io);
 #if VECTOR
                 Layout();
+                // A collection walks every thread, including ones outside
+                // the slice. Reclaim the warmup first, then defer collection
+                // for the bounded run in both the CPU player and its clones.
+                GC.Collect();
+                UnityEngine.Scripting.GarbageCollector.GCMode = UnityEngine.Scripting.GarbageCollector.Mode.Disabled;
 #endif
                 var stage = new Stage();
                 for (int i = 0; i < Words; i++) stage.frame[i] = io[i];
