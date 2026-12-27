@@ -33,7 +33,7 @@ function geometry(buffers) {
 // Translate the entire scene opposite the camera. This keeps the captured
 // view-space lights and shadow cascades valid, including for static batches.
 async function intercepted(stage) {
-  const {canvas, frame, bindings, compile} = await openFrame(stage.gpu);
+  const {canvas, frame, bindings, compile, eye = stage.frame.slice(18,21)} = await openFrame(stage.gpu);
   const batches = new Map();
   let pose, i = 0;
   for (const cmd of frame.commands) {
@@ -50,7 +50,7 @@ async function intercepted(stage) {
       }
       for (let j = 0; j < 3; j++) {
         const x = slot === null ? original[12+j] : pose[slot+9+j];
-        model[12+j] = x + stage.frame[18+j] - pose[18+j];
+        model[12+j] = x + eye[j] - pose[18+j];
       }
       submit(uniforms);
     });

@@ -74,7 +74,8 @@ export async function play(data, load, save) {
     for (const save of [cut.snapshot, cut.saved]) if (save?.delta) saves.set(save.delta, await thaw(save));
     modules.set(cut.game, {module:await WebAssembly.compile(await load(cut.game)), initial:cut.snapshot,
       saves, update, track:modules.size,
-      create:cut.stage.actions ? godot : (module, prepare, tick) => start(module, cut.stage.frame.length, prepare, tick)});
+      create:(module, prepare, tick) => cut.stage.actions ? godot(module, prepare, tick, cut.stage.poseWords) :
+        start(module, cut.stage.frame.length, prepare, tick)});
   }
   await mount(data, save, ({game, stage, snapshot, ticks}, sound) => {
     const source = modules.get(game);
@@ -411,7 +412,7 @@ export async function play(data, load, save) {
         if (!remote && frames.length % 45 === 0) entry.checkpoint = checkpoint(base ??= machine(source.module), advance.guest);
         frames.push(entry);
       }
-      return frame;
+      return stage.poseWords ? frame.subarray(0, frame[2]) : frame;
     }
     return {state, step, seek:frames && seek, materialize, clip, recording,
       get record() { return remote && record; },

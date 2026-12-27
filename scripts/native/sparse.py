@@ -310,6 +310,10 @@ class Trace:
             # *reads*, never the pattern of nonzero bytes in private memory.
             # Only the former are safe to publish alongside the slice.
             valid = start + space
+            # Bound pose searches to translated pages, excluding the call
+            # stack, exchange page, dispatch tables and byte validity map.
+            module.append(f'''(global (export "image") i32 (i32.const {start}))
+              (global (export "valid") i32 (i32.const {valid}))''')
             low = int.from_bytes(b'\1' * (PAGE//8), 'little')
             for j, page in enumerate(pages):
                 mask = self.reads.get(page, 0)

@@ -241,7 +241,7 @@ def compile_cut(out, args):
         print(f'{len(demo)} frames matched the resumed desktop player', flush=True)
 
 
-def bundle(out, pair=None, demo=None, graphics=None, trusted=()):
+def bundle(out, pair=None, demo=None, graphics=None, trusted=(), mode=None):
     stage = json.loads((out / 'stage.json').read_text())
     game = stage.get('game', 'squash')
     clip = 'origin' in stage
@@ -251,7 +251,9 @@ def bundle(out, pair=None, demo=None, graphics=None, trusted=()):
         demo = references[name]['keys']
         if graphics:
             import gpu
-            stage['gpu'] = gpu.capture(stage, graphics, trusted, references)
+            if (mode == 'memory') != (stage.get('slots') == 0):
+                raise ValueError('Recompile the simulation with the requested pose mode')
+            stage['gpu'] = gpu.capture(stage, graphics, trusted, references, demo, out / 'step.wasm')
             for key in ('mesh', 'world', 'textures', 'sky', 'ambient', 'background', 'light', 'zenith'):
                 stage.pop(key, None)
         elif 'slots' in stage and not stage['world']:
@@ -275,12 +277,17 @@ if __name__ == '__main__':
     parser.add_argument('--quick', action='store_true', help='smaller coverage corpus for development')
     parser.add_argument('--pair', type=Path, help='directory containing another native cut and step.wasm')
     parser.add_argument('--bundle-only', action='store_true', help='reuse the verified simulation')
-    parser.add_argument('--gpu', action='store_true', help='capture original GL passes for a world with a translating camera')
+    graphics = parser.add_mutually_exclusive_group()
+    graphics.add_argument('--gpu', dest='gpu', action='store_const', const='scene', help='capture original GL passes for a world with a translating camera')
+    graphics.add_argument('--memory-poses', dest='gpu', action='store_const', const='memory',
+                          help='bind moving draws directly to the stripped simulation instead of observing mesh poses')
     parser.add_argument('--serve', type=int, metavar='PORT', help='keep the checkpoint for live repair on localhost')
     parser.add_argument('--on-demand', action='store_true', help='with --serve, start after the seed routes')
     args = parser.parse_args()
     if args.gpu and (not args.source or args.serve):
-        parser.error('--gpu requires --source and an offline build')
+        parser.error('GL capture requires --source and an offline build')
+    if args.gpu == 'memory' and args.window and int(args.window[1]) != 0:
+        parser.error('Pose discovery requires a route starting at the opening frame')
     if args.on_demand and not args.serve:
         parser.error('--on-demand requires --serve')
     if (args.serve or args.window) and args.bundle_only:
@@ -289,4 +296,4 @@ if __name__ == '__main__':
     if not args.bundle_only:
         compile_cut(out, args)
     if not args.serve:
-        bundle(out, args.pair, graphics=args.source if args.gpu else None, trusted=args.trust_pck)
+        bundle(out, args.pair, graphics=args.source if args.gpu else None, trusted=args.trust_pck, mode=args.gpu)

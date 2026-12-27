@@ -146,6 +146,8 @@ def pack(folder, output, selected):
                     raise ValueError('Incomplete frame or no supported draws')
                 (output / f"{current['number']}.rgba").write_bytes(pixels)
                 current.update(target=target, width=width, height=height)
+                if not frames:
+                    opening_blobs = len(blobs)
                 frames.append(current)
                 current = None
             else:
@@ -163,7 +165,7 @@ def pack(folder, output, selected):
     data = gzip.compress(json.dumps(payload, separators=(',', ':')).encode(), compresslevel=6, mtime=0)
     (output / 'draws.json.gz').write_bytes(data)
     print(f'tracegpu: {len(frames)} frames, {len(blobs)} unique buffers/images/stages, {len(data)} bytes', file=sys.stderr)
-    return frames
+    return frames, opening_blobs
 
 
 def run(args):
@@ -214,9 +216,10 @@ def run(args):
             report = analyze(trace, boundary=args.boundary)
             if report['gaps']:
                 raise ValueError(f"Incomplete GPU trace: {report['gaps']}")
-            frames = pack(folder, folder / 'capture', selected)
+            frames, opening_blobs = pack(folder, folder / 'capture', selected)
             if args.poses:
                 result = poses.correlate(frames, history)
+                result.update(layouts=poses.LAYOUTS, openingBlobs=opening_blobs)
                 (folder / 'capture/poses.json').write_text(json.dumps(result, indent=2))
                 print(f"tracegpu: {len(result['tracks'])} moving poses predicted, {result['rejected']} failed holdout",
                       file=sys.stderr)

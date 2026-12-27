@@ -1,5 +1,6 @@
 """Bind a single desktop GL submission to a moving rigid scene."""
 import base64
+from collections import Counter
 import gzip
 import json
 import math
@@ -13,7 +14,7 @@ from tempfile import TemporaryDirectory
 from capture import ENGINE, OUT, SRC, engine, identify
 
 
-def capture(stage, source, trusted, references):
+def capture(stage, source, trusted, references, demo, wasm):
     data = source.read_bytes()
     if identify(data, trusted) != stage['game'] or 'slots' not in stage or stage.get('firstPerson'):
         raise ValueError('Expected the matching world pack with a translating follow camera')
@@ -41,23 +42,92 @@ def capture(stage, source, trusted, references):
         root = Path(tmp)
         binary = engine(root, source.with_name(ENGINE))
         (root / 'game.pck').write_bytes(data)
-        (root / 'pose.bin').write_bytes(struct.pack(f'<{len(pose)}f', *pose))
-        subprocess.run([sys.executable, '-B', SRC.parent / 'slices/tracegpu.py', 'capture', '--frames', '36',
+        if stage['slots']:
+            (root / 'pose.bin').write_bytes(struct.pack(f'<{len(pose)}f', *pose))
+            frames, options = [36], []
+        else:
+            if stage.get('origin') or len(demo) < 6:
+                raise ValueError('Discover poses from the opening with at least six input ticks')
+            (root / 'tape.json').write_text(json.dumps(dict(actions=stage['actions'], keys=demo)))
+            # Sample more densely near the opening, then hold out the end.
+            frames = [stage['tick']]
+            for divisor in (60, 20, 8, 4, 2, 1):
+                frames.append(max(frames[-1]+1, stage['tick'] + len(demo)//divisor))
+            options = ['--poses']
+        subprocess.run([sys.executable, '-B', SRC.parent / 'slices/tracegpu.py', 'capture', *options,
+                        '--frames', ','.join(map(str, frames)),
                         root / 'capture', '--', binary, '--main-pack', root / 'game.pck', '--script', SRC / 'gpu.gd',
                         '--rendering-method', 'gl_compatibility', '--rendering-driver', 'opengl3', '--audio-driver', 'Dummy',
-                        '--resolution', '640x400', '--fixed-fps', '60', '--quit-after', '38'],
+                        '--resolution', '640x400', '--fixed-fps', '60', '--quit-after', str(frames[-1]+3)],
                        env=dict(env, HOME=str(root)), cwd=root, check=True)
         payload = json.loads(gzip.decompress((root / 'capture/draws.json.gz').read_bytes()))
-    payload['bindings'] = bind(payload['frames'][0]['commands'], pose)
+        if not stage['slots']:
+            report = json.loads((root / 'capture/poses.json').read_text())
+            moving = relocate(payload['frames'], report, stage, demo, wasm)
+            payload['frames'] = payload['frames'][:1]
+            payload['blobs'] = payload['blobs'][:report['openingBlobs']]
+        else:
+            moving = None
+    payload['bindings'] = bind(payload['frames'][0]['commands'], pose, moving)
+    payload['eye'] = pose[18:21]
     packed = gzip.compress(json.dumps(payload, separators=(',', ':')).encode(), mtime=0)
     return base64.b64encode(packed).decode()
 
 
-def bind(commands, pose):
+def relocate(frames, report, stage, demo, wasm):
+    draws = [[cmd for cmd in frame['commands'] if cmd[0] == 'draw'] for frame in frames]
+    tracks = []
+    for track in report['tracks']:
+        binding = track['bindings'][0]
+        samples = [batch[indices[0]][7][binding['uniform']] for batch, indices in zip(draws[1:], binding['draws'])]
+        tracks.append(dict(samples=samples, formats=sorted({s['layout'] for s in track['sources']})))
+    if not tracks:
+        raise ValueError('No moving uniforms predicted; choose a route with sustained motion')
+    ticks = [n-stage['tick'] for n in report['frames']]
+    request = dict(keys=demo, ticks=ticks, layouts=report['layouts'], tracks=tracks)
+    matches = json.loads(subprocess.check_output(['node', SRC.parent / 'native/poses.mjs', wasm],
+                                                 input=json.dumps(request).encode()))
+    # Join the opening to later submissions by geometry and exact pose,
+    # not by draw order. A disappearing or untracked mover cannot be
+    # safely replayed as a static object in the opening frame.
+    moving = {}
+    stage['poseWords'] = []
+    for match, track in zip(matches, report['tracks'], strict=True):
+        slot = len(stage['frame'])
+        stage['frame'].extend(match['pose'])
+        stage['poseWords'].extend(match['words'])
+        for binding in track['bindings']:
+            mesh = draws[1][binding['draws'][0][0]][2:7]
+            key = (binding['uniform'], json.dumps(mesh), tuple(match['pose']))
+            if key in moving:
+                raise ValueError('Coincident moving draws at the opening')
+            moving[key] = slot
+    names = {key[0] for key in moving}
+    static = Counter()
+    for i, batch in enumerate(draws):
+        poses = Counter((name, json.dumps(c[2:7]), columns(c[7][name])) for c in batch for name in names & c[7].keys())
+        if not i:
+            if any(poses[key] != 1 for key in moving):
+                raise ValueError('Missing or ambiguous opening draw')
+            static = poses - Counter(moving.keys())
+        elif not static <= poses:
+            raise ValueError('A draw moved or disappeared without a stable memory binding')
+    return moving
+
+
+def columns(matrix):
+    if len(matrix) != 16 or matrix[3::4] != [0, 0, 0, 1]:
+        raise ValueError('Model uniform is not consistently affine')
+    return struct.unpack('<12f', struct.pack('<12f', *(matrix[i+i//3] for i in range(12))))
+
+
+def bind(commands, pose, moving):
     # Discover the model uniform by value, not its spelling. Match all
     # columns so unrelated matrices with a similar translation stay fixed.
     slots = set(range(21, len(pose), 12))
     tags = {round(pose[i+9]*8192): i for i in slots}
+    if moving:
+        slots = set(moving.values())
     found, names, draws = set(), set(), []
     color = False
     for cmd in commands:
@@ -69,8 +139,13 @@ def bind(commands, pose):
         for name, m in cmd[7].items():
             if len(m) != 16 or m[3::4] != [0, 0, 0, 1]:
                 continue
-            i = tags.get(round(m[12]*8192))
-            if i is None or any(abs(m[j+j//3] - pose[i+j]) > 0.00005 for j in range(12)):
+            if moving:
+                i = moving.get((name, json.dumps(cmd[2:7]), columns(m)))
+            else:
+                i = tags.get(round(m[12]*8192))
+                if i is not None and any(abs(m[j+j//3] - pose[i+j]) > 0.00005 for j in range(12)):
+                    continue
+            if i is None:
                 continue
             names.add(name)
             matched = i

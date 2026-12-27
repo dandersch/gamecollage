@@ -1,5 +1,6 @@
 from importlib.util import find_spec
 from io import BytesIO
+import json
 from pathlib import Path
 import struct
 import subprocess
@@ -84,6 +85,38 @@ class CodeSliceTest(unittest.TestCase):
             self.assertEqual(probe(check, routes, wasm=wasm), full)
             self.assertIn(b'XYZ\0', wasm.read_bytes())
             self.assertNotIn(b'private data', wasm.read_bytes())
+
+    @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
+    def test_pose_relocation_requires_observed_zeros(self):
+        from sparse import Trace
+        # Read a transposed basis and position, then update X from input.
+        # Omitting the first float gives the same bytes but no evidence
+        # that the leading zero actually belonged to the transform.
+        entry, data = 0x400000, 0x500000
+        matrix = [0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1]
+        columns = [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14]
+        rows = [0, 4, 8, 1, 5, 9, 2, 6, 10, 12, 13, 14]
+        inputs = [struct.pack('<f', x) for x in (8, 11)]
+        request = dict(keys=[int.from_bytes(x, 'little') for x in inputs], ticks=[1, 2],
+                       layouts=dict(columns3=columns, rows=rows),
+                       tracks=[dict(formats=['rows'], samples=[matrix[:12]+[x, 6, 7, 1] for x in (8, 11)])])
+        with TemporaryDirectory() as tmp:
+            wasm = Path(tmp) / 'step.wasm'
+            for skip in (0, 4):
+                code = b'\x48\xb8' + struct.pack('<Q', data) + bytes.fromhex(
+                    f'0f1040{skip:02x} 0f104810 0f105020 8b0f 894824 c3')
+                pages = {entry: code, data: struct.pack('<12f', *(matrix[i] for i in rows))}
+                trace = Trace(entry, 0, 0x1f80, lambda a: pages[a].ljust(PAGE, b'\0'))
+                list(trace.train(inputs))
+                trace.lift(wasm)
+                result = subprocess.run(['node', Path(__file__).with_name('poses.mjs'), wasm],
+                                        input=json.dumps(request), text=True, capture_output=True, timeout=10)
+                if skip:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('No persistent stripped transform', result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout)[0]['pose'], [matrix[i] for i in columns])
 
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
     def test_optimistic_survey_separates_branch_directions_and_missing_data(self):

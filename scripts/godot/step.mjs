@@ -32,7 +32,7 @@ export function observe(state, frame, stage, sound) {
   if (frame[0] === 1234569) {
     // The live matrix buffer is overwritten on the next step. Keep a copy
     // of just the mixer channels to detect one-shots between paints.
-    const channels = frame.slice(21 + stage.slots*12);
+    const channels = frame.slice(21 + stage.slots*12, frame[2]);
     if (sound) for (let i = 0; i < channels.length; i += 3) {
       const id = channels[i];
       if (id >= 0 && !stage.loops[id] && (state.channels[i] !== id || state.channels[i+1] !== channels[i+1]))
@@ -71,13 +71,24 @@ export function observe(state, frame, stage, sound) {
   state.spawned = frame[4];
 }
 
-export function start(module, prepare, offset = 0) {
+export function start(module, prepare, offset = 0, poseWords) {
   const guest = machine(module, prepare);
   const {memory, io, step, wakes} = guest;
   offset += guest.origin?.value ?? 0;
   const input = new Uint32Array(memory.buffer, io.value, 1);
   const state = new Float32Array(memory.buffer, io.value + 4, 1023);
   const length = () => state[0] === 1234567 ? 6 + state[3]*stride : state[2];
+  const floats = poseWords && new Float32Array(memory.buffer);
+  function frame() {
+    const raw = state.subarray(0, length());
+    if (!poseWords) return raw;
+    // Presentation only: retain the matrices with each timeline entry,
+    // without modifying the guest's exchange page or observation length.
+    const result = new Float32Array(raw.length + poseWords.length);
+    result.set(raw);
+    for (let i = 0; i < poseWords.length; i++) result[raw.length+i] = floats[poseWords[i]];
+    return result;
+  }
   function advance(keys) {
     input[0] = keys;
     step();
@@ -87,10 +98,10 @@ export function start(module, prepare, offset = 0) {
     const minimum = arena ? 6 : state[0] === 1234568 ? 39 : state[0] === 1234569 ? 21 : Infinity;
     if (state[1] !== tick || !Number.isInteger(n) || n < minimum || n > state.length)
       throw Error(`Invalid Godot observation at physics tick ${tick}`);
-    return state.subarray(0, n);
+    return frame();
   }
   advance.guest = guest;
-  advance.frame = () => state.subarray(0, length());
+  advance.frame = frame;
   advance.wakes = wakes;
   return advance;
 }
