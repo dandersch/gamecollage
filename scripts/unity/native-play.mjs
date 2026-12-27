@@ -1,6 +1,6 @@
 import {mount} from './play.mjs';
 import {cameraWords, fallen, start, stride} from './native-step.mjs';
-import {finished, lost, start as godot, observe as actors} from '../godot/step.mjs';
+import {finished, lost, renderable, start as godot, observe as actors} from '../godot/step.mjs';
 import {checkpoint, CoverageMiss, freeze, machine, restore, thaw} from '../native/sparse.mjs';
 import {desktopFrames, digest} from '../native/desktop.mjs';
 
@@ -88,6 +88,9 @@ export async function play(data, load, save) {
     // exact pose immediately, without running the guest or playing sounds.
     const frames = sound ? [{frame:initial, wakes:advance.wakes.value}] : null;
     if (frames && snapshot.inputs?.length) frames[0].checkpoint = checkpoint(base = machine(source.module), advance.guest);
+    // Keep the boundary even while previewing earlier frames. Only playing
+    // a new branch there can discard the estimated future.
+    let strictEnd = Infinity;
     function seek(tick) {
       const entry = frames[tick - snapshot.tick];
       if (!entry) throw RangeError('Outside the recorded run');
@@ -104,7 +107,11 @@ export async function play(data, load, save) {
       while (at && !frames[at].checkpoint) at--;
       const saved = frames[at].checkpoint;
       const next = saved ? source.create(source.module, restore(saved), snapshot.tick + at) : open();
-      while (at < end) next(frames[++at].mask);
+      while (at < end) {
+        const key = frames[++at].mask;
+        if (snapshot.tick + at > strictEnd) estimate(next, key);
+        else next(key);
+      }
       return next;
     }
     function materialize() {
@@ -117,6 +124,7 @@ export async function play(data, load, save) {
     async function clip(from, to) {
       const first = from - snapshot.tick, last = to - snapshot.tick;
       if (first < 0 || first >= last || last >= frames.length) throw RangeError('Outside the recorded run');
+      if (to > strictEnd) throw Error('Cannot export estimated frames');
       const frame = [...frames[first].frame];
       const demo = frames.slice(first+1, last+1).map(f => f.mask);
       const saved = await freeze(source.module, atFrame(from).guest, from);
@@ -157,6 +165,29 @@ export async function play(data, load, save) {
         state.recovery = {tick:state.tick, paused:true, message:'Desktop unavailable · Resume to reconnect or save your inputs'};
       }
     }
+    const ended = frame => stage.actions ? finished(frame) : game !== 'bowling' && fallen(frame);
+    function estimate(next, key) {
+      // Grant permission for one tick only. A checkpoint must never turn
+      // on guesses for strict playback, even on the same module.
+      next.guest.allowance.value = 32;
+      try {
+        const frame = next(key);
+        if (!frame.every(Number.isFinite) || (stage.actions && !renderable(frame, stage)))
+          throw Error('Invalid estimated frame');
+        return frame;
+      } finally {
+        next.guest.allowance.value = 0;
+      }
+    }
+    function probe(retry, tick, mask, optimistic) {
+      // Don't consume real inputs, repeat pointer deltas or play sounds.
+      if (tick >= ticks) return;
+      const saved = checkpoint(base ??= machine(source.module), retry.guest);
+      const fork = source.create(source.module, restore(saved), tick);
+      for (let i = 0; i < 10 && tick + i < ticks; ++i) {
+        if (ended(optimistic ? estimate(fork, mask & 63) : fork(mask & 63))) break;
+      }
+    }
     let lastMiss = -Infinity, consecutive = 0;
     async function fallback(mask) {
       // A miss can occur after writing to either stack. Discard that guest,
@@ -173,6 +204,25 @@ export async function play(data, load, save) {
       consecutive = tick > lastMiss && tick - lastMiss < 8 ? consecutive + 1 : 1;
       lastMiss = tick;
       if (recording && consecutive === 1) state.missed = recording(tick).concat(mask);
+      if (advance.guest.allowance) {
+        const retry = atFrame(tick);
+        let frame;
+        try {
+          frame = estimate(retry, mask);
+          if (!ended(frame)) probe(retry, tick + 1, mask, true);
+        } catch {
+          // The speculative guest can also trap on arithmetic, invalid
+          // callback counts or malformed observations. Never reuse it.
+          return adjust(mask);
+        }
+        strictEnd = tick;
+        advance = retry;
+        return accept(mask, frame);
+      }
+      return adjust(mask);
+    }
+    async function adjust(mask, tail = []) {
+      const tick = state.tick;
       const limit = Math.min(tick - snapshot.tick, Math.round(1 / state.dt));
       // Try releasing just the pointer, then actions, then all controls.
       // For delayed effects, release an earlier input and retry the actual
@@ -187,7 +237,6 @@ export async function play(data, load, save) {
       }
       let paint = performance.now();
       const seen = new Set();
-      const ended = frame => stage.actions ? finished(frame) : game !== 'bowling' && fallen(frame);
       for (const [back, substitute, release] of attempts) {
         if (consecutive > 3) break;
         const index = frames.length - back;
@@ -215,32 +264,49 @@ export async function play(data, load, save) {
             branch.push({mask:key, frame:frame.slice(), wakes:retry.wakes.value});
           }
           if (branch.length !== keys.length) continue;
-          // A one-tick release can just postpone the same trap. Check a
-          // short hold on a disposable fork, without consuming future input,
-          // repeating pointer deltas or emitting speculative sound cues.
-          if (tick + 1 < ticks) {
-            const saved = checkpoint(base ??= machine(source.module), retry.guest);
-            const probe = source.create(source.module, restore(saved), tick + 1);
-            for (let i = 1; i <= 10 && tick + i < ticks; ++i) {
-              if (ended(probe(mask & 63))) break;
-            }
-          }
+          probe(retry, tick + 1, mask, false);
         } catch (error) {
-          if (!(error instanceof CoverageMiss)) throw error;
+          if (!(error instanceof CoverageMiss || error instanceof WebAssembly.RuntimeError)) throw error;
           continue;
         }
         const last = branch.pop();
         frames.splice(index, back, ...branch);
         advance = retry;
+        preview = false;
         // A past observation may have changed. Only play the last cue.
         source.update(state, frames.at(-1).frame, stage);
-        state.recovery = {tick, message:release ? 'Continued · Briefly released controls' : 'Continued · Adjusted one input'};
-        return accept(last.mask, last.frame);
+        accept(last.mask, last.frame, !tail.length);
+        // After a late rollback, catch up with actual inputs until the
+        // next gap. Never recursively speculate during catch-up.
+        for (const [i, key] of tail.entries()) {
+          if (state.over) break;
+          let frame;
+          try { frame = advance(key); }
+          catch { seek(state.tick); break; }
+          accept(key, frame, i === tail.length - 1);
+          if (performance.now() - paint > 30) {
+            await new Promise(resolve => setTimeout(resolve, 0));
+            if (disposed) return;
+            paint = performance.now();
+          }
+        }
+        state.recovery = {tick:state.tick, message:tail.length ? 'Rolled back · Adjusted controls' :
+          release ? 'Continued · Briefly released controls' : 'Continued · Adjusted one input'};
+        return;
       }
       // No covered continuation nearby. Leave the full timeline available
       // and let the player steer again instead of restarting the cut.
       seek(tick - limit);
-      state.recovery = {tick:state.tick, paused:true, message:'Path unavailable · Try a different move here'};
+      state.recovery = {tick:state.tick, paused:true, message:tail.length ? 'Rolled back · Try a different move here' :
+        'Path unavailable · Try a different move here'};
+    }
+    function rollback(mask) {
+      if (recording) state.missed = recording(state.tick).concat(mask);
+      const end = strictEnd - snapshot.tick + 1;
+      const [first, ...tail] = frames.splice(end).map(f => f.mask);
+      seek(strictEnd);
+      strictEnd = Infinity;
+      return adjust(first, tail.concat(mask));
     }
     async function repair(mask) {
       try {
@@ -283,6 +349,12 @@ export async function play(data, load, save) {
       let frame;
       materialize();
       if (frames) frames.length = state.tick - snapshot.tick + 1;
+      if (state.tick > strictEnd) {
+        try { frame = estimate(advance, mask); }
+        catch { return rollback(mask); }
+        return accept(mask, frame);
+      }
+      strictEnd = Infinity;
       try {
         frame = advance(mask);
       } catch (error) {
@@ -298,9 +370,9 @@ export async function play(data, load, save) {
       }
       return accept(mask, frame);
     }
-    function accept(mask, frame) {
+    function accept(mask, frame, audible = true) {
       state.tick++;
-      source.update(state, frame, stage, disposed ? undefined : sound);
+      source.update(state, frame, stage, disposed || !audible ? undefined : sound);
       if (stage.slots !== undefined) {
         if (lost(frame)) state.over = 'You fell off the course.';
         else if (state.tick === ticks) state.over = stage.counter ? `Final score: ${state.score}` : 'End of clip';
@@ -327,7 +399,12 @@ export async function play(data, load, save) {
       get record() { return remote && record; },
       get digest() { return remote && ((from, to) => digest(observations(to).slice(from))); },
       get end() { return frames ? snapshot.tick + frames.length - 1 : state.tick; },
-      freeze() { materialize(); return freeze(source.module, advance.guest, state.tick); },
+      get strictEnd() { return strictEnd; },
+      freeze() {
+        if (state.tick > strictEnd) throw Error('Cannot export estimated frames');
+        materialize();
+        return freeze(source.module, advance.guest, state.tick);
+      },
       get wakes() { return preview ? {value:frames[state.tick - snapshot.tick].wakes} : advance.wakes; },
       dispose() { disposed = true; }};
   });

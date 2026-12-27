@@ -14,6 +14,20 @@ export function finished(frame) {
   return lost(frame) || (frame[0] === 1234568 && [15,18,21,24].every(i => frame[i] < 0));
 }
 
+// A speculative frame must be safe to render. The rooftop actor list and
+// the FPS effect list can grow or shrink independently of the opening pose.
+export function renderable(frame, stage) {
+  if (frame[0] !== stage.frame[0]) return false;
+  if (stage.slots !== undefined) return frame.length === stage.frame.length;
+  if (!stage.weapons) return Number.isInteger(frame[3]);
+  const effects = 15 + stage.enemies*3 + 12*(1 + stage.world.filter(p => p.slot !== undefined).length);
+  if (!stage.weapons[frame[4]] || frame.length < effects || (frame.length-effects) % 15) return false;
+  for (let i = effects; i < frame.length; i += 15) {
+    if (!stage.sprites[frame[i]]?.images[frame[i+1]]) return false;
+  }
+  return true;
+}
+
 export function observe(state, frame, stage, sound) {
   if (frame[0] === 1234569) {
     // The live matrix buffer is overwritten on the next step. Keep a copy

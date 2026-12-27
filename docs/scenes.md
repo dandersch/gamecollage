@@ -273,13 +273,14 @@ through the end of the sample or normal game over, playback finished with
 a difference, or execution stopped. The survey excludes runs that already
 differed before the miss. Matching observations cannot prove hidden state
 is intact. Strict misses still give exit status 1, even if every retry
-matches. Neither the player nor its saved checkpoints use these guesses.
+matches. The survey measures the policies without the interactive player's
+guess limit, lookahead or rollback.
 
 ## Continue past a missing path
 
-The interactive player discards the interrupted Wasm guest. It never
-skips a physics tick or invents a missing memory value. There are three
-ways to continue:
+The interactive player discards the interrupted Wasm guest. It tries a
+connected desktop or live trainer first when configured. Downloads run
+offline. Strict checks and coverage surveys never guess or adjust inputs.
 
 * **Connected play** keeps the original input. Start the studio with one
   full build directory (`cut.json` and `step.wasm`) per installation:
@@ -302,22 +303,37 @@ ways to continue:
   Use a private server with one active player per track. Bowling, cuts
   with a discarded lead-in and saved memory snapshots cannot use this
   mode. Downloaded HTML never carries the desktop connection.
-* **Offline play** can change the move. If exact recovery isn't available
-  or fails, the player tries releasing aim, actions or movement for up to
-  eight ticks within the last second. It replays each candidate from a
-  clean checkpoint and tests up to ten more ticks on a disposable copy
-  to avoid immediately trapping again. A notice identifies an adjustment.
-  The timeline and saves follow the corrected branch. If none works or misses
-  keep recurring, the player rewinds up to one second and pauses for a
-  different move. Strict checks and coverage surveys never adjust inputs.
+* **Estimated play** retries the original move offline on a fresh copy.
+  A conditional branch with one missing destination can use the captured
+  destination. Missing bytes on mapped pages read as zero. The player
+  allows up to 32 such guesses per tick. It tests up to ten more ticks
+  with controls held on another copy before showing the first estimate.
+  New inputs replace the lookahead. Unmapped pages, unknown indirect
+  calls, syscall guards and the block limit still stop that copy.
+
+  A plausible result can still be wrong, including a change in health.
+  All subsequent frames stay labeled **Estimated play**. You can save
+  inputs if the full history is available. For playable HTML, rewind or
+  trim back to the last frame before the estimate, including in a pair.
+* **Automatic rollback** discards the entire estimated branch on a trap,
+  invalid observation or exhausted guess budget. From the last strict
+  frame, the player tries releasing aim, actions or movement for up to
+  eight ticks within the previous second. It tests each adjustment with
+  the same lookahead, without guesses. It then replays later inputs as
+  far as strict execution allows, without repeating earlier sounds.
+  If no adjustment works, it rewinds up to one second and pauses for a
+  different move. **Save missed move** keeps the original inputs through
+  the fault when the full history is available.
 * **Live training** expands the Wasm itself. Use the trainer below instead
   of `--play` when the recovered path needs to work in an offline export.
 
 To check a known gap, run `node scripts/native/verify-recovery.mjs URL_OR_HTML
 first.json desktop` with `agent-browser` installed. Use the `--save-miss`
 recording from the same build. For an offline file, replace `desktop` with
-the expected `adjust` or `rewind`. The check confirms that strict replay
-traps and that interactive playback retains the original input recording.
+the expected `estimate`, `adjust` or `rewind`. Use `rollback` with a tape
+that continues through a later fault and catches up to that tick. The check
+confirms that strict replay traps and interactive playback retains the
+original input recording.
 
 ## Repair a new input while you play
 

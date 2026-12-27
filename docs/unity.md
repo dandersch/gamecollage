@@ -205,8 +205,9 @@ and initial bytes, recompiles, retries every failure, then checks the full
 set again. A build that cannot cover the probes fails. The HTML contains
 no reference trajectories and needs no training server. A new combination
 can still reach an uncaptured path. The [interactive player](scenes.md#continue-past-a-missing-path)
-tries a short input adjustment or rewinds for another turn. The verifier
-still stops on the first missing address.
+tries the original input in estimated play. If that fails, it rolls back
+and tries a short input adjustment or rewinds for another turn. The
+verifier still stops on the first missing address.
 
 Completion alone doesn't establish accuracy. The checker compares 239
 words per tick against x86, including 24 probe routes that contributed no

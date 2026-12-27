@@ -83,6 +83,9 @@ export async function mount(data, save, restore) {
     gain.gain.exponentialRampToValueAtTime(.001,t+.32);
     tone.connect(gain).connect(audio.destination); tone.start(); tone.stop(t+.33);
   }
+  function estimated(game) {
+    return game && (game.trim?.to ?? game.state.tick) > game.strictEnd;
+  }
   function refresh() {
     const state = game.state;
     const objects = Object.values(state.entities);
@@ -173,18 +176,22 @@ export async function mount(data, save, restore) {
     }
     $('section').hidden = running && !game.repairing;
     $('#pause').disabled = !running;
-    $('#save').disabled = game.record ? !game.end || running || !!game.busy : (!!state.over && !trim) || !!game.repairing;
-    const label = game.record ? 'Save inputs' : trim ? 'Save clip' : 'Save moment';
+    const inputsOnly = game.record || estimated(game);
+    $('#save').disabled = !!game.repairing || (inputsOnly ? !game.recording || !game.end || !!game.busy ||
+      (!!game.record && running) : !!state.over && !trim);
+    const label = inputsOnly ? 'Save inputs' : trim ? 'Save clip' : 'Save moment';
     $('#save').setAttribute('aria-label', label);
-    $('#save').title = game.record ? 'Save input recording (M)' : 'Download playable HTML (M)';
+    $('#save').title = inputsOnly ? 'Save input recording (M)' : 'Download playable HTML (M)';
     $('#save span').textContent = label;
     $('.actions').hidden = !!trim;
     $('#range').hidden = !trim;
     $('#play').disabled = !!game.repairing || !!game.busy;
     $('#takeover').hidden = !running || !game.watching || !!game.repairing;
     $('#miss').hidden = !state.missed || !!game.repairing;
-    const notice = state.recovery;
-    $('#recovery').hidden = !running || !!game.repairing || !notice || (state.tick-notice.tick)*state.dt > 2;
+    const guessed = state.tick > game.strictEnd;
+    const notice = guessed ? {tick:game.strictEnd, estimated:true, message:'Estimated play'} : state.recovery;
+    $('#recovery').hidden = !running || !!game.repairing || !notice || (!guessed && (state.tick-notice.tick)*state.dt > 2);
+    $('#recovery').classList.toggle('estimated', guessed);
     if (notice) {
       info.recovery = notice;
       if ($('#recovery').textContent !== notice.message) $('#recovery').textContent = notice.message;
@@ -212,7 +219,8 @@ export async function mount(data, save, restore) {
         $('#mark-out b').textContent = trim.to;
         $('#mark-in').disabled = state.tick >= trim.to;
         $('#mark-out').disabled = state.tick <= trim.from;
-        $('#export-clip').textContent = game.compile && slots.length > 1 ?
+        $('#export-clip').disabled = !!estimated(game) && !game.recording;
+        $('#export-clip').textContent = estimated(game) ? 'Save inputs' : game.compile && slots.length > 1 ?
           (slots.every(s => s.game?.trim) ? 'Build both' : 'Trim next game') :
           `${game.compile ? 'Build' : 'Save'} ${((trim.to-trim.from)*state.dt).toFixed(2)} s`;
       } else seek.removeAttribute('style');
@@ -233,6 +241,11 @@ export async function mount(data, save, restore) {
       if (notice && !trim && !state.over && (notice.paused || (state.tick-notice.tick)*state.dt <= 2)) {
         $('p').hidden = false;
         $('p').textContent = notice.message;
+      }
+      if (guessed || estimated(game)) {
+        $('p').hidden = false;
+        $('p').textContent = (state.over && !trim ? `${hint} · ` : '') +
+          (estimated(game) ? `Estimated play · Save playable frames up to ${game.strictEnd}` : 'Estimated preview');
       }
       if (game.load && !state.over) {
         $('#play').textContent = game.loading ? 'Replaying inputs…' : game.busy ? 'Saving frame…' :
@@ -532,6 +545,7 @@ export async function mount(data, save, restore) {
   }
   async function download(both) {
     if ($('#save').disabled) return;
+    if (estimated(game)) { pause(); return $('#recipe').click(); }
     if (game.record) return $('#recipe').click();
     $('#export').hidePopover();
     pause();
@@ -564,7 +578,7 @@ export async function mount(data, save, restore) {
   };
   $('#recipe').onclick = $('#miss').onclick = async event => {
     $('#export').hidePopover();
-    const {from, to} = game.trim ?? {from:0, to:game.end};
+    const {from, to} = game.trim ?? {from:0, to:estimated(game) ? game.state.tick : game.end};
     const tape = {game:cut.game, from, to, keys:game.recording(to)};
     if (event.target === $('#miss')) {
       tape.keys = game.state.missed;
@@ -578,7 +592,7 @@ export async function mount(data, save, restore) {
     link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 10000);
   };
   $('#save').onclick = () => {
-    if ((slots.length === 1 && !(game.trim && game.recording)) || game.record || !game.freeze || window.Clip) return download(false);
+    if ((slots.length === 1 && !(game.trim && game.recording)) || game.record || estimated(game) || !game.freeze || window.Clip) return download(false);
     pause();
     const other = slots.find(s => s !== slot);
     const selection = ({game, start}) => game?.trim ? `${game.trim.from}–${game.trim.to}` : game?.state.tick ?? start.tick;
@@ -589,8 +603,9 @@ export async function mount(data, save, restore) {
     if (other) {
       const name = $('#swap span').textContent;
       const ended = other.game?.state.over && !other.game.trim;
-      $('#pair').disabled = !!ended || !!other.game?.repairing || !!other.game?.record;
-      $('#pair small').textContent = other.game?.record ? `${name} is running on desktop` : ended ? `Rewind ${name} first` :
+      $('#pair').disabled = !!ended || !!other.game?.repairing || !!other.game?.record || !!estimated(other.game);
+      $('#pair small').textContent = estimated(other.game) ? `Rewind ${name} to frame ${other.game.strictEnd} or earlier` :
+        other.game?.record ? `${name} is running on desktop` : ended ? `Rewind ${name} first` :
         other.game?.repairing ? `Waiting for ${name} to rebuild` : `${current}  /  ${name} · ${selection(other)}`;
     }
     $('#recipe').hidden = !(game.trim && game.recording);
