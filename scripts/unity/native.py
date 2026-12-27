@@ -164,14 +164,14 @@ class ColdRoutes(ValueError):
 
 
 def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0, demo=None, quick=False,
-         *, fd=None, initial=None, observations=None):
+         *, fd=None, initial=None, observations=None, moves=()):
     trace = Trace(*entry, None, worker, origin=origin)
     wasm = out / 'step.wasm'
     names = {route: name for name, route in shots.items()}
     references = {}
     tape = buttons(demo) if demo else ''
     if demo:
-        seeds, probes = window.branches(game, demo, quick, action='action-neutral' in shots)
+        seeds, probes = window.branches(game, demo, quick, action='action-neutral' in shots, moves=moves)
         names = {buttons(route): name for name, route in reversed(seeds.items())}
         routes = sorted(names, key=len, reverse=True)
         approaches = list(map(buttons, probes))
@@ -231,10 +231,11 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
                 except ColdRoutes:
                     cold.append(original)
                     continue
+                name = names.get(original, '')
+                if (name == 'clip' or name.startswith('move-')) and len(states) != len(original):
+                    raise ValueError(f'Game ended after {len(states)} frames, before the end of {name}')
                 if states:
                     route = original[:len(states)]
-                    if names.get(original) == 'clip' and len(route) != len(demo):
-                        raise ValueError(f'Game ended after {len(route)} frames, before the selected end')
                     if original == tape and observations is not None:
                         digest = sha256()
                         for frame in frames(demo, states):
@@ -588,7 +589,7 @@ def prepared(out, game, source, gpu=False, scout_only=False, *, lead=(), demo=No
 
 
 @contextmanager
-def checkpoint(out, game, source, lead=(), demo=None, record=None, gpu=False, extra_warmups=()):
+def checkpoint(out, game, source, lead=(), demo=None, record=None, gpu=False, extra_warmups=(), observations=None):
     with prepared(out, game, source, gpu, lead=lead, demo=demo) as (root, cmd, env, warmup, controls):
         log = out / 'unity.log'
         if game.startswith('unity-') and (record or demo):
@@ -633,6 +634,8 @@ def checkpoint(out, game, source, lead=(), demo=None, record=None, gpu=False, ex
                 if demo:
                     stage['origin'] = len(lead)
                     stage['demo'] = demo
+                    if observations:
+                        stage['recording'] = observations
                     if 'button' in controls:
                         # Private authoring data for --graphics-only, never
                         # required to start the interval in the browser.
@@ -670,11 +673,11 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
             shots[f'flare-{delay}'] = ('0'*delay + '4'*duration).ljust(ticks, '0')
     elif game == 'bowling':
         shots = steering_seeds(spec['ticks'], 62, 8, [(0, 1), (0, 3), (0, 5), (17, 2), (55, 4), (70, 10), (90, 20)])
-    lead, demo, observations = [], None, None
+    lead, demo, observations, moves = [], None, None, []
     if interval:
         available = movement_seeds(min(5400, int(interval[2])), True) if discover else shots or ROUTES
         routes = {k: [ord(c)-48 for c in v] for k, v in available.items()}
-        lead, demo, observations = window.select(interval, name, routes)
+        lead, demo, observations, moves = window.select(interval, name, routes)
         if not discover and len(lead) + len(demo) > spec.get('ticks', TICKS):
             raise ValueError('Selection exceeds the warmed Unity run')
 
@@ -701,14 +704,14 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
 
         entry, worker, initial = restore(frozen, game, lead, observations, replay)
         out.mkdir(mode=0o700, parents=True, exist_ok=True)
-        stage.update(origin=len(lead), demo=demo)
+        stage.update(origin=len(lead), demo=demo, recording=observations)
         if discover:
             discoveries[game] = frozen['discovery']
             stage.update(lead=lead, ticks=len(demo))
             shots = movement_seeds(len(demo), stage['button'])
         (out / 'stage.json').write_text(json.dumps(stage))
         trace, references = lift(out, frozen['pid'], entry, worker, name, shots, words, on_demand, len(lead),
-                                 demo, quick, fd=frozen['fd'], initial=initial, observations=observations)
+                                 demo, quick, fd=frozen['fd'], initial=initial, observations=observations, moves=moves)
         verify(out, references)
         if gpu or not discover:
             with prepared(out, game, source, gpu, lead=lead, demo=demo):
@@ -717,7 +720,8 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
             serve_cut(frozen['fd'], initial)
         return
     log = out / 'unity.log'
-    with checkpoint(out, game, source, lead, demo, gpu=gpu, extra_warmups=extra_warmups) as (p, root, cmd, env, words):
+    with checkpoint(out, game, source, lead, demo, gpu=gpu, extra_warmups=extra_warmups,
+                    observations=observations) as (p, root, cmd, env, words):
         if discover:
             stage = json.loads((out / 'stage.json').read_bytes())
             ticks = stage['ticks']
@@ -728,7 +732,7 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
         entry = [int(v, 16) for v in (root / 'entry').read_text().split()]
         worker = parked_worker(p.pid, 'Job.worker 0')
         trace, references = lift(out, p.pid, entry, worker, name, shots, words if shots or port or demo else 0,
-                                 on_demand, len(lead), demo, quick, observations=observations)
+                                 on_demand, len(lead), demo, quick, observations=observations, moves=moves)
         if game == 'rocket' and not demo:
             # A long hold can finish before the cut's time limit. Only
             # offer takeovers up to the actual landing in the demo.

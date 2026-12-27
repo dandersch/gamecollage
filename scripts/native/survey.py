@@ -121,8 +121,8 @@ if __name__ == '__main__':
     game, demo, stage = cut['game'], cut.get('demo'), cut['stage']
     if not demo:
         parser.error('Rebundle the build with a demo input tape before surveying takeovers')
-    if args.save_miss and stage.get('origin'):
-        parser.error('Cannot export a desktop recording without the original lead-in')
+    if args.save_miss and stage.get('origin') and not stage.get('recording'):
+        parser.error('A later cut needs the digest of a marked recording to identify the checkpoint')
     if args.test_optimism:
         if stage.get('origin') or cut['snapshot']['tick'] or game == 'bowling' or game.startswith('world-'):
             parser.error('Use an opening cut of a pinned Godot pack, RocketSlam or Don’t Fall')
@@ -178,9 +178,13 @@ if __name__ == '__main__':
         message, tick, keys = min(misses, key=lambda miss: miss[1])
         print(f'First miss on input {tick+1}: {message}')
         if args.save_miss:
-            start = max(0, tick+1 - round(2/cut['snapshot']['dt']))
+            move = dict(game=game, keys=keys[:tick+1])
+            if stage.get('recording'):
+                move.update(origin=stage['origin'], recording=stage['recording'])
+            if not stage.get('origin'):
+                move.update({'from':max(0, tick+1 - round(2/cut['snapshot']['dt'])), 'to':tick+1})
             with args.save_miss.open('x') as output:
-                json.dump({'game':game, 'from':start, 'to':tick+1, 'keys':keys[:tick+1]}, output)
+                json.dump(move, output)
         if args.test_optimism:
             from optimism import compare
             compare(args.build, args.test_optimism.resolve(), game, misses)

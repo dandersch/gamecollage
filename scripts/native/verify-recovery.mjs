@@ -9,7 +9,7 @@ import {pathToFileURL} from 'node:url';
 const [, , target, file, expected] = process.argv;
 assert.ok(['desktop', 'estimate', 'rollback', 'adjust', 'rewind'].includes(expected),
   'Expected URL or HTML, recording.json and desktop|estimate|rollback|adjust|rewind');
-const {game, keys} = JSON.parse(readFileSync(file));
+const {game, keys, origin, recording} = JSON.parse(readFileSync(file));
 assert.ok(keys.length > 0 && keys.length <= 5400 && keys.every(k => k === (k >>> 0)));
 const saved = resolve(`${file}.${process.pid}.json`);
 const browser = (...args) => execFileSync('agent-browser', ['--session', `resume-${process.pid}`, ...args],
@@ -68,17 +68,19 @@ try {
   assert.equal(!!after.recovery.estimated, expected === 'estimate');
   if (expected === 'rollback') assert.match(after.recovery.message, /Rolled back/);
   if (expected === 'adjust') assert.match(after.recovery.message, /released|Adjusted/);
-  browser('download', expected === 'desktop' || expected === 'estimate' ? '#save' : '#miss', saved);
+  const saveInputs = expected === 'desktop' || (expected === 'estimate' && !origin);
+  browser('download', saveInputs ? '#save' : '#miss', saved);
   const tape = JSON.parse(readFileSync(saved));
   assert.deepEqual(tape.keys, keys);
   assert.equal(!!tape.observations, expected === 'desktop');
+  if (origin) assert.deepEqual(tape, {game, origin, recording, keys});
   if (expected === 'estimate') {
     browser('click', '#prev');
     assert.equal(evaluate('document.querySelector("#save span").textContent'), 'Save moment');
     browser('click', '#next');
     assert.equal(evaluate('document.querySelector("#save span").textContent'), 'Save inputs');
   }
-  if (expected === 'rollback') {
+  if (expected === 'rollback' && !origin) {
     // The failed tape above must stay intact, but the playable timeline
     // must be reproducible from the opening without a single estimate.
     rmSync(saved);

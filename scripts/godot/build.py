@@ -99,6 +99,7 @@ def compile_cut(out, args):
     generic = game.startswith('world-')
     lead = []
     observations = None
+    moves = []
     tracks = {'score': SCORE} if game == 'squash' else {}
     if generic:
         # A short input sample for packs with no supplied recording.
@@ -108,7 +109,7 @@ def compile_cut(out, args):
     if args.window:
         if game == 'blaster' and args.window[0] == 'tour':
             tracks['tour'] = blaster.tour(args.source)
-        lead, demo, observations = window.select(args.window, game, tracks)
+        lead, demo, observations, moves = window.select(args.window, game, tracks)
     initial = None
     if args.studio_image:
         image = json.loads(args.studio_image.read_bytes())
@@ -142,11 +143,13 @@ def compile_cut(out, args):
             control = 'clip'
             if args.window:
                 stage['origin'] = len(lead)
+                if observations:
+                    stage['recording'] = observations
                 if args.gpu == 'memory':
                     stage['lead'] = lead
             else:
                 demo = tracks['demo']
-            seeds, routes = window.branches(game, demo, args.quick)
+            seeds, routes = window.branches(game, demo, args.quick, moves=moves)
             if not args.window:
                 control = 'demo'
                 seeds = {control: seeds.pop('clip'), **seeds}
@@ -170,8 +173,8 @@ def compile_cut(out, args):
             for job in as_completed(jobs):
                 name = jobs.pop(job)
                 pages, reads, sizes, frames, _ = job.result()
-                if name == control and len(frames) != len(demo):
-                    raise ValueError(f'Game ended after {len(frames)} frames, before the selected end')
+                if (name == control or name.startswith('move-')) and len(frames) != len(seeds[name]):
+                    raise ValueError(f'Game ended after {len(frames)} frames, before the end of {name}')
                 trace.merge(pages, reads, sizes)
                 references[name] = reference(seeds[name], frames)
                 if name == control and observations is not None:

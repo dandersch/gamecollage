@@ -200,7 +200,7 @@ export async function mount(data, save, restore) {
     $('section').hidden = running && !game.repairing;
     $('#pause').disabled = !running;
     const inputsOnly = game.record || estimated(game);
-    $('#save').disabled = !!game.repairing || (inputsOnly ? !game.recording || !game.end || !!game.busy ||
+    $('#save').disabled = !!game.repairing || !!game.busy || (inputsOnly ? !game.recording || !game.end ||
       (!!game.record && running) : !!state.over && !trim);
     const label = inputsOnly ? 'Save inputs' : trim ? 'Save clip' : 'Save moment';
     $('#save').setAttribute('aria-label', label);
@@ -219,8 +219,9 @@ export async function mount(data, save, restore) {
       info.recovery = notice;
       if ($('#recovery').textContent !== notice.message) $('#recovery').textContent = notice.message;
     }
-    $('#load').hidden = !game.load || !!game.end || !!game.busy;
-    $('#watch').hidden = !cut.demo || start === cut.saved || !!state.over || !!game.repairing ||
+    $('#load').hidden = !(game.load || game.learn) || !!game.end || !!game.busy || !!game.repairing;
+    $('#load').textContent = game.learn ? 'Train move' : 'Load inputs';
+    $('#watch').hidden = !cut.demo || start === cut.saved || !!state.over || !!game.repairing || !!game.loading ||
       (!atCut && !game.watching) || !!window.Clip;
     $('#timeline').hidden = running || !!game.repairing || !!game.busy || !game.seek || game.end === start.tick || !!window.Clip;
     if (!$('#timeline').hidden) {
@@ -270,7 +271,11 @@ export async function mount(data, save, restore) {
         $('p').textContent = (state.over && !trim ? `${hint} · ` : '') +
           (estimated(game) ? `Estimated play · Save playable frames up to ${game.strictEnd}` : 'Estimated preview');
       }
-      if (game.load && !state.over) {
+      if (game.learn && (game.loading || game.loadError)) {
+        if (game.loading) $('#play').textContent = 'Training move…';
+        $('p').hidden = false;
+        $('p').textContent = game.loadError ?? 'Checking the original inputs and rebuilding missing paths.';
+      } else if (game.load && !state.over) {
         $('#play').textContent = game.loading ? 'Replaying inputs…' : game.busy ? 'Saving frame…' :
           atCut ? 'Record' : rewound ? 'Record from here' : 'Resume';
         if (atCut) {
@@ -600,13 +605,14 @@ export async function mount(data, save, restore) {
   $('#file').onchange = async event => {
     const file = event.target.files[0];
     event.target.value = '';
-    if (!file || running || game.busy || game.end || !game.load) return;
+    if (!file || running || $('#load').hidden) return;
     const pending = game, target = slot;
     pending.busy = pending.loading = true;
     delete pending.loadError;
     refresh();
     try {
-      await pending.load(file);
+      if (pending.learn) await pending.learn(file);
+      else await pending.load(file);
     } catch (error) {
       if (target.game !== pending) return;
       pending.dispose();
@@ -621,16 +627,24 @@ export async function mount(data, save, restore) {
   $('#recipe').onclick = $('#miss').onclick = async event => {
     $('#export').hidePopover();
     const {from, to} = game.trim ?? {from:0, to:estimated(game) ? game.state.tick : game.end};
-    const tape = {game:cut.game, from, to, keys:game.recording(to)};
+    const tape = {game:cut.game};
     if (event.target === $('#miss')) {
       tape.keys = game.state.missed;
-      tape.to = tape.keys.length;
-      tape.from = Math.max(0, tape.to - Math.round(2/game.state.dt));
+      const {origin, recording} = cut.stage;
+      if (recording) Object.assign(tape, {origin, recording});
+      // A later cut has no inputs before its checkpoint. Never offer the
+      // relative branch as a standalone recording starting at frame zero.
+      if (!origin) {
+        tape.to = tape.keys.length;
+        tape.from = Math.max(0, tape.to - Math.round(2/game.state.dt));
+      }
+    } else {
+      Object.assign(tape, {from, to, keys:game.recording(to)});
+      if (game.digest) tape.observations = await game.digest(from, to);
     }
-    if (game.digest) tape.observations = await game.digest(from, to);
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([JSON.stringify(tape)], {type:'application/json'}));
-    link.download = `${tape.game}-${tape.from}-${tape.to}.json`;
+    link.download = tape.origin ? `${tape.game}-move-${tape.origin}-${tape.keys.length}.json` : `${tape.game}-${tape.from}-${tape.to}.json`;
     link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 10000);
   };
   $('#save').onclick = () => {
@@ -646,7 +660,7 @@ export async function mount(data, save, restore) {
       $('#pair strong').textContent = slots.length > 2 ? 'Save this game and the next' : 'Save both games';
       const name = $('#swap span').textContent;
       const ended = other.game?.state.over && !other.game.trim;
-      $('#pair').disabled = !!ended || !!other.game?.repairing || !!other.game?.record || !!estimated(other.game);
+      $('#pair').disabled = !!ended || !!other.game?.repairing || !!other.game?.busy || !!other.game?.record || !!estimated(other.game);
       $('#pair small').textContent = estimated(other.game) ? `Rewind ${name} to frame ${other.game.strictEnd} or earlier` :
         other.game?.record ? `${name} is running on desktop` : ended ? `Rewind ${name} first` :
         other.game?.repairing ? `Waiting for ${name} to rebuild` : `${current}  /  ${name} · ${selection(other)}`;

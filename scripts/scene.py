@@ -51,17 +51,26 @@ def compiler(path, args):
     return game, [*command, '--source', path]
 
 
-def build(path, window, args):
+def build(path, window, args, moves=()):
     if (path / 'cut.json').is_file():
         if window:
             raise ValueError('Tracing a new interval requires the installation, not an existing slice')
         return path  # Explicit reuse of a previous build, still verified below.
     game, command = compiler(path, args)
-    if window:
-        command.extend(['--window', *window])
     # Never build into an existing capture. A failed build must leave the
     # previous verified image and its matching references intact.
     out = Path(tempfile.mkdtemp(dir=CACHE, prefix=game+'-'))
+    if moves:
+        # Keep the author's take intact. Only the private build sees both
+        # the desktop lead-in and the branches from offline playtesters.
+        take = json.loads(Path(window[0]).read_bytes())
+        take.setdefault('moves', []).extend(moves)
+        window[0] = out / 'training.json'
+        window[0].write_text(json.dumps(take))
+    if window:
+        command.extend(['--window', *window])
+    if args.quick:
+        command.append('--quick')
     subprocess.run([*command, '--out', out], check=True)
     print(f'Reuse this build: {out}', flush=True)
     return out
@@ -71,6 +80,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cut', action='append', required=True, nargs=3, metavar=('GAME', 'ROUTE', 'FRAME'),
                         help='installation or build, route name or input JSON, FRAME, START:END or marked; repeat to cycle through games')
+    parser.add_argument('--learn', type=Path, action='append', default=[], metavar='MOVE',
+                        help='train a missed move saved from a marked recording; repeat for additional moves')
+    parser.add_argument('--quick', action='store_true', help='try fewer alternate inputs, retaining all --learn moves')
     parser.add_argument('--trust-pck', action='append', default=[], metavar='SHA256',
                         help='allow an unfamiliar Godot pack to run as your user; repeat for each trusted digest')
     parser.add_argument('--trust-unity', action='append', default=[], metavar='SHA256',
@@ -82,11 +94,15 @@ def main():
     args = parser.parse_args()
     if args.output.suffix != '.html':
         parser.error('Choose an .html output file')
+    moves = {}
+    recordings = {}
     for item in args.cut:
         source, route, frame = item
         if frame == 'marked' and route.endswith('.json'):
             recording = json.loads(Path(route).read_bytes())
             frame = item[2] = f"{recording['from']}:{recording['to']}"
+            if recording.get('observations'):
+                recordings[recording['game'], recording['from'], recording['observations']] = route
         bounds = frame.split(':')
         if len(bounds) > 2 or not all(n.isascii() and n.isdecimal() for n in bounds) or (
                 len(bounds) == 2 and int(bounds[0]) >= int(bounds[1])):
@@ -97,11 +113,22 @@ def main():
         if source.is_dir() and (source / 'UnityPlayer.so').exists() and (
                 args.output.resolve().is_relative_to(source) or CACHE.resolve().is_relative_to(source)):
             parser.error('Keep all output outside the installation')
+    for path in args.learn:
+        if path.stat().st_size > 128*1024:
+            parser.error('Choose a missed move under 128 KiB')
+        move = json.loads(path.read_bytes())
+        if not (isinstance(move, dict) and isinstance(move.get('game'), str) and
+                type(move.get('origin')) is int and isinstance(move.get('recording'), str)):
+            parser.error(f'Expected a missed move from a marked recording: {path}')
+        route = recordings.get((move['game'], move['origin'], move['recording']))
+        if route is None:
+            parser.error(f'No matching marked recording for {path}')
+        moves.setdefault(route, []).append(move)
     CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
     cuts, modules = [], {}
     for source, route, frame in args.cut:
         window = [route, *frame.split(':')] if ':' in frame else None
-        root = build(Path(source).resolve(), window, args)
+        root = build(Path(source).resolve(), window, args, moves.get(route))
         cut = json.loads((root / 'cut.json').read_text())
         game = cut['game']
         if game in modules or (game not in ('squash', 'blaster', 'racing', 'platformer', 'bowling', 'rocket', 'native')

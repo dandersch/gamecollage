@@ -150,8 +150,10 @@ export async function play(data, load, save) {
       const saved = await freeze(source.module, atFrame(from).guest, from);
       return {stage:{...stage, frame}, ticks:to, demo, snapshot:{dt:state.dt, ...saved}};
     }
-    const recording = frames && snapshot.inputs && !stage.origin ?
+    const history = frames && snapshot.inputs ?
       to => snapshot.inputs.concat(frames.slice(1, to - snapshot.tick + 1).map(f => f.mask)) : null;
+    const recording = !stage.origin ? history : null;
+    const missed = recording || (stage.recording && history);
     const observations = to => lead.concat(frames.slice(1, to - snapshot.tick + 1).map(f => f.frame));
     async function send(keys) {
       // After a seek or disconnect the server may be on another branch.
@@ -223,7 +225,7 @@ export async function play(data, load, save) {
       }
       consecutive = tick > lastMiss && tick - lastMiss < 8 ? consecutive + 1 : 1;
       lastMiss = tick;
-      if (recording && consecutive === 1) state.missed = recording(tick).concat(mask);
+      if (missed && consecutive === 1) state.missed = missed(tick).concat(mask);
       if (advance.guest.allowance) {
         const retry = atFrame(tick);
         let frame;
@@ -321,19 +323,19 @@ export async function play(data, load, save) {
         'Path unavailable · Try a different move here'};
     }
     function rollback(mask) {
-      if (recording) state.missed = recording(state.tick).concat(mask);
+      if (missed) state.missed = missed(state.tick).concat(mask);
       const end = strictEnd - snapshot.tick + 1;
       const [first, ...tail] = frames.splice(end).map(f => f.mask);
       seek(strictEnd);
       strictEnd = Infinity;
       return adjust(first, tail.concat(mask));
     }
-    async function repair(mask) {
+    async function repair(mask, training = false) {
       try {
-        const history = snapshot.inputs.concat(frames.slice(1).map(f => f.mask));
+        const keys = history(state.tick);
         const response = await fetch('/repair', {
           method:'POST', mode:'same-origin', headers:{'X-Checkpoint':trainer.content},
-          body:new Uint32Array(history.concat(mask)),
+          body:new Uint32Array(keys.concat(mask)),
           signal:AbortSignal.timeout(120000),
         });
         if (!response.ok) throw Error(`Trainer returned ${response.status}`);
@@ -343,7 +345,7 @@ export async function play(data, load, save) {
         // Never resume a half-executed tick. Replay from the same checkpoint
         // and only install the candidate after the missed step succeeds.
         const retry = source.create(module);
-        for (const key of history) retry(key);
+        for (const key of keys) retry(key);
         const frame = retry(mask);
         document.querySelector('#wasm-' + game).textContent = packed;
         // Expanded modules can have different page and address tables.
@@ -351,12 +353,39 @@ export async function play(data, load, save) {
         base = undefined;
         source.module = module;
         advance = retry;
-        accept(mask, frame);
+        accept(mask, frame, !training);
       } catch (error) {
         if (disposed) return;
         console.warn(error);
+        if (training) throw Error(`Could not train the move at frame ${state.tick+1}.`);
         return fallback(mask);
       }
+    }
+    async function learn(file) {
+      if (file.size > 128*1024) throw Error('Choose a missed move under 128 KiB.');
+      const move = JSON.parse(await file.text());
+      if (move.game !== game || move.origin !== stage.origin || move.recording !== stage.recording)
+        throw Error('Choose a missed move from this game and recording.');
+      const keys = move.keys;
+      if (!Array.isArray(keys) || !keys.length || keys.length > ticks || keys.some(k => k !== (k >>> 0)))
+        throw Error('Invalid missed move.');
+      // A different build may miss earlier, or already know this branch.
+      // Never replace the submitted inputs with a speculative continuation.
+      let paint = performance.now();
+      for (const key of keys) {
+        if (disposed) return;
+        if (state.over) throw Error('The game ended before the missed move.');
+        try { accept(key, advance(key), false); }
+        catch (error) {
+          if (!(error instanceof CoverageMiss)) throw error;
+          await repair(key, true);
+        }
+        if (performance.now() - paint > 40) {
+          await new Promise(resolve => setTimeout(resolve, 0));
+          paint = performance.now();
+        }
+      }
+      state.recovery = {tick:state.tick, message:`Move verified through frame ${state.tick}`};
     }
     function step(mask) {
       if (state.pending) {
@@ -425,6 +454,7 @@ export async function play(data, load, save) {
       return stage.poseWords ? frame.subarray(0, frame[2]) : frame;
     }
     return {state, step, seek:frames && seek, materialize, clip, recording,
+      learn:trainer && stage.recording && history && !snapshot.tick ? learn : null,
       get record() { return remote && record; },
       get digest() { return remote && ((from, to) => digest(observations(to).slice(from))); },
       get end() { return frames ? snapshot.tick + frames.length - 1 : state.tick; },

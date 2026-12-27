@@ -8,6 +8,7 @@ def select(window, game, routes):
     name, start, end = window
     start, end = int(start), int(end)
     observations = None
+    moves = []
     if name in routes:
         keys = routes[name]
     elif name.endswith('.json'):
@@ -17,12 +18,21 @@ def select(window, game, routes):
         keys = recording['keys']
         if (start, end) == (recording.get('from'), recording.get('to')):
             observations = recording.get('observations')
+        for move in recording.get('moves', []):
+            if not observations or (move.get('game'), move.get('origin'), move.get('recording')) != (game, start, observations):
+                raise ValueError('Missed move belongs to a different recording or interval')
+            route = move.get('keys')
+            if not isinstance(route, list) or not 0 < len(route) <= end-start:
+                raise ValueError('Missed move outside the selected interval')
+            validate(game, route)
+            if route not in moves:
+                moves.append(route)
     else:
         raise ValueError(f'Choose a recording file or one of: {", ".join(routes)}')
     if not isinstance(keys, list) or not 0 <= start < end <= min(len(keys), 5400):
         raise ValueError('Select a nonempty interval inside the recording (maximum 5400 frames)')
     validate(game, keys[:end])
-    return keys[:start], keys[start:end], observations
+    return keys[:start], keys[start:end], observations, moves
 
 
 def validate(game, keys):
@@ -41,7 +51,7 @@ def preroll(root, count):
         yield data[at:at+4096]
 
 
-def branches(game, demo, quick=False, *, action=True):
+def branches(game, demo, quick=False, *, action=True, moves=()):
     # Probe from the new checkpoint, including switches partway through
     # the clip. Do not carry over opening-only probes or training states.
     buttons = {'bowling': [0, 1, 2], 'rocket': [0, 4]}.get(game, [0, 1, 2, 4, 5, 6, 8, 9, 10])
@@ -56,6 +66,12 @@ def branches(game, demo, quick=False, *, action=True):
         buttons.extend([36, 52, 4 | (12 << 8), 4 | (4084 << 8)])
     ticks = len(demo)
     seeds = {'clip': demo}
+    for i, route in enumerate(moves):
+        if not action and any(k & 16 for k in route):
+            raise ValueError('No action button detected in this game')
+        # Re-execute the exact input on x86, including the missed tick.
+        # The player never supplies observations or guest memory.
+        seeds[f'move-{i}'] = route
     for key in buttons:
         seeds[f'hold-{key}'] = [key] * min(90, ticks)
     checks = []

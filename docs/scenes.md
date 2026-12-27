@@ -141,6 +141,39 @@ selected input and the digest of the resulting observations. For example:
 node scripts/native/verify-take.mjs collage-15-95-26-103.html blaster-15-95.json native-26-103.json
 ```
 
+### Teach a clip a move that failed offline
+
+After an estimate, adjustment or rewind, pause and choose **Save missed
+move**. For a marked recording the JSON identifies the game, starting
+frame and digest of the recorded observations. It contains the original
+inputs from the cut through the failure, including the failed input. It
+doesn't contain the desktop lead-in, simulation memory or assets. Nothing
+is sent automatically.
+
+* In **Play & train**, select the same game and restart with **R**. Choose
+  **Train move** and open the JSON. The trainer replays it strictly, stops
+  at any gaps to trace the missing code and pauses at the last supplied
+  input. Download the updated HTML from the recorder.
+* For a fresh build, keep the original **Save inputs** files. Pass each
+  report with `--learn`. The compiler matches it to a `marked` take and
+  traces the reported branch on x86 alongside the original, even with
+  `--quick`. A changed recording or an early game over fails the build.
+
+```sh
+uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/scene.py \
+  --cut .cache/godot4/racing.pck race.json marked \
+  --cut "$UNITY_GAME" run.json marked --trust-unity "$DIGEST" --gpu \
+  --learn turn.json --learn jump.json -o .cache/updated.html
+node scripts/native/verify-take.mjs .cache/updated.html race.json run.json turn.json jump.json
+```
+
+The verifier checks both desktop recordings, then runs each report in a
+fresh offline guest with no recovery. A report has no reference poses:
+this checks that the exact inputs now run, not that every possible move
+afterward works. Rebuilding from inputs still requires a reproducible
+desktop run. Use the live trainer while the original snapshot is available
+for scenes where a fresh launch changes the physics.
+
 ## Build and recut
 
 ```sh
@@ -423,8 +456,10 @@ An uncaptured address counts as a miss and makes the command exit with
 status 1. A clean run only establishes coverage for those samples, not
 agreement with the desktop game.
 
-`--save-miss` writes the earliest failing sequence to a new file for
-**Load inputs** in the studio. Omit it for a cut missing its lead-in.
+`--save-miss` writes the earliest failing sequence to a new file. For a
+marked recording use [Train move or `--learn`](#teach-a-clip-a-move-that-failed-offline).
+For an opening cut you can also use **Load inputs** in the recorder. A
+later cut without a recording digest can't export a report.
 
 ### Test optimistic execution against the desktop
 
@@ -507,7 +542,7 @@ offline. Strict checks and coverage surveys never guess or adjust inputs.
   far as strict execution allows, without repeating earlier sounds.
   If no adjustment works, it rewinds up to one second and pauses for a
   different move. **Save missed move** keeps the original inputs through
-  the fault when the full history is available.
+  the fault for opening cuts and marked recordings with an input history.
 * **Live training** expands the Wasm itself. Use the trainer below instead
   of `--play` when the recovered path needs to work in an offline export.
 
@@ -546,8 +581,9 @@ captured model, but it cannot add a model missing from the graphics pass.
 If an offline file still has the inputs back to the original opening,
 **Save missed move** captures the failed input too. Load it in the desktop
 recorder. The last two seconds are selected for rebuilding; extend the
-recording to continue past the miss. A restored memory snapshot or a cut
-with a discarded lead-in cannot reconstruct the earlier inputs.
+recording to continue past the miss. For a marked cut starting later,
+[train the move relative to its checkpoint](#teach-a-clip-a-move-that-failed-offline)
+instead. A memory-only save can't reconstruct the earlier inputs.
 
 With `agent-browser` installed, try `node scripts/native/verify-repair.mjs
 http://127.0.0.1:8080/ .cache/godot4/live` on a fresh on-demand capture.

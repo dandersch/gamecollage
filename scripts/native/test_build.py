@@ -13,6 +13,24 @@ from record import read_image
 
 
 class CodeSliceTest(unittest.TestCase):
+    def test_offline_move_trains_only_its_marked_checkpoint(self):
+        import window
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'recording.json'
+            move = dict(game='racing', origin=2, recording='a'*64, keys=[6, 9, 17])
+            take = {'game':'racing', 'from':2, 'to':6, 'keys':[1, 4, 5, 5, 4, 0],
+                    'observations':move['recording'], 'moves':[move]}
+            path.write_text(json.dumps(take))
+            lead, demo, _, moves = window.select([str(path), 2, 6], 'racing', {})
+            seeds, _ = window.branches('racing', demo, quick=True, moves=moves)
+            self.assertEqual(lead + seeds['clip'], take['keys'])
+            self.assertIn([6, 9, 17], seeds.values())
+            for change in [dict(origin=1), dict(game='platformer'), dict(recording='b'*64),
+                           dict(keys=[4]*5), dict(keys=[128])]:
+                path.write_text(json.dumps(dict(take, moves=[move | change])))
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    window.select([str(path), 2, 6], 'racing', {})
+
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
     def test_recorded_image_survives_recorder_and_forks_before_input(self):
         from contextlib import ExitStack
