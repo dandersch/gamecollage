@@ -24,6 +24,8 @@ public static partial class Probe {
     static readonly int action = int.Parse(Environment.GetEnvironmentVariable("CUT_SPACE") ?? "-1");
 #endif
     static AudioClip[] clips;
+    static int[] cueIds;
+    static float[] durations;
     static readonly float[] cues = new float[32 * 3];
     static int used;
 
@@ -40,7 +42,7 @@ public static partial class Probe {
         public Vector3 center = ground.bounds.center;
         public Vector3[] bodies = Array.ConvertAll(shapes, s => s ? s.bounds.size : Vector3.zero);
 #endif
-        public float[] durations = Array.ConvertAll(clips, c => c.length);
+        public float[] durations = Probe.durations;
         public float[] frame = new float[Words];
     }
 #endif
@@ -77,9 +79,51 @@ public static partial class Probe {
     static Action enter;
     static int polled;
     static bool button;
+    // The disposable profile starts empty. Keep text saves in guest memory
+    // so a branch sees its own writes, including temp-file renames. Leave
+    // the game's asset reads and paths outside the profile alone.
+    static string profile;
+    static readonly Dictionary<string, string> saves = new Dictionary<string, string>();
+    static bool InProfile(string path) {
+        return profile != null && path != null && path.StartsWith(profile, StringComparison.Ordinal) && !path.Contains("/../");
+    }
+    public static bool FileExists(string path) { return InProfile(path) ? saves.ContainsKey(path) : File.Exists(path); }
+    public static string ReadText(string path) {
+        if (!InProfile(path)) return File.ReadAllText(path);
+        if (!saves.TryGetValue(path, out var text)) throw new FileNotFoundException(path);
+        return text;
+    }
+    public static void WriteText(string path, string text) {
+        if (InProfile(path)) saves[path] = text ?? "";
+        else File.WriteAllText(path, text);
+    }
+    public static DirectoryInfo CreateDir(string path) {
+        return profile != null && (path + "/" == profile || InProfile(path)) ? null : Directory.CreateDirectory(path);
+    }
+    public static void MoveFile(string source, string destination) {
+        if (!InProfile(source) || !InProfile(destination)) { File.Move(source, destination); return; }
+        if (saves.ContainsKey(destination)) throw new IOException("Destination exists");
+        saves[destination] = ReadText(source);
+        saves.Remove(source);
+    }
+    public static void ReplaceFile(string source, string destination, string backup) {
+        if (!InProfile(source) || !InProfile(destination) || (backup != null && !InProfile(backup))) {
+            File.Replace(source, destination, backup);
+            return;
+        }
+        var text = ReadText(source);
+        var previous = ReadText(destination);
+        if (backup != null) saves[backup] = previous;
+        saves[destination] = text;
+        saves.Remove(source);
+    }
     // Run once after startup in a disposable player. Don't rely on a
     // particular menu layout or a game's own command-line parser.
     public static void Load() {
+        profile = Application.persistentDataPath + "/";
+        // Diagnostic messages are not part of the simulation. Preserve
+        // argument evaluation and surface actual warnings and exceptions.
+        Debug.unityLogger.filterLogType = LogType.Warning;
         int level = int.Parse(Environment.GetEnvironmentVariable("CUT_LEVEL"));
         // Other components can spawn random bodies in Start before the
         // movement component runs. Seed every reload before those callbacks.
@@ -189,7 +233,7 @@ public static partial class Probe {
         for (int i = 0; i < clips.Length; i++) {
             if (!ReferenceEquals(clips[i], clip)) continue;
             if (used == cues.Length) throw new InvalidOperationException("Audio buffer exhausted");
-            cues[used++] = i + 1;
+            cues[used++] = cueIds[i];
             cues[used++] = source ? source.pitch : 1;
             cues[used++] = source ? source.volume * scale : scale;
             return;
@@ -291,7 +335,21 @@ public static partial class Probe {
         foreach (var shape in all) Track(shape);
 #endif
         clips = Resources.FindObjectsOfTypeAll<AudioClip>();
-        Array.Sort(clips, (a, b) => String.CompareOrdinal(a.name, b.name));
+        // Reloading for a warmup can leave several copies of the same
+        // generated sound alive. A later contact must emit the same cue
+        // number in a recording and in a freshly warmed checkpoint.
+        Array.Sort(clips, (a, b) => {
+            int order = String.CompareOrdinal(a.name, b.name);
+            return order != 0 ? order : a.length.CompareTo(b.length);
+        });
+        var lengths = new List<float>();
+        cueIds = new int[clips.Length];
+        for (int i = 0; i < clips.Length; i++) {
+            if (i == 0 || clips[i].name != clips[i-1].name || clips[i].length != clips[i-1].length)
+                lengths.Add(clips[i].length);
+            cueIds[i] = lengths.Count;
+        }
+        durations = lengths.ToArray();
         CueOffset = 2 + capacity * Stride;
         Words = CueOffset + cues.Length + 11;
 #if VECTOR
@@ -374,6 +432,16 @@ public static partial class Probe {
         return children.Count != 0;
     }
 
+    static void ReadKeys(string keys, int index) {
+        if (keys == null || index < 0 || index >= keys.Length) return;
+        int k = keys[index] - '0';
+        h = (k & 1) - ((k >> 1) & 1);
+        v = ((k >> 2) & 1) - ((k >> 3) & 1);
+#if VECTOR
+        button = (k & 16) != 0;
+#endif
+    }
+
     class Cut : MonoBehaviour {
         readonly int StartFrame = int.Parse(Environment.GetEnvironmentVariable("CUT_FRAME") ?? "186");
         IntPtr timeSlot;
@@ -386,14 +454,7 @@ public static partial class Probe {
 
         void NextInput() {
             var keys = writer != null ? route : pass < warmups.Length ? warmups[pass] : null;
-            int index = frame + 1 - StartFrame;
-            if (keys == null || index < 0 || index >= keys.Length) return;
-            int k = keys[index] - '0';
-            h = (k & 1) - ((k >> 1) & 1);
-            v = ((k >> 2) & 1) - ((k >> 3) & 1);
-#if VECTOR
-            button = (k & 16) != 0;
-#endif
+            ReadKeys(keys, frame + 1 - StartFrame);
         }
 
         void Update() { ++updates; }
@@ -421,6 +482,10 @@ public static partial class Probe {
 #if VECTOR
                     button = false;
                     capturing = false;
+                    // This player has its own empty HOME. A warmup can set
+                    // a high score, changing the next run's control flow.
+                    PlayerPrefs.DeleteAll();
+                    saves.Clear();
 #endif
                     pass++;
 #if DISCOVER
@@ -450,6 +515,12 @@ public static partial class Probe {
                 Observe(io);
 #if VECTOR
                 Layout();
+                // End-of-round score formatting can be the first padded
+                // number in the scene. Compile the growable buffer path
+                // before Mono's executable pages are frozen.
+                var buffer = new System.Text.StringBuilder(8);
+                buffer.Append(' ', 32);
+                buffer.Insert(0, "0");
                 // A collection walks every thread, including ones outside
                 // the slice. Reclaim the warmup first, then defer collection
                 // for the bounded run in both the CPU player and its clones.

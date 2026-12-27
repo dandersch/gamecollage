@@ -1,5 +1,5 @@
 """Lift Unity's native PlayerLoop and compare it with desktop continuations."""
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import as_completed, ProcessPoolExecutor
 import argparse
 import base64
 from contextlib import contextmanager
@@ -26,6 +26,7 @@ from player import bundle_native, pack
 
 sys.path.insert(0, str(SRC.parent / 'native'))
 from sparse import parked_worker, Trace
+import survey
 import window
 
 sys.path.append(str(SRC.parent / 'slices'))
@@ -59,18 +60,27 @@ def finished(game, frame):
     return game == 'native' and struct.unpack_from('<f', frame, 12)[0] < -.1
 
 
-def train(fd, entry, worker, route, words, game):
+def train(fd, entry, worker, route, words, game, offset=0, resume=None, save=()):
     trace = Trace(*entry, lambda addr: os.pread(fd, 4096, addr), worker)
     # The island only needs the height during training. Keep the full x86
     # observation for bowling, including frames below the lane in a gutter.
     states = []
     padding = bytes((words or 2) * 4)
-    for frame in trace.train(data + padding for data in axes(route)):
-        if words:
-            states.append(struct.unpack_from(f'<{words}I', frame, 8))
-        if finished(game, frame):
-            break
-    return trace.pages, trace.reads, trace.sizes, states
+    marks = dict.fromkeys(save)
+    inputs = (data + padding for data in axes(route[offset:]))
+    try:
+        for frame in trace.train(inputs, resume=resume, bookmarks=marks):
+            if words:
+                states.append(struct.unpack_from(f'<{words}I', frame, 8))
+            if finished(game, frame):
+                break
+    except ValueError:
+        if not (game.startswith('unity-') and trace.changed_code):
+            raise
+    if game.startswith('unity-') and trace.changed_code:
+        print(f'Code changed at {trace.changed_code:#x} on a {len(route)}-frame route', flush=True)
+        raise ColdRoutes(route)
+    return trace.pages, trace.reads, trace.sizes, states, marks
 
 
 def steering_seeds(ticks, tap, pause, pulses):
@@ -146,16 +156,18 @@ class ColdRoutes(ValueError):
     """Inputs still missing after tracing them at this checkpoint."""
 
 
-def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0, demo=None):
+def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0, demo=None, quick=False):
     trace = Trace(*entry, None, worker, origin=origin)
     wasm = out / 'step.wasm'
     names = {route: name for name, route in shots.items()}
     references = {}
+    bookmarks = {}
+    tape = buttons(demo) if demo else ''
     if demo:
-        seeds, checks = window.branches(game, demo)
+        seeds, probes = window.branches(game, demo, quick, action='action-neutral' in shots)
         names = {buttons(route): name for name, route in reversed(seeds.items())}
-        routes = list(names)
-        approaches = list(map(buttons, checks))
+        routes = sorted(names, key=len, reverse=True)
+        approaches = list(map(buttons, probes))
         holds = ()
     elif game == 'rocket':
         routes = list(shots.values())
@@ -197,31 +209,70 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
                           for turn in range(115, 191) for roll in '048')
     probe = ['node', SRC / 'native-check.mjs', wasm, game]
     failures = []
+    if demo:
+        setup = [game, str(words + 2)]
+        pending = probes
     # Only the parent opens its own stopped child's memory. Forked workers
     # inherit the read-only descriptor and pread individual faulted pages.
     with open(f'/proc/{pid}/mem', 'rb') as mem, ProcessPoolExecutor(
             max_workers=6, mp_context=multiprocessing.get_context('fork')) as pool:
         for _ in range(24):
-            traces = pool.map(train, repeat(mem.fileno()), repeat(entry), repeat(worker), routes,
-                              repeat(words), repeat(game))
-            for index, (pages, reads, sizes, states) in enumerate(traces):
+            cold = []
+            jobs = {}
+            for route in routes:
+                at, mark = window.fork(bookmarks, tape, route)
+                save = range(90, len(tape), 90) if route == tape else ()
+                job = pool.submit(train, mem.fileno(), entry, worker, route, words, game, at, mark, save)
+                jobs[job] = route, at
+            for index, job in enumerate(as_completed(jobs), 1):
+                original, at = jobs.pop(job)
+                try:
+                    pages, reads, sizes, states, marks = job.result()
+                except ColdRoutes:
+                    cold.append(original)
+                    continue
+                bookmarks.update(marks)
+                if at:
+                    states = references[tape]['states'][:at] + states
                 if states:
-                    route = routes[index][:len(states)]
-                    if names.get(routes[index]) == 'clip' and len(route) != len(demo):
+                    route = original[:len(states)]
+                    if names.get(original) == 'clip' and len(route) != len(demo):
                         raise ValueError(f'Game ended after {len(route)} frames, before the selected end')
-                    if routes[index] in names:
-                        names[route] = names[routes[index]]
+                    if original in names and names.get(route) != 'clip':
+                        names[route] = names[original]
                     references[route] = dict(keys=route, states=states)
-                    if (index+1) % 12 == 0 or index+1 == len(routes):
-                        print(f'Traced {index+1}/{len(routes)} routes', flush=True)
+                    if index % 12 == 0 or not jobs:
+                        print(f'Traced {index}/{len(routes)} routes', flush=True)
                 trace.merge(pages, reads, sizes)
-            trace.lift(wasm)
-            print(f'{len(trace.blocks)} blocks, {len(trace.reads)} data pages, {wasm.stat().st_size} bytes', flush=True)
-            if on_demand:
-                break
+            if cold:
+                raise ColdRoutes(*cold)
+            if demo and not on_demand:
+                # Discover data-only misses on private full pages before
+                # spending another x86 trace on a new control-flow edge.
+                report = survey.probe(probe[1], pending, trace=trace, demo=demo, setup=setup)
+                if not report[2] and pending is not probes:
+                    pending = probes
+                    report = survey.probe(probe[1], pending, trace=trace, demo=demo, setup=setup)
+                steps, _, missing = report
+                print(f'{steps} frames, {len(missing)}/{len(pending)} routes need x86 expansion', flush=True)
+                if not missing:
+                    trace.lift(wasm)
+                    if survey.probe(probe[1], probes, wasm=wasm, demo=demo, setup=setup) != report:
+                        raise ValueError('Stripping the checkpoint changed the probe results')
+                    break
+                pending = [keys for _, _, keys in missing]
+                # Trace through the missing edge and its immediate successors.
+                # Prefer short prefixes, then recheck the entire failing input.
+                failures = [(reason, buttons(keys[:tick+90]))
+                            for reason, tick, keys in sorted(missing, key=lambda case: -case[1])]
+            else:
+                trace.lift(wasm)
+                print(f'{len(trace.blocks)} blocks, {len(trace.reads)} data pages, {wasm.stat().st_size} bytes', flush=True)
+                if on_demand:
+                    break
             # Recheck every failure, even when several hit the same address.
             # Rerun the full corpus once they pass to catch regressions.
-            if failures:
+            if failures and not demo:
                 retry = [route for _, route in failures]
                 batch = min(100, (len(retry)+5)//6)
                 checks = [pool.submit(subprocess.check_output, probe, input=json.dumps(retry[i:i+batch]).encode())
@@ -239,10 +290,10 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
             # Several missing pointers can all trap at address zero. Spread
             # spare workers over the corpus rather than repeatedly picking
             # adjacent tap lengths that exercise the same pointer.
-            routes = list(dict(failures).values())
+            routes = list(dict.fromkeys(dict(failures).values()))
             batch = 12 if game == 'bowling' or game.startswith('unity-') else 6
             if len(routes) < batch:
-                others = [route for _, route in failures if route not in routes]
+                others = list(dict.fromkeys(route for _, route in failures if route not in routes))
                 routes.extend(random.Random(41).sample(others, min(batch-len(routes), len(others))))
             if any(route in references for route in routes):
                 if 'neutral' in shots:
@@ -252,14 +303,15 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
         else:
             raise ValueError('Coverage did not converge')
         if (shots or demo) and not on_demand:
-            # Compare a sample that contributed no code or data.
+            # Compare routes that did not contribute any x86 blocks. The
+            # private memory survey may already have seen their data reads.
             # A Unity verdict can truncate a route before its padded end.
             traced = tuple(references)
             unused = [route for route in approaches if not route.startswith(traced)]
             sample = random.Random(41).sample(unused, min(len(unused), 8 if demo or game == 'rocket' or 'neutral' in shots else 24))
             traces = pool.map(train, repeat(mem.fileno()), repeat(entry), repeat(worker), sample,
                               repeat(words), repeat(game))
-            for i, (route, (_, _, _, states)) in enumerate(zip(sample, traces)):
+            for i, (route, (_, _, _, states, _)) in enumerate(zip(sample, traces)):
                 route = route[:len(states)]
                 names.setdefault(route, f'check-{i}')
                 references[route] = dict(keys=route, states=states)
@@ -346,12 +398,21 @@ def scout(root, cmd, env, lib, out):
         compare('button')
     if not any(r['distance'] > .01 for r in responses.values()):
         raise ValueError('Polled input did not change rigid-body motion')
-    (out / 'discovery.json').write_text(json.dumps(result, indent=2) + '\n')
+    if not keys:
+        # The recorder needs a subject before it has any lifted routes.
+        # Installation-local instance IDs do not survive a scene reload.
+        subject = max(responses.values(), key=lambda r: r['distance'])['body']
+        result['subject'] = baseline[start, subject]
     return result
 
 
+# The recorder can rewind many times in one session. Each new disposable
+# player is hash-checked by unpack(), but only the first needs to scout.
+discoveries = {}
+
+
 @contextmanager
-def prepared(out, game, source, gpu=False, scout_only=False):
+def prepared(out, game, source, gpu=False, scout_only=False, *, lead=(), demo=None):
     discover = game.startswith('unity-')
     controls = {}
     if discover:
@@ -412,7 +473,11 @@ def prepared(out, game, source, gpu=False, scout_only=False):
                 env['XAUTHORITY'] = os.environ['XAUTHORITY']
             env['GLIBC_TUNABLES'] += ',-SSE4_2'
             if discover:
-                found = scout(root, cmd, env, lib, out)
+                if game not in discoveries:
+                    discoveries[game] = scout(root, cmd, env, lib, out)
+                found = discoveries[game]
+                env['CUT_LEVEL'] = str(found['level'])
+                (out / 'discovery.json').write_text(json.dumps(found, indent=2) + '\n')
                 if scout_only:
                     yield found
                     return
@@ -429,6 +494,10 @@ def prepared(out, game, source, gpu=False, scout_only=False):
                 if not keys:
                     env['CUT_FRAME'] = str(start)
                     env['GLIBC_TUNABLES'] += ',-FMA,-FMA4,-SSE4_1'
+                    # A late action can grow the native heap. Reserve the
+                    # arena before the cut instead of mapping pages in play.
+                    cmd.extend(['-memorysetup-main-allocator-mimalloc-enabled', '0',
+                                '-memorysetup-main-allocator-block-size', '67108864'])
                     compiler.append('-define:VECTOR')
                     ticks = min(last - start, 2*hz)
                     if ticks < hz // 2:
@@ -437,7 +506,7 @@ def prepared(out, game, source, gpu=False, scout_only=False):
                     # First contact can lazily compile a managed callback.
                     # Exercise all directions before freezing Mono's code.
                     warmup = ','.join(movement_seeds(ticks + hz, button).values())
-                    controls = dict(title=title, ticks=ticks, button=button)
+                    controls = dict(title=title, ticks=ticks, button=button, subject=found['subject'])
                     if not gpu:
                         run(*compiler)
                         yield root, cmd, env, warmup, controls
@@ -468,12 +537,14 @@ def prepared(out, game, source, gpu=False, scout_only=False):
                 graphics = dict(env, HOME=home, CUT_WORLD=str(spec.get('followTicks', 0)))
                 tracer = []
                 vector = 'button' in controls
+                if vector and demo:
+                    graphics.update(CUT_TAPE=buttons(lead) + buttons(demo), CUT_LEAD=str(len(lead)))
                 if gpu == 'measure':
                     graphics['CUT_SUMMARY'] = '1'
                 elif gpu:
                     frames = ['0']
                     if vector:
-                        graphics['CUT_WORLD'] = str(controls['ticks'] - 1)
+                        graphics['CUT_WORLD'] = str((len(demo) if demo else controls['ticks']) - 1)
                     else:
                         samples = POSE_TICKS if gpu == 'memory' else (0,)
                         graphics.update(CUT_GPU=','.join(map(str, samples)), CUT_WORLD=str(max(70, *samples)))
@@ -510,11 +581,21 @@ def prepared(out, game, source, gpu=False, scout_only=False):
 
 @contextmanager
 def checkpoint(out, game, source, lead=(), demo=None, record=None, gpu=False, extra_warmups=()):
-    with prepared(out, game, source, gpu) as (root, cmd, env, warmup, controls):
+    with prepared(out, game, source, gpu, lead=lead, demo=demo) as (root, cmd, env, warmup, controls):
         log = out / 'unity.log'
+        if game.startswith('unity-') and (record or demo):
+            if 'button' not in controls:
+                raise ValueError('Recording and interval selection require discovered movement controls')
+            if not controls['button'] and any(k & 16 for k in [*lead, *(demo or [])]):
+                raise ValueError('No action button detected in this game')
+            if demo:
+                warmup += ',' + buttons(lead) + buttons(demo)
+            if record:
+                controls['ticks'] = 5400
         if lead:
             (root / 'prefix.bin').write_bytes(b''.join(axes(buttons(lead))))
-        live = dict(env, LD_PRELOAD=root / 'libcheckpoint.so', CUT_WARMUP=','.join([warmup, *extra_warmups]))
+        retries = [buttons(lead) + route for route in extra_warmups]
+        live = dict(env, LD_PRELOAD=root / 'libcheckpoint.so', CUT_WARMUP=','.join([warmup, *retries]))
         if record:
             live['CUT_RECORD'] = '1'
         with subprocess.Popen(cmd, cwd=root, env=live, stdin=record, stdout=subprocess.DEVNULL) as p:
@@ -534,15 +615,26 @@ def checkpoint(out, game, source, lead=(), demo=None, record=None, gpu=False, ex
                 stage.update(controls)
                 if 'button' in controls:
                     stage['layout'] = json.loads((root / 'layout.json').read_bytes())
+                    subject = stage.pop('subject')
+                    if demo or record:
+                        distances = [math.dist(subject, [p[k] for k in 'xyz']) for p in stage['bodies']]
+                        if distances.count(min(distances)) != 1:
+                            raise ValueError('Ambiguous controlled body at the opening checkpoint')
+                        stage['player'] = distances.index(min(distances))
                 words = len(stage['frame']) - 2
                 if demo:
                     stage['origin'] = len(lead)
                     stage['demo'] = demo
+                    if 'button' in controls:
+                        # Private authoring data for --graphics-only, never
+                        # required to start the interval in the browser.
+                        stage['lead'] = lead
+                        stage['ticks'] = len(demo)
                 if lead:
                     if game in ('bowling', 'rocket'):
                         stage['initial'] = stage['frame']
                     for i, page in enumerate(window.preroll(root, len(lead))):
-                        if finished('native' if game == 'dont-fall' else game, page):
+                        if finished('native' if game == 'dont-fall' else game, page[:(words+2)*4]):
                             raise ValueError(f'Game ended before the cut at frame {i+1}')
                     stage['frame'] = struct.unpack_from(f'<{words+2}f', page)
                 (out / 'stage.json').write_text(json.dumps(stage))
@@ -553,7 +645,7 @@ def checkpoint(out, game, source, lead=(), demo=None, record=None, gpu=False, ex
 
 
 def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, source=None, interval=None, gpu=False,
-            extra_warmups=()):
+            extra_warmups=(), quick=False):
     discover = game.startswith('unity-')
     spec = {} if discover else json.loads((SRC / f'{game}.json').read_text())
     shots = {}
@@ -572,9 +664,10 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
         shots = steering_seeds(spec['ticks'], 62, 8, [(0, 1), (0, 3), (0, 5), (17, 2), (55, 4), (70, 10), (90, 20)])
     lead, demo, observations = [], None, None
     if interval:
-        routes = {k: [ord(c)-48 for c in v] for k, v in (shots or ROUTES).items()}
+        available = movement_seeds(min(5400, int(interval[2])), True) if discover else shots or ROUTES
+        routes = {k: [ord(c)-48 for c in v] for k, v in available.items()}
         lead, demo, observations = window.select(interval, name, routes)
-        if len(lead) + len(demo) > spec.get('ticks', TICKS):
+        if not discover and len(lead) + len(demo) > spec.get('ticks', TICKS):
             raise ValueError('Selection exceeds the warmed Unity run')
     log = out / 'unity.log'
     with checkpoint(out, game, source, lead, demo, gpu=gpu, extra_warmups=extra_warmups) as (p, root, cmd, env, words):
@@ -588,7 +681,7 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
         entry = [int(v, 16) for v in (root / 'entry').read_text().split()]
         worker = parked_worker(p.pid, 'Job.worker 0')
         trace, references = lift(out, p.pid, entry, worker, name, shots, words if shots or port or demo else 0,
-                                 on_demand, len(lead), demo)
+                                 on_demand, len(lead), demo, quick)
         if game == 'rocket' and not demo:
             # A long hold can finish before the cut's time limit. Only
             # offer takeovers up to the actual landing in the demo.
@@ -610,7 +703,7 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
                     if not json.loads(subprocess.check_output(command, input=json.dumps([prefix]).encode())):
                         return None
                     route = prefix.ljust(ticks, '0')
-                    pages, reads, sizes, states = train(mem.fileno(), entry, worker, route, words, name)
+                    pages, reads, sizes, states, _ = train(mem.fileno(), entry, worker, route, words, name)
                     return pages, reads, sizes, dict(keys=route[:len(states)], states=states)
 
                 keys = b'04' if game == 'rocket' else bytes(range(48, 52 if shots else 64))
@@ -651,12 +744,13 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
 
 def cut(out, game, gpu=False):
     stage = json.loads((out / 'stage.json').read_text())
+    stage.pop('lead', None)
     if game.startswith('unity-') or game in ('bowling', 'rocket'):
         ticks = stage.pop('ticks') if game.startswith('unity-') else json.loads((SRC / f'{game}.json').read_text())['ticks']
-        data = dict(game=game, ticks=ticks, stage=stage, demo=[0]*ticks,
+        data = dict(game=game, ticks=ticks, stage=stage, demo=stage.pop('demo', [0]*ticks),
                     snapshot=dict(tick=0, inputs=[], dt=.02))
         vector = 'layout' in stage
-        if vector:
+        if vector and 'player' not in stage:
             refs = json.loads((out / 'references.json').read_bytes())
             # Actor order can change on scene reload. Identify the controlled
             # body in this checkpoint rather than trusting the scout's index.
@@ -675,6 +769,7 @@ def cut(out, game, gpu=False):
                 raise ValueError('No controllable body in the lifted interval')
             stage['player'] = actor
             data['demo'] = [ord(k)-48 for k in refs[route]['keys']]
+        if vector:
             if not gpu:
                 return data
             if not stage.get('view'):
@@ -692,7 +787,7 @@ def cut(out, game, gpu=False):
             if 'keys' in stage and reversed_keys:
                 stage['reversed'] = True
         else:
-            # Instance IDs change between launches. Match bodies before preroll.
+            # Only the pinned cuts use graphics from before the lead-in.
             initial = stage.pop('initial', stage['frame'])
             count = len(stage['bodies']) if 'bodies' in stage else 1
             positions = [initial[2+12*i:5+12*i] for i in range(count)]
@@ -769,7 +864,8 @@ def desktop(stack, source, prefix, game):
         page = channel.recv(4096)
         if len(page) != 4096 or struct.unpack_from('<4f', page, (words-2)*4) != (index+1,)*4:
             raise ValueError(f'Incomplete Unity frame {index+1}')
-        return page[:(words+2)*4], finished(data['game'], page)
+        frame = page[:(words+2)*4]
+        return frame, finished(data['game'], frame)
 
     return data, advance
 
@@ -788,6 +884,7 @@ if __name__ == '__main__':
     parser.add_argument('--source', type=Path, help='installed player directory or original release archive')
     parser.add_argument('--out', type=Path, help='private build directory')
     parser.add_argument('--window', nargs=3, metavar=('ROUTE', 'START', 'END'), help='trace just this interval')
+    parser.add_argument('--quick', action='store_true', help='use a smaller takeover corpus for interval development')
     parser.add_argument('--pair', action='store_true', help='include the other built native Unity cut')
     parser.add_argument('--graphics-only', action='store_true', help='refresh a built Unity 6 cut without retraining')
     graphics = parser.add_mutually_exclusive_group()
@@ -809,8 +906,8 @@ if __name__ == '__main__':
     if args.discover is not None:
         if not re.fullmatch('[0-9a-f]{64}', args.discover) or not args.source or not args.source.is_dir():
             parser.error('--discover requires the trusted installation SHA256 and --source DIRECTORY')
-        if args.pair or args.gpu == 'memory' or args.serve or args.window:
-            parser.error('--discover needs a complete offline cut; pair it with scripts/scene.py')
+        if args.pair or args.gpu == 'memory' or args.serve:
+            parser.error('--discover needs an offline cut; pair it with scripts/scene.py')
         game = 'unity-' + args.discover
     elif args.gpu and (game != 'bowling' or args.gpu == 'measure'):
         parser.error('--gpu requires Bowling or discovery; --measure requires discovery; --memory-poses requires Bowling')
@@ -831,19 +928,26 @@ if __name__ == '__main__':
             parser.error('--graphics-only needs a built Unity 6 cut without --serve or --window')
         if json.loads((out / 'cut.json').read_bytes())['game'] != game:
             parser.error('The built cut belongs to another game')
-        if args.discover and 'layout' in json.loads((out / 'stage.json').read_bytes()) and not args.gpu:
+        stage = json.loads((out / 'stage.json').read_bytes())
+        if args.discover and 'layout' in stage and not args.gpu:
             parser.error('For a movement cut choose --gpu or --measure with --graphics-only')
-        if game == 'bowling' and ('bodies' not in json.loads((out / 'stage.json').read_bytes())) != (args.gpu == 'memory'):
+        if game == 'bowling' and ('bodies' not in stage) != (args.gpu == 'memory'):
             parser.error('Changing --memory-poses requires rebuilding the simulation')
-        with prepared(out, game, args.source, args.gpu):
+        with prepared(out, game, args.source, args.gpu, lead=stage.get('lead', ()), demo=stage.get('demo')):
             bundle(out, game, args.pair, args.gpu)
     else:
-        try:
-            capture(out, game, args.serve, args.pair, args.on_demand, args.source, args.window, args.gpu)
-        except ColdRoutes as cold:
-            # The lifter decodes the frozen code pages, not code Mono
-            # generates during a trace. Warm the misses in the real player
-            # once, then rebuild and recheck everything at the new addresses.
-            print(f'Restarting with {len(cold.args)} extra warmup routes', flush=True)
-            capture(out, game, source=args.source, gpu=args.gpu, extra_warmups=cold.args)
+        warmups = []
+        for attempt in range(5):
+            try:
+                capture(out, game, args.serve, args.pair, args.on_demand, args.source, args.window, args.gpu, warmups, args.quick)
+                break
+            except ColdRoutes as cold:
+                # The lifter decodes the frozen pages. Warm newly generated
+                # code in the real player, then recheck every route against
+                # the new addresses. Bound both restarts and scene reloads.
+                extra = [route for route in cold.args if route not in warmups]
+                if not extra or attempt == 4 or len(warmups) + len(extra) > 18:
+                    raise ValueError('Managed code still changed after warming the input routes') from None
+                warmups.extend(extra)
+                print(f'Restarting with {len(warmups)} extra warmup routes', flush=True)
         bundle(out, game, args.pair, args.gpu)

@@ -165,12 +165,25 @@ class Instrument {
     // axes and unrelated controls alone. Pass the reading component instead
     // of the literal so the probe can discover the controlled body at runtime.
     static void NativeInputs(ModuleDefinition original, Dictionary<string, MethodReference> hooks, MethodDefinition reader) {
+        var files = new Dictionary<string, string> {
+            {"System.Boolean System.IO.File::Exists(System.String)", "FileExists"},
+            {"System.String System.IO.File::ReadAllText(System.String)", "ReadText"},
+            {"System.Void System.IO.File::WriteAllText(System.String,System.String)", "WriteText"},
+            {"System.Void System.IO.File::Move(System.String,System.String)", "MoveFile"},
+            {"System.Void System.IO.File::Replace(System.String,System.String,System.String)", "ReplaceFile"},
+            {"System.IO.DirectoryInfo System.IO.Directory::CreateDirectory(System.String)", "CreateDir"}
+        };
         foreach (var type in original.GetTypes()) {
             foreach (var method in type.Methods.Where(m => m.HasBody)) {
                 var il = method.Body.GetILProcessor();
                 foreach (var op in method.Body.Instructions.ToArray()) {
                     var call = op.Operand as MethodReference;
                     if (call == null) continue;
+                    if (reader != null && op.OpCode == OpCodes.Call && files.TryGetValue(call.FullName, out var file) &&
+                        (file != "CreateDir" || op.Next?.OpCode == OpCodes.Pop)) {
+                        op.Operand = hooks[file];
+                        continue;
+                    }
                     if (reader != null && call.FullName == "System.Void UnityEngine.SceneManagement.SceneManager::LoadScene(System.Int32)") {
                         op.Operand = hooks["LoadLevel"];
                         continue;

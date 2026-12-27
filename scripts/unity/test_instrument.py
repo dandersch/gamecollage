@@ -101,6 +101,10 @@ class DiscoveryTest(unittest.TestCase):
                 }
                 public static class Probe {
                     static UnityEngine.Object reader;
+                    static string saved;
+                    public static void WriteText(string path, string value) { saved = value; }
+                    public static string ReadText(string path) { return saved; }
+                    public static System.IO.DirectoryInfo CreateDir(string path) { return null; }
                     public static void Begin() { reader = null; }
                     public static void Watch(UnityEngine.Object component) { reader = component; }
                     public static void DestroyObject(UnityEngine.Object obj) { if (obj == reader) System.Console.Write(" end"); }
@@ -140,6 +144,10 @@ class DiscoveryTest(unittest.TestCase):
                         player.Start(); player.FixedUpdate();
                         Object.Destroy(new Behaviour()); Object.Destroy(player);
                         UnityEngine.SceneManagement.SceneManager.LoadScene(3);
+                        System.IO.Directory.CreateDirectory("virtual");
+                        System.IO.File.WriteAllText("virtual/score", "42");
+                        System.Console.Write(" " + System.IO.File.ReadAllText("virtual/score"));
+                        System.Console.Write(" " + System.IO.Directory.CreateDirectory("actual").Name);
                     }
                     #endif
                 }''')
@@ -153,7 +161,8 @@ class DiscoveryTest(unittest.TestCase):
                     subprocess.run([*build, '-define:' + mode.upper(), '-out:Pilot.exe'], cwd=root, check=True, capture_output=True)
                     subprocess.run(command, cwd=root, check=True, capture_output=True)
                     self.assertEqual((root / 'movement').read_text().splitlines()[:2], ['Pilot.exe', mode])
-                    self.assertEqual(subprocess.check_output(['mono', 'out/Pilot.exe'], cwd=root), b'-2,3 end level 3')
+                    self.assertEqual(subprocess.check_output(['mono', 'out/Pilot.exe'], cwd=root), b'-2,3 end level 3 42 actual')
+                    self.assertFalse((root / 'virtual').exists())
             subprocess.run([*build, '-target:library', '-out:Other.dll'], cwd=root, check=True)
             failed = subprocess.run(command, cwd=root, capture_output=True, text=True)
             self.assertNotEqual(failed.returncode, 0)

@@ -80,6 +80,8 @@ public static partial class Probe {
     class World : MonoBehaviour {
         readonly int start = int.Parse(Environment.GetEnvironmentVariable("CUT_FRAME")) - 1;
         readonly int followTicks = int.Parse(Environment.GetEnvironmentVariable("CUT_WORLD"));
+        readonly int lead = int.Parse(Environment.GetEnvironmentVariable("CUT_LEAD") ?? "0");
+        readonly string tape = Environment.GetEnvironmentVariable("CUT_TAPE");
         readonly string samples = Environment.GetEnvironmentVariable("CUT_GPU");
         readonly bool measure = Environment.GetEnvironmentVariable("CUT_SUMMARY") != null;
         readonly SceneData scene = new SceneData();
@@ -354,6 +356,10 @@ public static partial class Probe {
 
         void LateUpdate() {
             int tick = ++frame - start;
+            // Replay the author's inputs before sampling the selected view.
+            // LateUpdate supplies the following frame's controls.
+            ReadKeys(tape, tick);
+            tick -= lead;
             if (tick < 0) return;
             try {
                 // Reference pixels stay outside the cut. Reserve a later view

@@ -321,17 +321,17 @@ function native(offset = 0) {
   const file = new URL(`../../.cache/unity/${scene}/references.json`, import.meta.url);
   const path = process.argv[3 + games.indexOf(scene)] || fileURLToPath(file);
   const refs = JSON.parse(readFileSync(path));
-  const vector = !!refs.neutral;
-  const lane = scene === 'bowling' || (discovered && !vector);
-  const {rigid, gpu, world, measured} = JSON.parse(browser('eval', `(() => {
+  const {rigid, gpu, world, measured, vector} = JSON.parse(browser('eval', `(() => {
     const c = [JSON.parse(document.querySelector('#data').textContent)].flat().find(c => c.game === sceneState.scene);
-    return {rigid:!!c.stage.rigid, gpu:!!c.gpu, world:!!c.world, measured:!!c.world?.measured};
+    return {rigid:!!c.stage.rigid, gpu:!!c.gpu, world:!!c.world, measured:!!c.world?.measured, vector:!!c.stage.layout};
   })()`));
-  if (!offset && !refs.clip && (lane || rocket || (vector && (gpu || world)))) {
+  const lane = scene === 'bowling' || (discovered && !vector);
+  if (!offset && ((!refs.clip && (lane || rocket)) || (vector && (gpu || world)))) {
     const before = state();
     const render = (ticks = 0, mask = 0) => JSON.parse(browser('eval', `(() => {
       const game = openCut();
-      for (let i = 0; i < ${ticks}; i++) game.step(${mask});
+      const keys = ${JSON.stringify(refs.clip?.keys.slice(0, ticks) ?? '')};
+      for (let i = 0; i < ${ticks}; i++) game.step(keys ? keys.charCodeAt(i) - 48 : ${mask});
       return game.render(640,400);
     })()`));
     const original = render();
@@ -339,7 +339,7 @@ function native(offset = 0) {
       compareImage(scene, original, join(dirname(path), 'camera.png'), gpu ? [2, 3] : undefined);
       // This second view was never used for binding. A recording indexed
       // by time could match it and still ignore input (checked below).
-      const approach = render(vector ? Math.min(70, refs.neutral.keys.length - 1) : 70);
+      const approach = render(vector ? Math.min(70, (refs.clip ?? refs.neutral).keys.length - 1) : 70);
       if (gpu || vector) compareImage('approach', approach, join(dirname(path), 'approach.png'), gpu ? [6, 8] : undefined);
       if (!vector) assert.ok(approach !== render(70, rocket ? 4 : 1), 'Different moves must change the same frame');
     }
@@ -371,7 +371,7 @@ function native(offset = 0) {
       }
       return {rows, wakes:game.wakes.value - previous, over:!!game.state.over};
     })()`));
-    if (vector) assert.ok(over, `${name}: expected a clip boundary`);
+    if (vector && (!refs.clip || name === 'clip')) assert.ok(over, `${name}: expected a clip boundary`);
     assert.equal(rows.length, states.length - offset, name);
     rows.forEach((row, i) => assert.deepEqual(row, states[offset+i], `${name} tick ${offset+i}`));
     assert.ok(wakes > 0, `${name}: worker never ran`);
@@ -380,7 +380,7 @@ function native(offset = 0) {
   }
   assert.ok(steps > 0);
   console.log(`native Unity from ${offset}: ${steps} exact browser steps, ${handoffs} completed worker handoffs`);
-  if (vector) {
+  if (vector && !refs.clip) {
     // The selected actor need not be the first rigid body. Exercise the
     // physical key handler, then save a neutral prefix for branching.
     const {stage} = JSON.parse(readFileSync(join(dirname(path), 'cut.json')));
@@ -425,6 +425,13 @@ function native(offset = 0) {
     assert.equal(state().tick, ticks);
     browser('click', '#seek');
     assert.ok(state().tick > 0 && state().tick < ticks);
+    if (vector) {
+      const {stage} = JSON.parse(readFileSync(join(dirname(path), 'cut.json')));
+      const {position, tick} = state();
+      const row = new Float32Array(new Uint32Array(refs.clip.states[tick-1]).buffer);
+      const at = 12 * stage.player;
+      assert.deepEqual(new Float32Array(Object.values(position)), row.slice(at, at+3));
+    }
     return;
   }
   if (rocket) {

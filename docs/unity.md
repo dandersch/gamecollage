@@ -384,8 +384,8 @@ another body farther than the player, so this is a heuristic. The view
 doesn't reproduce the original art, UI, later spawns or changes to static
 geometry. The game's code still handles contacts, pickups and movement.
 
-These are short clips. Capture starts ten ticks into polling and runs for
-up to 100 ticks (two seconds). A request to destroy the input reader or
+By default capture starts ten ticks into polling and runs for up to 100
+ticks (two seconds). A request to destroy the input reader or
 load a numbered scene ends the cut before the transition. For example,
 holding forward in Roll-a-Ball ends at tick 54. At most 76 rigid bodies
 fit in the current exchange page.
@@ -393,11 +393,41 @@ fit in the current exchange page.
 The builder warms the real player with the movement controls, then tests
 120 additional input sequences in strict Wasm. It retraces misses. If a
 traced move still fails, Mono may have compiled a new callback after the
-checkpoint. The builder warms those moves on desktop and starts over once.
+checkpoint. The builder detects changes to executed code and warms those
+moves on desktop before retracing, with at most four restarts.
 It checks the new module against x86 traces, including up to eight held-out
 routes, and compares a mixed-input route with the resumed desktop player.
 New inputs can still reach uncovered paths. The browser verifier compares
 the raw observation words before trying the controls and offline saves.
+
+#### Cut a later movement interval
+
+Pass `--window forward 390 645` to `native.py --discover ...` to hold
+forward on the desktop for 390 ticks, then lift just the next 255 ticks.
+Or replace `forward` with a [recording](scenes.md#record-your-own-clips).
+These are half-open intervals measured from the first controllable tick
+of the default cut. The recording limit is 5,400 ticks (108 seconds),
+not a guarantee that a game can be lifted for that long. The keyboard
+launch path below still needs a complete throw.
+
+Unity plays the lead-in before stopping its threads. A separate graphics
+run replays the same inputs before capturing the camera and visible scene.
+The private `stage.json` keeps the lead-in for `--graphics-only`. The
+offline file starts at the selected checkpoint with no earlier inputs.
+The selection must match the recording's observation digest when supplied,
+including audio cues, body poses, camera and phase counts.
+
+The tracer shares x86 checkpoints along the demonstrated route and probes
+alternate moves on private copies of memory. It compares the probes with
+the stripped Wasm module, then checks that the marked inputs agree with
+the resumed player. `--quick` reduces coverage, not these comparisons.
+Games can still diverge across launches, especially during contact.
+
+Discovery runs with an empty profile. For simple saves under Unity's
+`persistentDataPath`, the instrumenter redirects `File.Exists`, text
+reads and writes, moves and replacements into guest memory. Warmups reset
+that state and PlayerPrefs. This doesn't implement arbitrary file access,
+streaming, cloud saves or level changes. Only run trusted installations.
 
 #### Choose graphics for movement cuts
 
@@ -422,7 +452,8 @@ Unity Lab's four cars use 20 parts across 80 uniform block locations. If
 only some parts match, the builder uses the mesh view for the whole scene.
 Ambiguous body positions stop the build.
 
-The verifier compares the opening and a later neutral frame with desktop
+The verifier compares the opening and a later frame (neutral by default,
+the selected inputs for an interval) with desktop
 pixels for `--gpu`. At tick 70 the mean absolute RGB errors on a 0–255
 scale were 0.63 for Unity Minigames, 1.30 for Unity Lab and 9.86 for
 RocketSlam. `--measure` skips desktop screenshots. All five checks also
