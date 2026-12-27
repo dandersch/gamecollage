@@ -99,6 +99,7 @@ class Trace:
         self.origin = origin
         self.regs = [0] * 16 + [fs]
         self.pages, self.reads, self.sizes = {}, {}, {}
+        self.changed_code = None
 
     def merge(self, pages, reads, sizes):
         """Union reads from alternate executions of the same stopped process."""
@@ -218,10 +219,28 @@ class Trace:
                 if mask:
                     self.reads[page] = self.reads.get(page, 0) | mask
                 if record.count(0, PAGE) != PAGE * 2:
+                    # A lazy JIT can fill an empty code page or patch a call
+                    # target. Only compare executed bytes: a writable data
+                    # slot next to a function is not self-modifying code.
+                    live = cpu.mem_read(page, PAGE)
+                    before = self.pages[page]
                     for off, size in enumerate(memoryview(record)[PAGE:].cast('H')):
                         if size > PAGE:
                             raise ValueError(f'Cannot decode block at {page+off:#x}')
                         if size:
+                            if off + size > len(before):
+                                before += self.pages[page + PAGE]
+                                live += cpu.mem_read(page + PAGE, PAGE)
+                            if live[off:off+size] != before[off:off+size]:
+                                # Mono also patches a call's displacement
+                                # after resolving it. The original thunk is
+                                # executable and was itself traced. A newly
+                                # generated method has no such original.
+                                old = before[off:off+size]
+                                last = list(Decoder(64, old, ip=page+off))[-1]
+                                if not (last.flow_control == Flow.CALL and last.len == 5 and
+                                        old[:-4] == live[off:off+size-4]):
+                                    self.changed_code = page + off
                             self.sizes[page+off] = max(size, self.sizes.get(page+off, 0))
 
     def decode(self):

@@ -14,6 +14,19 @@ from record import read_image
 
 class CodeSliceTest(unittest.TestCase):
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
+    def test_generated_code_distinguished_from_neighboring_data(self):
+        from sparse import Trace
+        entry, target = 0x40000000, 0x40002ffe
+        # Write a constant into a mov spanning two pages, then execute it.
+        # Moving the write past ret changes only adjacent data instead.
+        for delta in (1, 6):
+            code = b'\x48\xb8' + struct.pack('<Q', target) + b'\xc7\x40' + bytes([delta]) + b'\x34\x12\0\0\xff\xe0'
+            pages = {entry: code, target-4094: bytes(4094) + b'\xb8\0', target+2: b'\0\0\0\xc3'}
+            trace = Trace(entry, 0, 0x1f80, lambda page: pages[page].ljust(PAGE, b'\0'))
+            list(trace.train([bytes(4)]))
+            self.assertEqual(trace.changed_code, target if delta == 1 else None)
+
+    @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
     def test_lift_disjoint_code_and_data_with_matching_low_bits(self):
         from sparse import Trace
         entry, helper, counter = 0x40000000, 0x7f0040000000, 0x7f0140000000
