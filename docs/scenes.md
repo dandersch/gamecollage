@@ -357,12 +357,19 @@ engine, script interpreter, Jolt physics and worker paths into Wasm. The two
 threads take turns in one memory. A 60 Hz frame covers two physics steps
 on the rooftop and one in the other Godot examples.
 
-The [builder](../scripts/godot/build.py) probes alternate inputs against
-the original memory pages, traces missing paths on x86 and retains the
-initial bytes those runs read. It compares the stripped module with the
-full-page survey. Separate controls compare observations with emulated
-x86 and the chosen run on the resumed desktop CPU. These
-checks do not prove every input is covered. A new path can still hit a
+Godot and marked Unity cuts [probe alternate inputs](../scripts/native/survey.py)
+in Wasm against private copies of the original pages. When an input
+reaches uncompiled code or a missing page, the compiler replays up to
+**before** that frame. It transfers both threads' registers, the scratch
+stack and changed pages back to the x86 emulator. It traces up to 24
+frames per new address and checks those observations on the next pass.
+This avoids tracing hundreds of already covered frames at each miss.
+
+The builder retains the initial bytes the runs read and compares the
+stripped module with the full-page survey. Separate controls compare
+observations with emulated x86 from the start of the cut and the chosen
+run with the desktop CPU. These checks do not prove every input is
+covered. A new path can still hit a
 missing block or depend on an unobserved byte. Capture, input mapping,
 visibility and rendering still need engine or game knowledge.
 

@@ -2,6 +2,22 @@
 // guest loads. Compare the resulting poses with the stripped player later.
 import {createHash} from 'node:crypto';
 import {readFileSync, writeFileSync} from 'node:fs';
+import {deflateSync} from 'node:zlib';
+
+// At a frame boundary the main thread has returned and the worker is
+// parked. The x86 tracer needs both register sets, its scratch stack and
+// only the pages which differ from the private starting image.
+function bookmark(guest, initial, {stack, registers}) {
+  const {memory, image, io} = guest;
+  const saved = prefix => registers.map(name => String(guest[prefix+name].value));
+  const compress = bytes => deflateSync(bytes, {level:1}).toString('base64');
+  const dirty = {};
+  for (let i = 0; i < initial.length; i += 4096) {
+    const page = Buffer.from(memory.buffer, image.value+i, 4096);
+    if (!page.equals(initial.subarray(i, i+4096))) dirty[i/4096] = compress(page);
+  }
+  return [saved(''), saved('saved_'), compress(Buffer.from(memory.buffer, stack, io.value+4096-stack)), dirty];
+}
 
 export function probe(module, start, finished, pages, mask) {
   const initial = pages && readFileSync(pages);
@@ -15,13 +31,14 @@ export function probe(module, start, finished, pages, mask) {
     loads = new Uint32Array(memory.buffer, reads.value, used.length);
   }
   const batch = JSON.parse(readFileSync(0));
-  const {routes = batch, demo} = batch;
+  const {routes = batch, demo, save, verify} = batch;
+  const marks = [];
   // Walk a known-good run once. Fork a fresh guest (including the read
   // mask and parked worker) wherever the player's buttons diverge.
-  const cases = routes.map(keys => {
+  const cases = routes.map((keys, index) => {
     let offset = 0;
     while (demo && offset < keys.length && keys[offset] === demo[offset]) offset++;
-    return {keys, offset:offset < 45 ? 0 : offset};
+    return {keys, index, offset:offset < 45 ? 0 : offset};
   }).sort((a,b) => a.offset - b.offset);
   let steps = 0, shared, tick = 0;
   function fork(guest) {
@@ -32,7 +49,7 @@ export function probe(module, start, finished, pages, mask) {
     }
     if (initial) loads = new Uint32Array(guest.memory.buffer, guest.reads.value, used.length);
   }
-  for (const {keys, offset} of cases) {
+  for (const {keys, index, offset} of cases) {
     if (offset) shared ??= start(module, initial ? prepare : undefined);
     while (tick < offset) {
       const frame = shared(demo[tick++]);
@@ -42,20 +59,26 @@ export function probe(module, start, finished, pages, mask) {
     }
     const advance = start(module, offset ? fork : initial ? prepare : undefined, offset);
     let i = offset;
+    const expected = verify?.[index];
     try {
       for (; i < keys.length; i++) {
         const frame = advance(keys[i]);
         if (!frame.every(Number.isFinite)) throw Error(`Invalid pose at ${i}`);
+        if (expected?.[i] && Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength).toString('base64') !== expected[i])
+          throw Error(`Resumed x86 disagrees with Wasm at frame ${i}`);
         digest.update(frame);
         steps++;
         if (finished(frame)) break;
       }
+      if (expected && Object.keys(expected).some(tick => tick > i || tick < offset))
+        throw Error('Wasm skipped a frame traced on x86');
     } catch (e) {
       if (!(e instanceof RangeError)) throw e;
       missing.push([e.message, i, keys]);
     }
-    if (initial) for (let j = 0; j < used.length; j++) used[j] |= loads[j];
+    if (save) marks[index] = bookmark(advance.guest, initial, save);
+    else if (initial) for (let j = 0; j < used.length; j++) used[j] |= loads[j];
   }
-  if (initial) writeFileSync(mask, used);
-  console.log(JSON.stringify({missing, steps, digest:digest.digest('hex')}));
+  if (initial && !save) writeFileSync(mask, used);
+  console.log(JSON.stringify({missing, steps, marks, digest:digest.digest('hex')}));
 }

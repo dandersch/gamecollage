@@ -74,13 +74,23 @@ def branches(game, demo, quick=False, *, action=True):
             checks.append(demo[:at] + [key] * span)
             checks.append(demo[:at] + [key] + demo[at+1:at+span])
     rng = random.Random(135)
-    for i in range(24 if quick else 192):
-        keys = demo[:rng.randrange(ticks)] if i % 2 else []
+    for i in range(24 if quick else 960):
+        # Keep the short, erratic probes. Also sample longer holds after
+        # a takeover: even on identical code paths, different contacts
+        # can read different elements of the simulation's data structures.
+        sustained = i >= 192
+        branch = i % 3 if sustained else i % 2
+        keys = demo[:rng.randrange(ticks)] if branch else []
         end = min(ticks, len(keys) + (180 if quick else 300))
         while len(keys) < end:
             key = rng.choice(buttons)
             if (game == 'blaster' or game.startswith('world-')) and i % 3:
                 key |= (rng.randint(-50, 50) & 4095) << 8 | (rng.randint(-25, 25) & 4095) << 20
-            keys.extend([key] * rng.randint(1, 4 if i % 4 == 0 else 35))
+            if sustained:
+                keys.append(key)
+                held = key if game.startswith('unity-') else key & ~(16 | 64)
+                keys.extend([held] * rng.randint(2, 47))
+            else:
+                keys.extend([key] * rng.randint(1, 4 if i % 4 == 0 else 35))
         checks.append(keys[:end])
     return seeds, [list(k) for k in dict.fromkeys(map(tuple, checks))]

@@ -1,5 +1,6 @@
 """Discover initial reads on alternate inputs without retracing covered code."""
 import argparse
+from base64 import b64decode, b64encode
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -9,7 +10,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 
-def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=()):
+def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(), frontier=None, verify=None):
     # Keep even the instrumented build away from the site directory. Only
     # the authoring checks see full pages, never a browser or a download.
     with TemporaryDirectory() as tmp:
@@ -22,21 +23,84 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(
                     image.write(trace.pages[addr])
         count = min(len(routes), workers)
 
-        def run(i):
+        def run(i, prefixes=None):
             command = ['node', check, wasm, 'probe', *setup]
             if trace is not None:
                 command.extend([root / 'image', root / str(i)])
-            cases = routes[i::count]
-            batch = json.dumps(dict(routes=cases, demo=demo) if demo else cases).encode()
-            return json.loads(subprocess.check_output(command, input=batch))
+            cases = (routes if prefixes is None else prefixes)[i::count]
+            batch = dict(routes=cases, demo=demo)
+            if prefixes is not None:
+                from sparse import SAVED, STACK
+                batch['save'] = dict(stack=STACK, registers=list(SAVED))
+            elif verify:
+                batch['verify'] = [verify.get(tuple(keys)) for keys in cases]
+            return json.loads(subprocess.check_output(command, input=json.dumps(batch).encode()))
 
         with ThreadPoolExecutor(count) as pool:
             results = list(pool.map(run, range(count)))
+            missing = [case for r in results for case in r['missing']]
+            if frontier is not None and missing:
+                # A trapping step may already have made writes. Replay just
+                # the known-good prefix, once per distinct missing address.
+                retry = {}
+                for reason, tick, keys in sorted(missing, key=lambda m: m[1]):
+                    retry.setdefault(reason, (tick, keys))
+                selected = list(retry.values())
+                prefixes = [keys[:tick] for tick, keys in selected]
+                pages = sorted(trace.pages)
+                jobs = [pool.submit(run, i, prefixes) for i in range(min(count, len(prefixes)))]
+                for i, job in enumerate(jobs):
+                    result = job.result()
+                    if result['missing']:
+                        raise ValueError('A known-good Wasm prefix failed during replay')
+                    for case, mark in zip(selected[i::count], result['marks'], strict=True):
+                        active, parked, stack, changed = mark
+                        dirty = {pages[int(index)]: b64decode(data) for index, data in changed.items()}
+                        frontier.append((*case, (list(map(int, active)), list(map(int, parked)), b64decode(stack), dirty)))
         if trace is not None:
             for i in range(count):
                 trace.collect_reads((root / str(i)).read_bytes())
-    return (sum(r['steps'] for r in results), [r['digest'] for r in results],
-            [case for r in results for case in r['missing']])
+    return sum(r['steps'] for r in results), [r['digest'] for r in results], missing
+
+
+class Stalled(ValueError):
+    """A route still trapped in a frame already traced on x86."""
+
+
+def expand(check, trace, routes, demo, submit, observations, setup=()):
+    # Use Wasm for covered prefixes and return to x86 only at a novel
+    # edge. Never use a partially executed trapping frame as a checkpoint.
+    # Resolve common misses before sending a large corpus down the same
+    # cold paths. Always finish with every route on one identical image.
+    pending = random.Random(17).sample(routes, 96) if len(routes) > 192 else routes
+    verify = {}
+    for _ in range(24):
+        frontier = []
+        report = probe(check, pending, trace=trace, demo=demo, setup=setup, frontier=frontier, verify=verify)
+        steps, _, missing = report
+        print(f'{steps} frames, {len(missing)}/{len(pending)} routes need x86 expansion', flush=True)
+        if not missing:
+            if pending is routes:
+                return report
+            pending = routes
+            continue
+        stalled = [keys for _, tick, keys in missing if tick in verify.get(tuple(keys), {})]
+        if stalled:
+            raise Stalled(*stalled)
+        jobs = [(keys, tick, submit(keys[:tick+24], tick, mark)) for tick, keys, mark in frontier]
+        count = 0
+        for keys, tick, job in jobs:
+            pages, reads, sizes, frames, _ = job.result()
+            trace.merge(pages, reads, sizes)
+            # Check the newly translated suffix when retrying. The prefix
+            # came from Wasm, so don't count it as an independent x86 run.
+            expected = verify.setdefault(tuple(keys), {})
+            for i, frame in enumerate(observations(keys[tick:], frames), tick):
+                expected[i] = b64encode(frame).decode()
+                count += 1
+        print(f'Resumed x86 at {len(jobs)} edges for {count} frames', flush=True)
+        pending = [keys for _, _, keys in missing]
+    raise ValueError('Coverage did not converge')
 
 
 if __name__ == '__main__':

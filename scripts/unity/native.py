@@ -54,6 +54,11 @@ def axes(route):
         yield struct.pack('<ff', (k & 1) - (k >> 1 & 1) + (k & 16) // 4, (k >> 2 & 1) - (k >> 3 & 1))
 
 
+def frames(keys, states):
+    for data, row in zip(axes(buttons(keys)), states):
+        yield data + struct.pack(f'<{len(row)}I', *row)
+
+
 def finished(game, frame):
     if game == 'rocket':
         return struct.unpack_from('<f', frame, 18*4)[0] >= 2  # Success or Failure, not Settling
@@ -164,7 +169,6 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
     wasm = out / 'step.wasm'
     names = {route: name for name, route in shots.items()}
     references = {}
-    bookmarks = {}
     tape = buttons(demo) if demo else ''
     if demo:
         seeds, probes = window.branches(game, demo, quick, action='action-neutral' in shots)
@@ -212,9 +216,6 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
                           for turn in range(115, 191) for roll in '048')
     probe = ['node', SRC / 'native-check.mjs', wasm, game]
     failures = []
-    if demo:
-        setup = [game, str(words + 2)]
-        pending = probes
     # Only the parent opens its own stopped child's memory. Forked workers
     # inherit the read-only descriptor and pread individual faulted pages.
     with open(fd if fd is not None else f'/proc/{pid}/mem', 'rb') as mem, ProcessPoolExecutor(
@@ -222,31 +223,22 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
         run = partial(train, mem.fileno(), entry, worker, initial=initial)
         for _ in range(24):
             cold = []
-            jobs = {}
-            for route in routes:
-                at, mark = window.fork(bookmarks, tape, route)
-                save = range(90, len(tape), 90) if route == tape else ()
-                job = pool.submit(run, route, words, game, at, mark, save)
-                jobs[job] = route, at
+            jobs = {pool.submit(run, route, words, game): route for route in routes}
             for index, job in enumerate(as_completed(jobs), 1):
-                original, at = jobs.pop(job)
+                original = jobs.pop(job)
                 try:
-                    pages, reads, sizes, states, marks = job.result()
+                    pages, reads, sizes, states, _ = job.result()
                 except ColdRoutes:
                     cold.append(original)
                     continue
-                bookmarks.update(marks)
-                if at:
-                    states = references[tape]['states'][:at] + states
                 if states:
                     route = original[:len(states)]
                     if names.get(original) == 'clip' and len(route) != len(demo):
                         raise ValueError(f'Game ended after {len(route)} frames, before the selected end')
                     if original == tape and observations is not None:
                         digest = sha256()
-                        for axes_data, row in zip(axes(route), states):
-                            digest.update(axes_data)
-                            digest.update(struct.pack(f'<{words}I', *row))
+                        for frame in frames(demo, states):
+                            digest.update(frame)
                         if digest.hexdigest() != observations:
                             raise ValueError('The selected interval diverged from the recorded desktop take')
                         print(f'{len(states)} frames matched the original recording', flush=True)
@@ -259,32 +251,37 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
             if cold:
                 raise ColdRoutes(*cold)
             if demo and not on_demand:
-                # Discover data-only misses on private full pages before
-                # spending another x86 trace on a new control-flow edge.
-                report = survey.probe(probe[1], pending, trace=trace, demo=demo, setup=setup)
-                if not report[2] and pending is not probes:
-                    pending = probes
-                    report = survey.probe(probe[1], pending, trace=trace, demo=demo, setup=setup)
-                steps, _, missing = report
-                print(f'{steps} frames, {len(missing)}/{len(pending)} routes need x86 expansion', flush=True)
-                if not missing:
-                    trace.lift(wasm)
-                    if survey.probe(probe[1], probes, wasm=wasm, demo=demo, setup=setup) != report:
-                        raise ValueError('Stripping the checkpoint changed the probe results')
-                    break
-                pending = [keys for _, _, keys in missing]
-                # Trace through the missing edge and its immediate successors.
-                # Prefer short prefixes, then recheck the entire failing input.
-                failures = [(reason, buttons(keys[:tick+90]))
-                            for reason, tick, keys in sorted(missing, key=lambda case: -case[1])]
-            else:
+                expanded = set()
+
+                def submit(keys, tick, mark):
+                    route = buttons(keys)
+                    expanded.add(route)
+                    return pool.submit(run, route, words, game, tick, mark)
+
+                setup = [game, str(words + 2)]
+                try:
+                    report = survey.expand(probe[1], trace, probes, demo, submit, frames, setup)
+                except survey.Stalled as error:
+                    if 'neutral' in shots:
+                        raise ColdRoutes(*map(buttons, error.args[:12])) from None
+                    raise
                 trace.lift(wasm)
-                print(f'{len(trace.blocks)} blocks, {len(trace.reads)} data pages, {wasm.stat().st_size} bytes', flush=True)
-                if on_demand:
-                    break
+                if survey.probe(probe[1], probes, wasm=wasm, demo=demo, setup=setup) != report:
+                    raise ValueError('Stripping the checkpoint changed the probe results')
+                break
+            trace.lift(wasm)
+            print(f'{len(trace.blocks)} blocks, {len(trace.reads)} data pages, {wasm.stat().st_size} bytes', flush=True)
+            if on_demand:
+                # A Mono call site can still need warming even on a seed.
+                # Find that route before the trainer publishes the module.
+                if 'neutral' in shots:
+                    missing = json.loads(subprocess.check_output(probe, input=json.dumps(list(references)).encode()))
+                    if missing:
+                        raise ColdRoutes(*(route for _, route in missing))
+                break
             # Recheck every failure, even when several hit the same address.
             # Rerun the full corpus once they pass to catch regressions.
-            if failures and not demo:
+            if failures:
                 retry = [route for _, route in failures]
                 batch = min(100, (len(retry)+5)//6)
                 checks = [pool.submit(subprocess.check_output, probe, input=json.dumps(retry[i:i+batch]).encode())
@@ -318,7 +315,7 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
             # Compare routes that did not contribute any x86 blocks. The
             # private memory survey may already have seen their data reads.
             # A Unity verdict can truncate a route before its padded end.
-            traced = tuple(references)
+            traced = tuple(references) + (tuple(expanded) if demo else ())
             unused = [route for route in approaches if not route.startswith(traced)]
             sample = random.Random(41).sample(unused, min(len(unused), 8 if demo or game == 'rocket' or 'neutral' in shots else 24))
             traces = pool.map(run, sample, repeat(words), repeat(game))

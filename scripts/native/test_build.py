@@ -544,6 +544,7 @@ class CodeSliceTest(unittest.TestCase):
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
     def test_sparse_worker_resumes_with_its_own_stack_and_tls(self):
         from sparse import Trace
+        from survey import probe
         # Both stacks return from the same syscall stub. Each wake adds
         # worker TLS (7, not main's 3) to a persistent register and publishes
         # the result to the shared futex word before waiting on that value.
@@ -551,7 +552,7 @@ class CodeSliceTest(unittest.TestCase):
         call = b'\x48\xb9' + struct.pack('<Q', stub) + b'\xff\xd1'
         pages = {
             entry: (b'\x48\x89\xfb\xbf' + struct.pack('<I', data) + bytes.fromhex('be81000000 ba01000000')
-                    + call + bytes.fromhex('8b07 8903 c3')),
+                    + call + bytes.fromhex('8b07 ff470c 833b2a 7403 8903 c3 03470c 8903 c3')),
             stub: bytes.fromhex('b8ca000000 0f05 c3'),
             job: (bytes.fromhex('64 031c2500000000 891f 89da be80000000') + call + bytes.fromhex('eb e1')),
             stack: bytes(512) + struct.pack('<Q', job),
@@ -572,6 +573,25 @@ class CodeSliceTest(unittest.TestCase):
                 for (const n of [8, 15, 22]) assert.equal(new Uint32Array(g.memory.buffer, g.step(), 1)[0], n);
                 assert.equal(g.wakes.value, 3);
             ''')
+            # Input 42 reaches an unseen block *after* waking the worker
+            # and incrementing a heap counter. Restart before both writes.
+            check = Path(folder) / 'probe.mjs'
+            check.write_text(f'''
+                import {{probe}} from '{Path(__file__).with_name('survey.mjs').resolve().as_uri()}';
+                import {{machine}} from '{Path(__file__).with_name('sparse.mjs').resolve().as_uri()}';
+                import {{readFileSync}} from 'node:fs';
+                probe(new WebAssembly.Module(readFileSync(process.argv[2])), (mod, prepare) => {{
+                  const guest = machine(mod, prepare);
+                  const io = new Uint32Array(guest.memory.buffer, guest.io.value, 1);
+                  return Object.assign(n => {{ io[0] = n; guest.step(); return io; }}, {{guest}});
+                }}, () => false, ...process.argv.slice(4));
+            ''')
+            frontier = []
+            probe(check, [[0, 0, 0, 42]], trace=trace, frontier=frontier)
+            (at, keys, mark), = frontier
+            self.assertEqual(at, 3)
+            result = list(trace.train([struct.pack('<I', keys[at])], resume=mark))
+            self.assertEqual(result, [struct.pack('<I', 29 + 4)])
 
     @unittest.skipUnless(find_spec('iced_x86'), 'requires the x86-64 build tools')
     def test_signal_then_broadcast_across_saves(self):

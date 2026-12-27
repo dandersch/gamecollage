@@ -15,7 +15,7 @@ import sys
 import blaster
 from capture import OUT, SRC, Trace, checkpoint, desktop, identify, train
 from recording import restore
-from survey import probe
+from survey import expand as expand_routes, probe
 import window
 
 sys.path.append(str(SRC.parent / 'unity'))
@@ -57,14 +57,19 @@ def probes(seed, count):
         yield route[:TICKS]
 
 
-def reference(route, frames, prefix=()):
+def observations_for(keys, frames):
     # Preserve the exact float bits, including negative zeros. Padding and
     # the input word aren't part of the observation.
-    states = list(prefix)
     for frame in frames:
         tag, _, length, count = struct.unpack_from('<4f', frame, 4)
         words = 6 + 15*int(count) if tag == 1234567 else int(length)
-        states.append(struct.unpack_from(f'<{words}I', frame, 4))
+        yield frame[4:4+words*4]
+
+
+def reference(route, frames, prefix=()):
+    states = list(prefix)
+    for row in observations_for(route, frames):
+        states.append(struct.unpack(f'<{len(row)//4}I', row))
     return dict(keys=list(route[:len(states)]), states=states)
 
 
@@ -111,8 +116,7 @@ def compile_cut(out, args):
 
         def replay(fd, entry, worker, gap):
             _, _, _, frames, marks = train(fd, entry, worker, gap, save=[len(gap)], origin=image['at'])
-            row = reference(gap, frames[-1:])['states'][0]
-            return struct.pack(f'<{len(row)}I', *row), marks[len(gap)]
+            return next(observations_for(gap, frames[-1:])), marks[len(gap)]
 
         entry, worker, initial = restore(image, game, lead, observations, replay)
         stage = image['stage']
@@ -154,52 +158,31 @@ def compile_cut(out, args):
         (out / 'stage.json').write_text(json.dumps(stage))
         trace = Trace(*entry, None, worker, origin=len(lead))
         run = partial(train, fd, entry, worker, origin=len(lead), initial=initial)
-        pending, checks = seeds, routes
         # The parent owns the stopped player. Forked jobs only pread its
         # memory; each runs a separate pair of guest stacks in Unicorn.
         with ProcessPoolExecutor(max_workers=6, mp_context=multiprocessing.get_context('fork')) as pool:
-            for iteration in range(16):
-                jobs = {}
-                for name, route in pending.items():
-                    at, mark = window.fork(bookmarks, demo, route)
-                    save = range(90, len(demo), 90) if name == control else ()
-                    jobs[pool.submit(run, route, at, mark, save)] = name, at
-                for job in as_completed(jobs):
-                    name, at = jobs.pop(job)
-                    pages, reads, sizes, frames, marks = job.result()
-                    if name == control and len(frames) != len(demo):
-                        raise ValueError(f'Game ended after {len(frames)} frames, before the selected end')
-                    bookmarks.update(marks)
-                    trace.merge(pages, reads, sizes)
-                    prefix = references[control]['states'][:at] if at else ()
-                    references[name] = reference(pending[name], frames, prefix)
-                    if name == control and observations is not None:
-                        digest = sha256()
-                        for row in references[name]['states']:
-                            digest.update(struct.pack(f'<{len(row)}I', *row))
-                        if digest.hexdigest() != observations:
-                            raise ValueError('The selected interval diverged from the recorded desktop take')
-                        print(f'{len(frames)} frames matched the original recording', flush=True)
-                    print(f'{name}: {at}+{len(frames)} frames, {len(trace.sizes)} blocks', flush=True)
-                if args.on_demand:
-                    break
-                report = probe(CHECK, checks, trace=trace, demo=demo)
-                if not report[2] and checks is not routes:
-                    checks = routes
-                    report = probe(CHECK, checks, trace=trace, demo=demo)
-                steps, _, missing = report
-                print(f'{steps} frames, {len(missing)}/{len(checks)} routes need x86 expansion', flush=True)
-                if not missing:
-                    break
-                # Prefer the shortest failing prefix per missing address.
-                # Run a little past the boundary to include its successors.
-                retry = {}
-                for address, tick, keys in sorted(missing, key=lambda case: case[1]):
-                    retry.setdefault(address, keys[:tick+90])
-                pending = {f'expand-{iteration}-{i}': k for i, k in enumerate(retry.values())}
-                checks = [k for _, _, k in missing]
-            else:
-                raise ValueError('Coverage did not converge')
+            jobs = {}
+            for name, route in seeds.items():
+                save = range(90, len(demo), 90) if name == control and args.serve else ()
+                jobs[pool.submit(run, route, save=save)] = name
+            for job in as_completed(jobs):
+                name = jobs.pop(job)
+                pages, reads, sizes, frames, marks = job.result()
+                if name == control and len(frames) != len(demo):
+                    raise ValueError(f'Game ended after {len(frames)} frames, before the selected end')
+                bookmarks.update(marks)
+                trace.merge(pages, reads, sizes)
+                references[name] = reference(seeds[name], frames)
+                if name == control and observations is not None:
+                    digest = sha256()
+                    for row in observations_for(demo, frames):
+                        digest.update(row)
+                    if digest.hexdigest() != observations:
+                        raise ValueError('The selected interval diverged from the recorded desktop take')
+                    print(f'{len(frames)} frames matched the original recording', flush=True)
+                print(f'{name}: {len(frames)} frames, {len(trace.sizes)} blocks', flush=True)
+            if not args.on_demand:
+                report = expand_routes(CHECK, trace, routes, demo, partial(pool.submit, run), observations_for)
             trace.lift(wasm)
             if not args.on_demand:
                 # Test the stripped build before looking at the x86 traces.
@@ -227,7 +210,7 @@ def compile_cut(out, args):
         if not args.on_demand:
             if probe(CHECK, routes, wasm=wasm, demo=demo) != report:
                 raise ValueError('Stripping the checkpoint changed the probe results')
-            print(f'{steps} frames on {len(routes)} routes matched the full-page survey; {wasm.stat().st_size} bytes')
+            print(f'{report[0]} frames on {len(routes)} routes matched the full-page survey; {wasm.stat().st_size} bytes')
         if args.serve:
             from trainer import serve
 
