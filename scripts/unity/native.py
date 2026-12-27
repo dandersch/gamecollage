@@ -114,12 +114,20 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
         # last viable burn. Test the whole descent, including foot contact.
         approaches = [('0'*n).ljust(ticks, '4') for n in range(121)]
         approaches.extend(('4'*n + '0'*gap)[:ticks].ljust(ticks, '4')
-                          for n in [*range(10, 201, 10), *range(225, 651, 25)] for gap in (15, 35, 60, ticks))
+                          for n in [*range(5, 201, 5), *range(225, 651, 25)] for gap in (15, 35, 60, ticks))
         # A brief restart followed by coasting can reach a different
         # contact path from holding or repeatedly pulsing the engine.
         for n in range(500, 650, 5):
             approaches.append(('4'*n + '0'*40 + '4'*12).ljust(ticks, '0'))
-        random.Random(41).shuffle(approaches)
+        # Vary the cadence as well: short corrections can change how the
+        # legs touch down long after the player stops firing.
+        rng = random.Random(41)
+        for _ in range(256):
+            route = '4'*rng.randrange(610)
+            for _ in range(3):
+                route += '0'*rng.randrange(5, 65) + '4'*rng.randrange(5, 35)
+            approaches.append(route[:ticks].ljust(ticks, '0'))
+        rng.shuffle(approaches)
         holds = ()
     elif shots:
         routes = list(shots.values())
@@ -304,6 +312,10 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
         # Include both sides of the one-tick success/failure boundary.
         for delay in (20, 32, 42, 50, 58, 62, LAST_BURN, LAST_BURN+1, 70, 75):
             shots[f'delay-{delay}'] = ('0'*delay).ljust(ticks, '4')
+        # Let go just above the pad after a late ignition. A continuous
+        # burn misses the transition back to automatic landing assistance.
+        for delay, duration in ((60, 140), (65, 110), (LAST_BURN, 90)):
+            shots[f'flare-{delay}'] = ('0'*delay + '4'*duration).ljust(ticks, '0')
     elif game == 'bowling':
         ticks = spec['ticks']
         shots['straight'] = '0'*ticks
