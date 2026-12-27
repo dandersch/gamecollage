@@ -123,10 +123,16 @@ def compile_cut(out, args):
             stage['tick'] = int(stage['frame'][1])
         source = nullcontext((None, image['fd'], entry, worker, stage))
     else:
-        source = checkpoint(args.source, lead, args.trust_pck, gpu=args.gpu)
+        # A saved studio take includes the preview's model and camera
+        # observations in its digest. Preserve that exact exchange while
+        # discovering the export's graphics independently in guest memory.
+        mode = 'scene' if observations and args.gpu else args.gpu
+        source = checkpoint(args.source, lead, args.trust_pck, gpu=mode)
     with source as (player, fd, entry, worker, stage):
         if stage['game'] != game:
             raise ValueError('Pack changed during capture')
+        if args.gpu and 'slots' not in stage:
+            raise ValueError('GPU binding requires a Godot world pack')
         if args.gpu == 'scene' and stage.get('firstPerson'):
             raise ValueError('GPU binding requires a translating follow camera')
         fps = game == 'blaster'
@@ -235,9 +241,10 @@ def bundle(out, args, trace=None):
     demo = references[name]['keys']
     if args.gpu:
         import gpu
-        if (args.gpu == 'memory') != (stage.get('slots') == 0):
+        if (args.gpu == 'memory') != (stage.get('slots') == 0 or 'lead' in stage):
             raise ValueError('Recompile the simulation with the requested pose mode')
-        stage['gpu'] = gpu.capture(stage, args.source, args.trust_pck, references, demo, out / 'step.wasm')
+        stage['gpu'] = gpu.capture(stage, args.source, args.trust_pck, references, demo, out / 'step.wasm',
+                                   memory=args.gpu == 'memory')
         for key in ('mesh', 'world', 'textures', 'sky', 'ambient', 'background', 'light', 'zenith'):
             stage.pop(key, None)
     elif 'slots' in stage and not stage['world']:

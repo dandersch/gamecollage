@@ -73,6 +73,24 @@ second game, pass its build directory with `--pair` instead. Run under
 `xvfb-run -a` for Bowling 3D and RocketSlam. Their Unity 6 players need
 a display even in headless mode.
 
+Add `--gpu` to `studio.py --compile` or `scene.py` to bind intercepted
+graphics for both games. For example, with `libgl-dev` and `libegl-dev`
+installed, pair a Godot world with a [trusted Linux Mono game](unity.md#discover-a-unity-cut-without-a-recipe):
+
+```sh
+xvfb-run -a uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/studio.py \
+  --source .cache/godot4/racing.pck --source "$UNITY_GAME" --trust-unity "$DIGEST" --compile --gpu
+```
+
+The recorder still uses its preview geometry. During export the graphics
+player repeats the lead-in and samples the marked run, while the compiler
+checks the same observations you recorded. Godot needs a world pack, at
+least six ticks and enough motion to [identify the camera and models](#drive-draws-from-memory-instead-of-mesh-observations).
+The scored Squash and FPS adapters don't support this mode. For Unity use
+discovered movement controls. Add `--unity-graphics measure` to keep the
+Godot graphics but use only measurements for Unity. Only capture graphics
+you have permission to use. Existing build directories keep their views.
+
 With `--compile`, the [recorder](../scripts/native/recording.py) holds
 a private copy-on-write snapshot every 120 frames on Linux x86-64. The
 compiler starts from the closest preceding snapshot, advances to the in

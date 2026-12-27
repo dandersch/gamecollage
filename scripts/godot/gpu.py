@@ -16,22 +16,20 @@ sys.path.append(str(SRC.parent / 'slices'))
 import bindings
 
 
-def capture(stage, source, trusted, references, demo, wasm):
+def capture(stage, source, trusted, references, demo, wasm, *, memory):
     data = source.read_bytes()
     if identify(data, trusted) != stage['game'] or 'slots' not in stage:
         raise ValueError('Expected the matching world pack')
-    pose = stage['frame'][:21 + stage['slots']*12]
+    pose = stage['frame'][:21 + stage['slots']*12] if not memory else []
     # The tagged observer path only translates the view. References
     # contain the raw x86 float bits, including the field of view at 6.
-    if stage['slots']:
+    if pose:
         initial = [pose[6], *pose[9:18]]
         for route in references.values():
             for row in route['states']:
                 camera = struct.unpack('<10f', struct.pack('<10I', row[6], *row[9:18]))
                 if any(not math.isclose(a, b, abs_tol=1e-5) for a, b in zip(camera, initial)):
                     raise ValueError('GPU binding requires fixed camera orientation and field of view')
-    elif pose[6] or any(pose[9:21]):
-        raise ValueError('Recompile with --memory-poses to remove the camera observer')
     # Encode the slot in the fractional part of X so even coincident
     # surfaces are distinguishable. Only the disposable GL run sees it.
     for i in range(21, len(pose), 12):
@@ -47,7 +45,7 @@ def capture(stage, source, trusted, references, demo, wasm):
         root = Path(tmp)
         binary = engine(root, source.with_name(ENGINE))
         (root / 'game.pck').write_bytes(data)
-        if stage['slots']:
+        if pose:
             (root / 'pose.bin').write_bytes(struct.pack(f'<{len(pose)}f', *pose))
             frames, options = [36], []
         else:
@@ -70,7 +68,7 @@ def capture(stage, source, trusted, references, demo, wasm):
                         '--resolution', '640x400', '--fixed-fps', '60', '--quit-after', str(frames[-1]+3)],
                        env=dict(env, HOME=str(root)), cwd=root, check=True)
         payload = json.loads(gzip.decompress((root / 'capture/draws.json.gz').read_bytes()))
-    if stage['slots']:
+    if pose:
         payload['eye'] = pose[18:21]
         payload['bindings'] = bind(payload['frames'][0]['commands'], pose)
     else:

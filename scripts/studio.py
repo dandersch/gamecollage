@@ -64,7 +64,7 @@ def compile_takes(takes, pair, progress, leases):
 
 def track(stack, source, args, index):
     if source:
-        game, command = compiler(source, args.trust_pck, args.trust_unity, args.unity_graphics)
+        game, command = compiler(source, args)
     else:
         game, command = 'godot', [sys.executable, '-Bu', SRC / 'godot/build.py']
     if args.quick:
@@ -282,6 +282,7 @@ def main():
                         help='allow this exact pack to execute as your user; requires xvfb-run -a')
     parser.add_argument('--trust-unity', action='append', default=[], metavar='SHA256',
                         help='run this exact Mono installation as your user and discover movement; requires xvfb-run -a')
+    parser.add_argument('--gpu', action='store_true', help='bind intercepted graphics for Godot worlds and discovered Unity games')
     parser.add_argument('--unity-graphics', choices=('gpu', 'measure'),
                         help='capture graphics for discovered Unity games when compiling a take')
     parser.add_argument('--port', type=int, default=8080)
@@ -297,6 +298,8 @@ def main():
             parser.error('Choose at most two games, including --pair')
     if (args.quick or args.pair) and not args.compile:
         parser.error('--quick and --pair require --compile')
+    if args.gpu and not (args.compile and args.source):
+        parser.error('--gpu requires --source and --compile')
     if args.unity_graphics and not (args.trust_unity and args.compile):
         parser.error('--unity-graphics requires --trust-unity and --compile')
     if args.play and (args.compile or len(args.play) != len(args.source or [None])):

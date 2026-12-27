@@ -13,26 +13,30 @@ SRC = Path(__file__).resolve().parent
 CACHE = SRC.parent / '.cache/scenes'
 
 
-def compiler(path, trusted, trusted_unity=(), unity_graphics=None):
+def compiler(path, args):
     if path.is_file() and path.suffix == '.pck':
         game = 'godot'
         command = [sys.executable, '-Bu', SRC / 'godot/build.py']
-        if trusted:
+        if args.gpu:
+            command.append('--memory-poses')
+        if args.trust_pck or args.gpu:
             command = ['xvfb-run', '-a', *command]
-            for digest in trusted:
+            for digest in args.trust_pck:
                 command.extend(['--trust-pck', digest])
-    elif trusted_unity and (path / 'UnityPlayer.so').is_file():
+    elif args.trust_unity and (path / 'UnityPlayer.so').is_file():
         from unity.capture import installation
         # Select the trusted digest here. The native builder checks its own
         # disposable copy again before loading any player code.
         digest = installation(path)
-        if digest not in trusted_unity:
+        if digest not in args.trust_unity:
             raise ValueError(f'Untrusted Unity installation: {path}')
         game = 'unity-' + digest
         command = ['xvfb-run', '-a', sys.executable, '-Bu', SRC / 'unity/native.py', '--discover', digest]
-        if unity_graphics:
-            command.append('--' + unity_graphics)
+        if args.unity_graphics or args.gpu:
+            command.append('--' + (args.unity_graphics or 'gpu'))
     elif (path / 'UnityPlayer.so').is_file():
+        if args.gpu:
+            raise ValueError('Use --trust-unity with --gpu to discover a Unity game')
         for game in ('dont-fall', 'bowling', 'rocket'):
             spec = json.loads((SRC / f'unity/{game}.json').read_text())
             if (path / Path(spec['player']).name).is_file():
@@ -47,12 +51,12 @@ def compiler(path, trusted, trusted_unity=(), unity_graphics=None):
     return game, [*command, '--source', path]
 
 
-def build(path, window, trusted, trusted_unity, unity_graphics):
+def build(path, window, args):
     if (path / 'cut.json').is_file():
         if window:
             raise ValueError('Tracing a new interval requires the installation, not an existing slice')
         return path  # Explicit reuse of a previous build, still verified below.
-    game, command = compiler(path, trusted, trusted_unity, unity_graphics)
+    game, command = compiler(path, args)
     if window:
         command.extend(['--window', *window])
     # Never build into an existing capture. A failed build must leave the
@@ -71,6 +75,7 @@ def main():
                         help='allow an unfamiliar Godot pack to run as your user; repeat for each trusted digest')
     parser.add_argument('--trust-unity', action='append', default=[], metavar='SHA256',
                         help='discover controls instead of using Unity recipes; repeat for each trusted installation')
+    parser.add_argument('--gpu', action='store_true', help='bind intercepted graphics for Godot worlds and discovered Unity games')
     parser.add_argument('--unity-graphics', choices=('gpu', 'measure'),
                         help='capture graphics for discovered Unity games instead of the physics view')
     parser.add_argument('-o', '--output', type=Path, default=CACHE / 'site/index.html')
@@ -96,7 +101,7 @@ def main():
     cuts, modules = [], {}
     for source, route, frame in args.cut:
         window = [route, *frame.split(':')] if ':' in frame else None
-        root = build(Path(source).resolve(), window, args.trust_pck, args.trust_unity, args.unity_graphics)
+        root = build(Path(source).resolve(), window, args)
         cut = json.loads((root / 'cut.json').read_text())
         game = cut['game']
         if game in modules or (game not in ('squash', 'blaster', 'racing', 'platformer', 'bowling', 'rocket', 'native')
