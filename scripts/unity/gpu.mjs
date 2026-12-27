@@ -6,19 +6,29 @@ import {openFrame} from '../native/gl.mjs';
 function blockView({canvas, frame, camera, bodies, fields, compile}) {
   const opening = new Matrix4().fromArray(camera).scale(new Vector3(1, 1, -1));
   const draws = frame.commands.filter(c => c[0] === 'draw');
+  const moving = new Map();
   const transforms = fields.map(([i, name, kind]) => {
+    // A moving sky must not reuse the opening frame's clipped vertices.
+    moving.set(draws[i], submit => submit(draws[i][7]));
     const values = draws[i][7][name];
     const source = new Matrix4().fromArray(values.length === 12 ? [...values,0,0,0,1] : values);
+    if (kind === 'center' && values.every((x, j) => Math.abs(x-opening.elements[j]) < .00001)) kind = 'camera';
     return {values, source, kind};
   });
-  const player = compile();
-  const rotation = new Quaternion(), scale = new Vector3(), matrix = new Matrix4(), relative = new Matrix4();
+  const player = compile(moving);
+  const parts = bodies.map(([id, local, refs]) => ({id, refs,
+    local:local.length === 3 ? new Matrix4().makeScale(...local) : new Matrix4().fromArray(local)}));
+  const rotation = new Quaternion(), unit = new Vector3(1,1,1), matrix = new Matrix4(), relative = new Matrix4();
+  const pose = new Matrix4();
   const pair = new Float32Array(32);
   function draw({entities}) {
     const eye = entities.camera;
-    relative.compose(eye.position, rotation.copy(eye.rotation), scale.setScalar(1)).invert().premultiply(opening);
+    pose.compose(eye.position, rotation.copy(eye.rotation), unit);
+    relative.copy(pose).invert().premultiply(opening);
     for (const {values, source, kind} of transforms) {
-      if (kind === 'eye' || kind === 'center') {
+      if (kind === 'camera') {
+        pose.toArray(values);
+      } else if (kind === 'eye' || kind === 'center') {
         const i = kind === 'eye' ? 0 : 12;
         values[i] = eye.position.x; values[i+1] = eye.position.y; values[i+2] = eye.position.z;
       } else {
@@ -26,10 +36,12 @@ function blockView({canvas, frame, camera, bodies, fields, compile}) {
         for (let i = 0; i < values.length; i++) values[i] = matrix.elements[i];
       }
     }
-    for (const [id, size, refs] of bodies) {
+    for (const {id, local, refs} of parts) {
       const body = entities[id];
-      matrix.compose(body.position, rotation.copy(body.rotation), scale.fromArray(size)).toArray(pair);
-      matrix.invert().toArray(pair, 16);
+      if (body.active) {
+        matrix.compose(body.position, rotation.copy(body.rotation), unit).multiply(local).toArray(pair);
+        matrix.invert().toArray(pair, 16);
+      } else pair.fill(0);
       for (const [index, offset] of refs) player.uniformFloat(index, offset, pair);
     }
     player.render();

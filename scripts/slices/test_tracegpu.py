@@ -74,6 +74,19 @@ class TraceGPUTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Ambiguous'):
             bindings.bind_blocks(payload, [[2,0,0], [2.001,0,0]], eye)
 
+        # The active subrange contains two children of one rigid parent.
+        # Neither child is at the parent's origin. Ignore duplicate records
+        # in the same buffer on both sides of the actual submission.
+        uniforms.update(unity_BaseInstanceID=[1], bounds=['Infinity']*3)
+        commands[1:] = [['draw', 1, 4, 3, 2, None, [], uniforms, [['b', 0]]]]
+        blobs[:] = [base64.b64encode(pair(2) + pair(3) + pair(2) + pair(3)).decode()]
+        parts = [(0, struct.unpack_from('<16f', pair(x)), struct.unpack_from('<16f', pair(x-5))) for x in (2,3)]
+        bindings.bind_blocks(payload, [[5,0,0]], eye, parts)
+        self.assertEqual({local[12]: refs for _, local, refs in payload['bodies']}, {-2: [(0,128)], -3: [(0,256)]})
+        commands[1][4] = 1
+        with self.assertRaisesRegex(ValueError, '1 of 2 rigid parts'):
+            bindings.bind_blocks(payload, [[5,0,0]], eye, parts)
+
     def test_entity_batches_follow_motion_not_draw_order(self):
         def frame(z, objects):
             vp = [1,0,0,0, 0,1,0,0, 0,0,-1,-1, 0,0,z-.25,z]

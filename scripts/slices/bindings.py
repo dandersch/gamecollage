@@ -58,17 +58,32 @@ def reduce_repeated(draws, blobs, moving):
             blobs.append(struct.pack(f'<{len(reduced)}I', *reduced))
 
 
-def block_models(draws, blobs):
-    blocks = {index for cmd in draws if len(cmd) > 8 for _, index in cmd[8]}
+def block_models(draws, blobs, instanced=False):
+    blocks = defaultdict(set)
+    for cmd in draws:
+        if len(cmd) <= 8:
+            continue
+        # A single buffer can serve multiple draws with different bases.
+        # Never scan past the submitted range into stale ring-buffer data.
+        base = cmd[7].get('unity_BaseInstanceID', [0])[0] if instanced else 0
+        for _, index in cmd[8]:
+            blocks[index].update(range(base, min(base + cmd[4], len(blobs[index]) // 128)) if instanced else (0,))
     for index in sorted(blocks):
         data = blobs[index]
         for offset in range(0, len(data)-127, 16):
             m = struct.unpack_from('<16f', data, offset)
             if m[3::4] != (0,0,0,1) or not inverse_pair(m, struct.unpack_from('<16f', data, offset+64)):
                 continue
-            # One object per draw. The binding range can extend into
-            # neighboring records in a ring buffer; never animate those.
-            yield index, offset, m
+            for instance in sorted(blocks[index]):
+                at = offset + instance*128
+                if not instance:
+                    yield index, offset, m
+                    continue
+                if at < 0 or at + 128 > len(data):
+                    break
+                model = struct.unpack_from('<16f', data, at)
+                if model[3::4] == (0,0,0,1) and inverse_pair(model, struct.unpack_from('<16f', data, at+64)):
+                    yield index, at, model
             break
 
 
@@ -102,7 +117,7 @@ def discover_blocks(payload, ticks, wasm, routes, length):
     return result['words'], [opening[i][12:15] for i in result['slots']], views[0][12:15], result['reversed']
 
 
-def bind_blocks(payload, positions, camera_position):
+def bind_blocks(payload, positions, camera_position, parts=None):
     """Locate rigid bodies in adjacent std140 model/inverse pairs."""
     frame, = payload['frames']
     blobs = [base64.b64decode(b) for b in payload['blobs']]
@@ -114,7 +129,14 @@ def bind_blocks(payload, positions, camera_position):
     draws = [cmd for cmd in frame['commands'] if cmd[0] == 'draw']
     bodies = defaultdict(list)
     scales = {}
-    for index, offset, m in block_models(draws, blobs):
+    for index, offset, m in block_models(draws, blobs, parts is not None):
+        if parts is not None:
+            matches = [(slot, tuple(local)) for slot, model, local in parts if math.dist(model, m) < .001]
+            if len(matches) > 1:
+                raise ValueError('Ambiguous renderer in uniform block')
+            if matches:
+                bodies[matches[0]].append((index, offset))
+            continue
         matches = [i for i, p in enumerate(positions) if math.dist(p, m[12:15]) < .005]
         if not matches:
             continue
@@ -124,9 +146,12 @@ def bind_blocks(payload, positions, camera_position):
         scale = [math.hypot(*m[i:i+3]) for i in (0,4,8)]
         if math.dist(scales.setdefault(slot, scale), scale) > .001:
             raise ValueError('Inconsistent body scale across passes')
-        bodies[slot].append((index, offset))
-    if len(bodies) != len(positions):
-        raise ValueError(f'Found {len(bodies)} of {len(positions)} bodies in uniform blocks')
+        bodies[slot, tuple(scales[slot])].append((index, offset))
+    found = len({slot for slot, _ in bodies})
+    if found != len(positions):
+        raise ValueError(f'Found {found} of {len(positions)} bodies in uniform blocks')
+    if parts is not None and len(bodies) != len(parts):
+        raise ValueError(f'Found {len(bodies)} of {len(parts)} rigid parts in uniform blocks')
 
     # Identify the camera in depth, color and sky passes independently.
     # The sky can have different clipping planes. Some shaders only read
@@ -136,6 +161,9 @@ def bind_blocks(payload, positions, camera_position):
     projections = []
     for i, cmd in enumerate(draws):
         for name, v in cmd[7].items():
+            # Unbounded reflection volumes encode infinities as strings.
+            if len(v) not in (3, 16) or not all(isinstance(x, (int, float)) for x in v):
+                continue
             if len(v) == 16 and next(camera.combined([v, eye]), None):
                 projections.append(v[:12])
                 fields.append((i, name, 'projection'))
@@ -147,12 +175,12 @@ def bind_blocks(payload, positions, camera_position):
         raise ValueError('No combined camera projection')
     for i, cmd in enumerate(draws):
         for name, v in cmd[7].items():
-            if len(v) == 12 and (math.dist(v, basis) < 1e-5 or v in projections):
+            if len(v) == 12 and all(isinstance(x, (int, float)) for x in v) and (math.dist(v, basis) < 1e-5 or v in projections):
                 fields.append((i, name, 'basis'))
     reduce_repeated(draws, blobs, {index for refs in bodies.values() for index, _ in refs})
     payload['blobs'].extend(base64.b64encode(b).decode() for b in blobs[len(payload['blobs']):])
-    payload.update(camera=world, fields=fields, bodies=[(slot, scales[slot], refs) for slot, refs in bodies.items()])
-    print(f'{len(bodies)} bodies, {sum(map(len, bodies.values()))} block bindings, {len(fields)} camera inputs')
+    payload.update(camera=world, fields=fields, bodies=[(slot, list(local), refs) for (slot, local), refs in bodies.items()])
+    print(f'{found} bodies, {len(bodies)} parts, {sum(map(len, bodies.values()))} block bindings, {len(fields)} camera inputs')
 
 
 def bind_entities(payload, positions):
