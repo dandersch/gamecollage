@@ -20,7 +20,9 @@ public static partial class Probe {
     static int origin, fixedSteps, updates, lateSteps;
     static int pass;
     static int frame;
+#if !DISCOVER
     static readonly int action = int.Parse(Environment.GetEnvironmentVariable("CUT_SPACE") ?? "-1");
+#endif
     static AudioClip[] clips;
     static readonly float[] cues = new float[32 * 3];
     static int used;
@@ -48,6 +50,13 @@ public static partial class Probe {
         used = 0;
         reader = null;
         frame = 0;
+#if DISCOVER
+        polled = 0;
+        if (Environment.GetEnvironmentVariable("CUT_SCOUT") != null) {
+            new GameObject().AddComponent<Scout>();
+            return;
+        }
+#endif
 #if WORLD
         if (Environment.GetEnvironmentVariable("CUT_WORLD") != null) {
             UnityEngine.Rendering.OnDemandRendering.renderFrameInterval = 100;
@@ -63,9 +72,37 @@ public static partial class Probe {
 
     public static float Horizontal(Component component) { reader = component; return h; }
     public static float Vertical(Component component) { reader = component; return v; }
+#if DISCOVER
+    static Action enter;
+    static int polled;
+    public static void Enter(Action callback) { enter = callback; enter(); }
+    public static bool Negative(Component component) { polled |= 1; return h < 0; }
+    public static bool Positive(Component component) { polled |= 2; return h > 0; }
+    public static bool Launch(Component component) { return frame == Time.captureFramerate; }
+
+    // Measure when gameplay actually consumes the pair. No managed object
+    // names, transforms or callbacks from the scout go into the cut.
+    class Scout : MonoBehaviour {
+        int first, last;
+        void LateUpdate() {
+            ++frame;
+            if (polled == 3) {
+                if (first == 0 || frame != last + 1) first = frame;
+                last = frame;
+            }
+            polled = 0;
+            int hz = Time.captureFramerate;
+            if (first != 0 && (frame - last >= hz || frame - first >= hz * 4)) {
+                File.WriteAllText("polls", first + " " + last + " " + hz);
+                Application.Quit();
+            } else if (frame > hz * 12) Application.Quit(1);
+        }
+    }
+#else
     public static bool aKey(Component component) { return Horizontal(component) < 0; }
     public static bool dKey(Component component) { return Horizontal(component) > 0; }
     public static bool spaceKey(Component component) { actionReader = component; return frame == action; }
+#endif
 
     public static void OneShot(AudioSource source, AudioClip clip) { ScaledShot(source, clip, 1); }
 
@@ -226,8 +263,12 @@ public static partial class Probe {
                 if (frame == StartFrame + warmups[pass].Length - 1) {
                     h = v = 0;
                     pass++;
+#if DISCOVER
+                    if (enter != null) enter();
+#else
                     var restart = Environment.GetEnvironmentVariable("CUT_RESTART");
                     if (restart != null) actionReader.SendMessage(restart);
+#endif
                     else SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
                 }
                 return;

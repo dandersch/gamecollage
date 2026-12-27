@@ -1,14 +1,87 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
 class Instrument {
+    static string Held(Instruction op) {
+        var call = op.Operand as MethodReference;
+        if (call == null || call.DeclaringType.FullName != "UnityEngine.InputSystem.Keyboard" || call.Name != "get_current" ||
+            !(op.Next?.Operand is MethodReference key) || key.DeclaringType.FullName != call.DeclaringType.FullName ||
+            !key.Name.StartsWith("get_") || !key.Name.EndsWith("Key") ||
+            !(op.Next.Next?.Operand is MethodReference read) ||
+            read.FullName != "System.Boolean UnityEngine.InputSystem.Controls.ButtonControl::get_isPressed()") return null;
+        return key.Name.Substring(4);
+    }
+
+    static MethodDefinition Start(TypeDefinition type) {
+        var start = type.Methods.SingleOrDefault(m => m.Name == "Start");
+        if (start == null) {
+            start = new MethodDefinition("Start", MethodAttributes.Private, type.Module.TypeSystem.Void);
+            type.Methods.Add(start);
+            start.Body.GetILProcessor().Emit(OpCodes.Ret);
+        }
+        return start;
+    }
+
+    // Only follow direct calls inside this assembly. A scene-loading UI
+    // callback is a candidate for both entering play and warming a new run.
+    static bool LoadsScene(MethodDefinition method, HashSet<MethodDefinition> seen) {
+        if (!method.HasBody || !seen.Add(method)) return false;
+        foreach (var op in method.Body.Instructions.Where(i => i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt)) {
+            var call = (MethodReference)op.Operand;
+            if (call.DeclaringType.FullName == "UnityEngine.SceneManagement.SceneManager" && call.Name == "LoadScene") return true;
+            if (call is MethodDefinition local && LoadsScene(local, seen)) return true;
+        }
+        return false;
+    }
+
+    static MethodDefinition Discover(ModuleDefinition original, Dictionary<string, MethodReference> hooks) {
+        var methods = original.GetTypes().Where(t => t.BaseType?.FullName == "UnityEngine.MonoBehaviour")
+            .SelectMany(t => t.Methods).Where(m => !m.IsStatic && m.HasBody).ToArray();
+        var reads = methods.SelectMany(m => m.Body.Instructions.Select(i => new {Method=m, Key=Held(i)}))
+            .Where(r => r.Key != null).ToArray();
+        var pairs = reads.Where(r => r.Method.Name == "FixedUpdate").GroupBy(r => r.Method).ToArray();
+        var gates = reads.Where(r => r.Method.Name == "Update").Select(r => r.Key).Distinct().ToArray();
+        if (pairs.Length != 1 || pairs[0].Select(r => r.Key).Distinct().Count() != 2 || gates.Length > 1 ||
+            reads.Any(r => r.Method.Name != "FixedUpdate" && r.Method.Name != "Update"))
+            throw new InvalidDataException("Expected a single pair of held keys in FixedUpdate and at most one launch key in Update");
+        var keys = pairs[0].Select(r => r.Key).Distinct().ToArray();
+        if (keys.Intersect(gates).Any()) throw new InvalidDataException("Ambiguous launch key");
+        if (keys.Any(k => k.Length != 4 || k[0] < 'a' || k[0] > 'z'))
+            throw new InvalidDataException("Steering needs two letter keys");
+        // Assign input bits in read order. Motion calibration will determine
+        // which actually moves left on screen.
+        hooks[keys[0]] = hooks["Negative"];
+        hooks[keys[1]] = hooks["Positive"];
+        foreach (var key in gates) hooks[key] = hooks["Launch"];
+        var callbacks = methods.SelectMany(m => m.Body.Instructions)
+            .Where(i => i.OpCode == OpCodes.Ldftn && i.Next?.Operand is MethodReference ctor &&
+                ctor.DeclaringType.FullName == "UnityEngine.Events.UnityAction")
+            .Select(i => i.Operand).OfType<MethodDefinition>().Distinct()
+            .Where(m => !m.IsStatic && m.Parameters.Count == 0 && LoadsScene(m, new HashSet<MethodDefinition>())).ToArray();
+        if (callbacks.Length > 1) throw new InvalidDataException("Ambiguous scene-loading callbacks");
+        if (callbacks.Length == 1) {
+            var callback = callbacks[0];
+            var menu = Start(callback.DeclaringType);
+            menu.Body = new MethodBody(menu);
+            var il = menu.Body.GetILProcessor();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldftn, callback);
+            il.Emit(OpCodes.Newobj, original.ImportReference(typeof(Action).GetConstructors().Single()));
+            il.Emit(OpCodes.Call, hooks["Enter"]);
+            il.Emit(OpCodes.Ret);
+        }
+        File.WriteAllLines("keys", keys.Concat(gates).Select(k => k.Substring(0, k.Length-3)).ToArray());
+        return Start(pairs[0].Key.DeclaringType);
+    }
+
     // Find literal movement axes throughout the assembly, leaving mouse
     // axes and unrelated controls alone. Pass the reading component instead
     // of the literal so the probe can discover the controlled body at runtime.
-    static void NativeInputs(ModuleDefinition original, System.Collections.Generic.Dictionary<string, MethodReference> hooks) {
+    static void NativeInputs(ModuleDefinition original, Dictionary<string, MethodReference> hooks) {
         foreach (var type in original.GetTypes()) {
             foreach (var method in type.Methods.Where(m => m.HasBody)) {
                 var il = method.Body.GetILProcessor();
@@ -31,12 +104,8 @@ class Instrument {
                     }
                     // The new Input System compiles Keyboard.current.<key>.isPressed
                     // to three calls. Keep the first instruction as a branch target.
-                    if (call.DeclaringType.FullName == "UnityEngine.InputSystem.Keyboard" && call.Name == "get_current" &&
-                        op.Next?.Operand is MethodReference key && op.Next.Next?.Operand is MethodReference read &&
-                        key.DeclaringType.FullName == call.DeclaringType.FullName && key.Name.StartsWith("get_") &&
-                        read.DeclaringType.FullName == "UnityEngine.InputSystem.Controls.ButtonControl" &&
-                        read.Name == "get_isPressed" && !method.IsStatic && type.BaseType?.FullName == "UnityEngine.MonoBehaviour") {
-                        var name = key.Name.Substring(4);
+                    var name = Held(op);
+                    if (name != null && !method.IsStatic && type.BaseType?.FullName == "UnityEngine.MonoBehaviour") {
                         if (!hooks.ContainsKey(name)) continue;
                         op.OpCode = OpCodes.Ldarg_0;
                         op.Operand = null;
@@ -69,18 +138,18 @@ class Instrument {
         var original = ModuleDefinition.ReadModule(args[0]);
         var probe = ModuleDefinition.ReadModule(args[1]).GetType("Probe");
         var hooks = probe.Methods.Where(m => m.IsPublic).ToDictionary(m => m.Name, m => original.ImportReference(m));
-        var menu = original.GetType(args[2]);
-        var start = menu.Methods.SingleOrDefault(m => m.Name == "Start");
-        if (start == null) {
-            start = new MethodDefinition("Start", MethodAttributes.Private, original.TypeSystem.Void);
-            menu.Methods.Add(start);
-        } else start.Body.Instructions.Clear();
-        var body = start.Body.GetILProcessor();
-        body.Emit(OpCodes.Ldarg_0);
-        body.Emit(OpCodes.Call, menu.Methods.Single(m => m.Name == args[3]));
-        body.Emit(OpCodes.Ret);
-
-        var begin = original.GetType(args[4]).Methods.Single(m => m.Name == "Start");
+        MethodDefinition begin;
+        if (args.Length == 2) begin = Discover(original, hooks);
+        else {
+            var menu = original.GetType(args[2]);
+            var start = Start(menu);
+            start.Body = new MethodBody(start);
+            var body = start.Body.GetILProcessor();
+            body.Emit(OpCodes.Ldarg_0);
+            body.Emit(OpCodes.Call, menu.Methods.Single(m => m.Name == args[3]));
+            body.Emit(OpCodes.Ret);
+            begin = original.GetType(args[4]).Methods.Single(m => m.Name == "Start");
+        }
         begin.Body.GetILProcessor().InsertBefore(begin.Body.Instructions[0], Instruction.Create(OpCodes.Call, hooks["Begin"]));
         var output = Path.Combine(Path.GetDirectoryName(args[1]), Path.GetFileName(args[0]));
         if (hooks.ContainsKey("SetAxes")) {
