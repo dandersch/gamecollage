@@ -54,6 +54,26 @@ class TraceGPUTest(unittest.TestCase):
         commands[2] = color
         self.assertIsNone(camera.discover(commands, 8, 8, None))
 
+    def test_only_active_body_in_uniform_range(self):
+        def pair(x):
+            axes = [1,0,0,0, 0,1,0,0, 0,0,1,0]
+            return struct.pack('<32f', *axes, x,0,0,1, *axes, -x,0,0,1)
+
+        eye = [0,0,8]
+        uniforms = dict(p=[1,0,0,0, 0,1,0,0, 0,0,-1,-1, 0,0,7.75,8], q=eye)
+        commands = [['state', [0,0,8,8], None, [1,1,1,1]]]
+        # A static object and two live bodies. All three ranges also
+        # contain a later record that matches a different live body.
+        blobs = []
+        for x, stale in [(9,2), (2,3), (3,2)]:
+            commands.append(['draw', 1, 4, 3, 1, None, [], uniforms, [['b', len(blobs)]]])
+            blobs.append(base64.b64encode(bytes(16) + pair(x) + pair(stale)).decode())
+        payload = dict(frames=[dict(commands=commands, width=8, height=8)], blobs=blobs)
+        bindings.bind_blocks(payload, [[3,0,0], [2,0,0]], eye)
+        self.assertEqual({i: refs for i, _, refs in payload['bodies']}, {0: [(2,16)], 1: [(1,16)]})
+        with self.assertRaisesRegex(ValueError, 'Ambiguous'):
+            bindings.bind_blocks(payload, [[2,0,0], [2.001,0,0]], eye)
+
     def test_entity_batches_follow_motion_not_draw_order(self):
         def frame(z, objects):
             vp = [1,0,0,0, 0,1,0,0, 0,0,-1,-1, 0,0,z-.25,z]

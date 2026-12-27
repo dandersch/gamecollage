@@ -23,6 +23,103 @@ def inverse_pair(m, inv):
         for c in range(0, len(inv), 4) for r in range(4))
 
 
+def reduce_repeated(draws, blobs, moving):
+    # Repeated high-poly meshes dominate both the color and shadow passes.
+    # Cluster indices only; every surviving vertex and attribute is original.
+    groups = defaultdict(list)
+    for cmd in draws:
+        if cmd[2] != 4 or cmd[3] < 6000 or cmd[5] is None or not cmd[6]:
+            continue
+        attr = cmd[6][0]
+        if attr[:5] == [0, 3, 5126, 0, 0]:  # tightly packed float3 positions
+            groups[cmd[5], attr[5]].append(cmd)
+    for (indices, vertices), group in groups.items():
+        if len(group) < 16:
+            continue
+        points = list(struct.iter_unpack('<3f', blobs[vertices]))
+        span = max(max(axis)-min(axis) for axis in zip(*points))
+        if not span:
+            continue
+        for live, resolution in ((False, 18), (True, 44)):
+            targets = [cmd for cmd in group if (len(cmd) > 8 and any(i in moving for _, i in cmd[8])) == live]
+            if not targets:
+                continue
+            cells = {}
+            ids = [cells.setdefault(tuple(round(x*resolution/span) for x in p), i) for i, p in enumerate(points)]
+            reduced = []
+            for a, b, c in struct.iter_unpack('<3I', blobs[indices]):
+                triangle = ids[a], ids[b], ids[c]
+                if len(set(triangle)) == 3:
+                    reduced.extend(triangle)
+            if not reduced or len(reduced)*4 >= len(blobs[indices]):
+                continue
+            for cmd in targets:
+                cmd[3], cmd[5] = len(reduced), len(blobs)
+            blobs.append(struct.pack(f'<{len(reduced)}I', *reduced))
+
+
+def bind_blocks(payload, positions, camera_position):
+    """Locate rigid bodies in adjacent std140 model/inverse pairs."""
+    frame, = payload['frames']
+    blobs = [base64.b64decode(b) for b in payload['blobs']]
+    view = camera.discover(frame['commands'], frame['width'], frame['height'], blobs.__getitem__)
+    if not view or math.dist(view['matrix'][12:15], camera_position) > .005:
+        raise ValueError('GPU view does not match simulation camera')
+    world = view['matrix']
+    eye = world[12:15]
+    draws = [cmd for cmd in frame['commands'] if cmd[0] == 'draw']
+    blocks = {index for cmd in draws if len(cmd) > 8 for _, index in cmd[8]}
+    bodies = defaultdict(list)
+    scales = {}
+    for index in sorted(blocks):
+        data = blobs[index]
+        for offset in range(0, len(data)-127, 16):
+            m = struct.unpack_from('<16f', data, offset)
+            if m[3::4] != (0,0,0,1) or not inverse_pair(m, struct.unpack_from('<16f', data, offset+64)):
+                continue
+            # One object per draw. The binding range can extend into
+            # neighboring records in a ring buffer; never animate those.
+            matches = [i for i, p in enumerate(positions) if math.dist(p, m[12:15]) < .005]
+            if not matches:
+                break
+            if len(matches) != 1:
+                raise ValueError('Ambiguous body in uniform block')
+            slot, = matches
+            scale = [math.hypot(*m[i:i+3]) for i in (0,4,8)]
+            if math.dist(scales.setdefault(slot, scale), scale) > .001:
+                raise ValueError('Inconsistent body scale across passes')
+            bodies[slot].append((index, offset))
+            break
+    if len(bodies) != len(positions):
+        raise ValueError(f'Found {len(bodies)} of {len(positions)} bodies in uniform blocks')
+
+    # Identify the camera in depth, color and sky passes independently.
+    # The sky can have different clipping planes. Some shaders only read
+    # the first three columns of the view or view-projection matrix.
+    basis = [world[4*r+c] if r < 3 else 0 for c in range(3) for r in range(4)]
+    fields = []
+    projections = []
+    for i, cmd in enumerate(draws):
+        for name, v in cmd[7].items():
+            if len(v) == 16 and next(camera.combined([v, eye]), None):
+                projections.append(v[:12])
+                fields.append((i, name, 'projection'))
+            elif len(v) == 3 and math.dist(v, eye) < 1e-5:
+                fields.append((i, name, 'eye'))
+            elif len(v) == 16 and v[15] == 1 and math.dist(v[12:15], eye) < 1e-5:
+                fields.append((i, name, 'center'))
+    if not projections:
+        raise ValueError('No combined camera projection')
+    for i, cmd in enumerate(draws):
+        for name, v in cmd[7].items():
+            if len(v) == 12 and (math.dist(v, basis) < 1e-5 or v in projections):
+                fields.append((i, name, 'basis'))
+    reduce_repeated(draws, blobs, {index for refs in bodies.values() for index, _ in refs})
+    payload['blobs'].extend(base64.b64encode(b).decode() for b in blobs[len(payload['blobs']):])
+    payload.update(camera=world, fields=fields, bodies=[(slot, scales[slot], refs) for slot, refs in bodies.items()])
+    print(f'{len(bodies)} bodies, {sum(map(len, bodies.values()))} block bindings, {len(fields)} camera inputs')
+
+
 def bind_entities(payload, positions):
     """Infer ordinary-uniform rigid batches for a translating camera."""
     frames = payload['frames']

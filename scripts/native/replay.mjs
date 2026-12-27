@@ -410,8 +410,11 @@ export function replay(gl, frame, blobs, linkProgram, batches = new Map()) {
     const scalar = new Float32Array(1);
     function uniformFloat(index, offset, value) {
       buffer(gl.UNIFORM_BUFFER, index);
-      scalar[0] = value;
-      gl.bufferSubData(gl.UNIFORM_BUFFER, offset, scalar);
+      if (typeof value === 'number') {
+        scalar[0] = value;
+        value = scalar;
+      }
+      gl.bufferSubData(gl.UNIFORM_BUFFER, offset, value);
     }
     return { render, dispose, passes, draws, programs, textures, uniformFloat };
   } catch (e) {
