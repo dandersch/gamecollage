@@ -89,7 +89,7 @@ public static partial class Probe {
         var seen = new HashSet<int>();
         var pending = new Queue<GameObject>();
         foreach (var c in Object.FindObjectsOfType<Collider>()) pending.Enqueue(c.gameObject);
-        if (graphics)
+        if (graphics && !gpu)
             foreach (var r in Object.FindObjectsOfType<MeshRenderer>()) pending.Enqueue(r.gameObject);
         foreach (var c in Object.FindObjectsOfType<MonoBehaviour>())
             if (types.Contains(c.GetType().FullName)) pending.Enqueue(c.gameObject);
@@ -103,7 +103,7 @@ public static partial class Probe {
                 active = go.activeSelf, prefab = !go.scene.IsValid(), parent = Reference(t.parent, pending) };
             var camera = go.GetComponent<Camera>();
             if (camera) e.fov = camera.fieldOfView;
-            if (graphics) e.surface = Visuals.SurfaceId(go, gpu);
+            if (graphics && !gpu) e.surface = Visuals.SurfaceId(go);
             var body = go.GetComponent<Rigidbody>();
             if (body) {
                 e.mass = body.mass; e.drag = body.drag; e.angularDrag = body.angularDrag;

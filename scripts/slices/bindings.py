@@ -1,4 +1,4 @@
-"""Bind a sampled GL scene to the stripped Wasm guest that plays the same inputs."""
+"""Bind sampled GL scenes to simulation entities or a stripped Wasm guest."""
 import base64
 from collections import Counter, defaultdict
 import json
@@ -15,6 +15,129 @@ def geometry(cmd):
     # Depth and shadow variants can omit normals and UVs. Match the
     # primitive, indices and first vertex stream common to all passes.
     return json.dumps([*cmd[2:6], cmd[6][:1]])
+
+
+def inverse_pair(m, inv):
+    return len(inv) in (12, 16) and all(
+        abs(camera.dot(m[r::4], inv[c:c+4]) - (r == c//4)) < 1e-4
+        for c in range(0, len(inv), 4) for r in range(4))
+
+
+def bind_entities(payload, positions):
+    """Infer ordinary-uniform rigid batches for a translating camera."""
+    frames = payload['frames']
+    views = [camera.discover(f['commands'], f['width'], f['height'], None) for f in frames]
+    if not all(views) or len({(v['matrix'][:12], v['scale']) for v in views}) != 1:
+        raise ValueError('Expected one fixed camera basis and lens')
+    eyes = [v['matrix'][12:15] for v in views]
+    paths = list(zip(eyes, positions, strict=True))
+    cameras = [key for key in positions[0] if all(key in row and math.dist(row[key], eye) < .001
+                                                 for eye, row in paths)]
+    if len(set(eyes)) < 2 or len(cameras) != 1:
+        raise ValueError('No unique moving camera')
+
+    # Fullscreen passes may have an identity model too. Require distinct
+    # translations and a matching inverse (possibly just its normal columns).
+    pairs = defaultdict(set)
+    for cmd in frames[0]['commands']:
+        if cmd[0] != 'draw':
+            continue
+        for name, m in matrices(cmd):
+            for other, inv in cmd[7].items():
+                if name != other and inverse_pair(m, inv):
+                    pairs[name, other].add(m[12:15])
+    candidates = [key for key, origins in pairs.items() if len(origins) > 1]
+    if len(candidates) != 1:
+        raise ValueError('No unique model and inverse')
+    model, inverse = candidates[0]
+    projections = set()
+    variants = defaultdict(list)
+    samples = []
+    for index, (frame, (eye, row)) in enumerate(zip(frames, paths)):
+        draws, cache = {}, {}
+        for cmd in frame['commands']:
+            if cmd[0] == 'state':
+                color = any(cmd[3][:3])
+            if cmd[0] != 'draw' or inverse not in cmd[7]:
+                continue
+            u = cmd[7]
+            if model not in u or not inverse_pair(u[model], u[inverse]):
+                raise ValueError('Inconsistent model and inverse')
+            origin = tuple(u[model][12:15])
+            if origin not in cache:
+                matches = [key for key, xyz in row.items() if math.dist(origin, xyz) < .001]
+                if len(matches) != 1:
+                    raise ValueError(f'No unique entity at {origin}')
+                cache[origin] = matches[0]
+            draws[id(cmd)] = geometry(cmd), cache[origin], color
+            if color:
+                variants[index, cmd[1]].append(u)
+                projections.update(k for k, v in u.items() if next(camera.combined([v, eye]), None))
+        samples.append(draws)
+    if len(projections) != 1:
+        raise ValueError('No unique view projection')
+    vp = projections.pop()
+
+    # Compare within each frame and program so camera motion and near/far
+    # shader switches don't masquerade as material changes.
+    fields = set()
+    for group in variants.values():
+        fields.update(k for k, v in group[0].items() if len(v) <= 4 and any(u[k] != v for u in group))
+    fields = sorted(fields)
+
+    def rank(cmd):
+        # Prefer the variant with shadow inputs. Keep the largest model
+        # as its representative so replay enables precise clipping.
+        return len(cmd[7]), max(map(abs, cmd[7][model]))
+
+    meshes, materials = defaultdict(set), defaultdict(set)
+    templates = {}
+    for i, (frame, draws) in enumerate(zip(frames, samples)):
+        for cmd in frame['commands']:
+            if cmd[0] == 'target':
+                target = cmd[1]
+            elif cmd[0] == 'state':
+                viewport = tuple(cmd[1])
+            if id(cmd) not in draws:
+                continue
+            mesh, key, color = draws[id(cmd)]
+            u = cmd[7]
+            if vp not in u or (color and any(k not in u for k in fields)):
+                raise ValueError('Incompatible shader variants')
+            material = tuple(tuple(u[k]) for k in fields) if color else None
+            if i:
+                if key not in meshes[mesh] or color and key not in materials[mesh, material]:
+                    raise ValueError('Geometry or material changed after the opening frame')
+                continue
+            if color:
+                meshes[mesh].add(key)
+                materials[mesh, material].add(key)
+            batch = target, viewport, mesh, material
+            if batch not in templates or rank(cmd) > rank(templates[batch]):
+                templates[batch] = cmd
+
+    # A light viewport must be able to draw objects outside the original
+    # cascade. Cull the whole mesh group again at the live camera position.
+    groups = {id(cmd): sorted(meshes[mesh] if mat is None else materials[mesh, mat])
+              for (_, _, mesh, mat), cmd in templates.items()}
+    commands, pending, batches = [], [], []
+    frame = frames[0]
+    for cmd in frame['commands']:
+        pending.append(cmd)
+        if cmd[0] not in ('draw', 'clear', 'blit'):
+            continue
+        if cmd[0] == 'draw':
+            if id(cmd) in samples[0] and id(cmd) not in groups:
+                commands.extend(c for c in pending if c[0] == 'link' or (c[0] == 'texture' and c[5]))
+                pending.clear()
+                continue
+            batches.append(groups.get(id(cmd)))
+        commands.extend(pending)
+        pending.clear()
+    frame.update(commands=commands + pending, draws=len(batches))
+    payload.update(camera=cameras[0], model=model, inverse=inverse, vp=vp, batches=batches,
+                   frames=frames[:1], blobs=payload['blobs'][:payload.pop('openingBlobs')])
+    print(f'{sum(map(len, meshes.values()))} entities, {len(materials)} materials, {len(batches)} draw templates')
 
 
 def sample(frame, blobs):

@@ -368,20 +368,25 @@ python3 scripts/unity/capture.py --game kapara --gpu
 python3 scripts/unity/build.py --game kapara --gpu
 ```
 
-The tracer captures only the first camera render. The compiler matches
-object matrices to scene entities, groups 416 draws into 12 templates and
-keeps the original vertex streams, shader stages, textures and six render
-targets. The [live renderer](../scripts/unity/gpu.mjs) rebuilds the visible
-objects for the camera and each shadow cascade from the current PhysX
-poses. It updates the view and shadow transforms before drawing. Later
-camera images stay in the verifier, including the view near the finish.
+The [binder](../scripts/slices/bindings.py) compares GL submissions at
+ticks 0 and 560 with the managed simulation snapshots. It finds the eye,
+projection and model/inverse pairs by their values. It groups objects by
+geometry and material inputs that vary within a shader in a single frame.
+It needs no renderer IDs, material queries or known shader names. It matched
+200 objects at the start and checked the 192 still submitted at tick 560.
 
-This 3.63 MB standalone cut needs WebGL 2 with `EXT_color_buffer_float`
-and multisampled HDR. On eight desktop reference views the worst mean
-absolute RGB difference was 0.106/255. This adapter assumes Unity's
-built-in forward renderer, one translating camera with fixed orientation,
-one shared depth mesh and unambiguous object positions at capture. It
-doesn't reconstruct Unity's UI. Add `--pair` to the build for the other
+Only the opening submission ships: 416 draws become 10 templates. The
+[live renderer](../scripts/unity/gpu.mjs) moves the world relative to the
+opening camera and culls the current poses for each shadow cascade and the
+main view. On eight desktop reference views the worst mean absolute RGB
+difference was 0.104/255. The 3.68 MB cut needs WebGL 2 with
+`EXT_color_buffer_float` and multisampled HDR.
+
+This path assumes one translating camera with fixed orientation and lens,
+unique entity positions, centered unit meshes shared between color and depth,
+and fixed materials with all objects visible at the cut. It still needs the
+managed simulation recipe and doesn't reconstruct Unity's UI.
+Add `--pair` to the build for the other
 Unity game, or [pair Kapara with a native cut](slicing.md#play-with-reconstructed-graphics).
 
 ### Sampled materials instead of shaders

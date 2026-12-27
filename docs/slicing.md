@@ -300,7 +300,7 @@ measurements of the games' simulation or of new input.
 This is a sampled-frame tool, not a streaming recorder. GPU readback stalls
 the game and the packer holds unique resources in memory. Replay covers a
 subset of the calls above: the native player's fixed-function shader or
-compatible GLSL 150/330, floating-point and unsigned integer attributes,
+compatible GLSL 150/330/450, floating-point and unsigned integer attributes,
 ordinary uniforms, compatible uniform blocks, 2D, cube and 3D samplers
 and single-color targets. Each draw retains the block's bytes at its bound
 offset, not the surrounding ring buffer. Blocks must have matching layouts
@@ -328,7 +328,7 @@ from a frame alone.
 | --- | --- | ---: | ---: |
 | Speedway | 3,359 frames, 9 routes | 140,258 / 223,408 | 0.345 |
 | Bank turn | 370 frames, 4 routes | 55,421 / 55,791 | 0.225 |
-| First gates | 5 routes, same win/loss ticks | 12 templates for 200 renderers | 0.106 |
+| First gates | 5 routes, same win/loss ticks | 10 templates for 200 entities | 0.104 |
 
 The native comparison checks observed state, time and command signatures
 every frame, then pixels at the end of each route. The Unity comparison

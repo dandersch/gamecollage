@@ -102,10 +102,10 @@ def capture(recipe, archive, out, graphics, gpu=False):
                     directory.mkdir(mode=0o700)
                     tracer = []
                     if gpu and extra:
-                        if cameras[:1] != [0]:
-                            raise ValueError('GPU capture needs the cut camera first')
+                        if cameras[:1] != [0] or extra not in cameras:
+                            raise ValueError('GPU capture needs a render at both snapshots')
                         tracer = ['python3', SRC.parent / 'slices/tracegpu.py', 'capture', '--boundary', 'read',
-                                  '--frames', '0', '--i386', directory / 'gpu', '--']
+                                  '--frames', f'0,{cameras.index(extra)}', '--i386', directory / 'gpu', '--']
                     run(*display, 'timeout', '-k', '2', '60' if graphics else '20', *tracer, player, '-batchmode', *flags, '-logFile', log,
                         cwd=root, stdout=subprocess.DEVNULL,
                         env=dict(HOME=directory, XDG_RUNTIME_DIR=directory, PATH='/usr/bin:/bin', CUT_DIR=directory, CUT_TYPES=types,

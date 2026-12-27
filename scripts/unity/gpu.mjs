@@ -5,71 +5,45 @@ import {openFrame} from '../native/gl.mjs';
 // Preserve the desktop render targets, shaders, lighting and material inputs.
 // Rebuild the visible sets (including each shadow cascade) on every render.
 export async function gpuView({gpu, snapshot}) {
-  const {canvas, frame, camera, batches, compile} = await openFrame(gpu);
-  const matrix = name => `hlslcc_mtx4x4unity_${name}[0]`;
-  const model = matrix('ObjectToWorld'), inverse = matrix('WorldToObject'), vp = matrix('MatrixVP');
-  const matrices = new Matrix4(), rotation = new Quaternion(), frustum = new Frustum();
-  const eye = new Vector3(), delta = new Vector3(), shift = new Matrix4();
+  const {canvas, frame, camera, batches, model, inverse, vp, compile} = await openFrame(gpu);
+  const rotation = new Quaternion(), shift = new Vector3();
   const objects = new Map();
   const bindings = new Map();
   let i = 0;
   for (const cmd of frame.commands) {
     if (cmd[0] !== 'draw') continue;
-    const surface = batches[i++], original = cmd[7], u = structuredClone(original);
-    // Always start from the cut's matrices, even when switching between
-    // two saved worlds or rendering an earlier simulation tick.
-    function translate(name, stride) {
-      if (!original[name]) return;
-      for (let j = 0; j < original[name].length; j += stride) {
-        for (let k = 0; k < 3; k++) u[name][j+k] = original[name][j+k] + delta.getComponent(k);
-      }
-    }
-    function moveView(name) {
-      for (let j = 0; j < original[name].length; j += 16)
-        matrices.fromArray(original[name], j).multiply(shift).toArray(u[name], j);
-    }
-    if (surface === null) {
-      if (!u[matrix('WorldToShadow')]) continue; // final color conversion
-      bindings.set(cmd, submit => {
-        eye.toArray(u[matrix('CameraToWorld')], 12);
-        translate('unity_ShadowSplitSpheres[0]', 4);
-        moveView(matrix('WorldToShadow'));
-        submit(u);
-      });
-    } else bindings.set(cmd, submit => {
-      moveView(vp);
-      frustum.setFromProjectionMatrix(matrices);
-      translate('_WorldSpaceCameraPos', 3);
-      translate('unity_ShadowFadeCenterAndType', 4);
-      for (const object of objects.values()) {
-        if (!object.visible || (surface !== 'casters' && object.surface !== surface)) continue;
-        if (!frustum.intersectsSphere(object.bounds)) continue;
+    const ids = batches[i++];
+    if (!ids) continue;
+    const u = {...cmd[7]}, normal = new Float32Array(u[inverse].length);
+    const frustum = new Frustum().setFromProjectionMatrix(new Matrix4().fromArray(u[vp]));
+    const group = ids.map(id => {
+      if (!objects.has(id)) objects.set(id, {bounds:new Sphere(), world:new Matrix4(), inverse:new Matrix4()});
+      return objects.get(id);
+    });
+    bindings.set(cmd, submit => {
+      for (const object of group) {
+        if (!object.visible || !frustum.intersectsSphere(object.bounds)) continue;
         u[model] = object.world.elements;
-        u[inverse] = object.normal;
+        for (let j = 0; j < normal.length; j++) normal[j] = object.inverse.elements[j];
+        u[inverse] = normal;
         submit(u);
       }
     });
   }
   const player = compile(bindings);
-  for (const e of Object.values(snapshot.entities)) {
-    if (e.surface < 0 || e.prefab) continue;
-    objects.set(e.id, {surface:e.surface, bounds:new Sphere(), world:new Matrix4(), normal:new Float32Array(12)});
-  }
   function draw({entities}) {
-    eye.copy(entities[camera].position);
-    delta.subVectors(eye, snapshot.entities[camera].position);
-    shift.makeTranslation(-delta.x, -delta.y, -delta.z);
+    // Move the world relative to the opening eye. All camera and shadow
+    // passes can then keep their original uniforms, including cascade splits.
+    shift.subVectors(snapshot.entities[camera].position, entities[camera].position);
     for (const [id, object] of objects) {
       const e = entities[id];
       object.visible = e?.active;
       if (!object.visible) continue;
-      const {world, normal, bounds} = object;
-      bounds.center.copy(e.position);
+      const {world, bounds} = object;
+      bounds.center.addVectors(e.position, shift);
       bounds.radius = .5 * Math.hypot(e.scale.x, e.scale.y, e.scale.z);
-      world.compose(e.position, rotation.copy(e.rotation), e.scale);
-      // Only the first three columns of the inverse are active in these shaders.
-      const elements = matrices.copy(world).invert().elements;
-      for (let j = 0; j < normal.length; j++) normal[j] = elements[j];
+      world.compose(bounds.center, rotation.copy(e.rotation), e.scale);
+      object.inverse.copy(world).invert();
     }
     player.render();
   }

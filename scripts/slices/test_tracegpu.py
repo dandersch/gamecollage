@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 
+import bindings
 import camera
 
 
@@ -52,6 +53,34 @@ class TraceGPUTest(unittest.TestCase):
         self.assertEqual(camera.discover(commands, 8, 8, None)['matrix'][14], 8)
         commands[2] = color
         self.assertIsNone(camera.discover(commands, 8, 8, None))
+
+    def test_entity_batches_follow_motion_not_draw_order(self):
+        def frame(z, objects):
+            vp = [1,0,0,0, 0,1,0,0, 0,0,-1,-1, 0,0,z-.25,z]
+            basis = [1,0,0,0, 0,1,0,0, 0,0,1,0]
+            commands = [['target', 0], ['state', [0,0,8,8], None, [1,1,1,1]]]
+            for x, tint in objects:
+                uniforms = dict(a=vp, b=[0,0,z], c=basis+[x,0,0,1], d=basis, e=[tint])
+                commands.append(['draw', 9, 4, 3, 1, None, [], uniforms])
+            return dict(commands=commands, width=8, height=8)
+
+        frames = [frame(8, [(1,0), (2,1), (3,0)]), frame(5, [(3,0), (2,1), (-1,0)])]
+        positions = [{1:[x,0,0], 2:[2,0,0], 3:[3,0,0], 4:[0,0,z], 5:[0,0,8]}
+                     for x, z in [(1,8), (-1,5)]]
+        payload = dict(frames=frames, openingBlobs=1, blobs=['first','later'])
+        positions[1][5] = [0,0,5]
+        with self.assertRaisesRegex(ValueError, 'unique moving camera'):
+            bindings.bind_entities(payload, positions)
+        positions[1][5] = [0,0,8]
+        positions[1][1] = [1,0,0]
+        with self.assertRaisesRegex(ValueError, 'unique entity'):
+            bindings.bind_entities(payload, positions)
+        positions[1][1] = [-1,0,0]
+        bindings.bind_entities(payload, positions)
+        self.assertEqual(payload['camera'], 4)
+        self.assertCountEqual(payload['batches'], [[1,3], [2]])
+        self.assertEqual(payload['blobs'], ['first'])
+        self.assertEqual(len(payload['frames']), 1)
 
     def test_recycled_names_and_readback_window(self):
         with tempfile.TemporaryDirectory() as tmp:
