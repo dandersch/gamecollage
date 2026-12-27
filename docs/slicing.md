@@ -190,6 +190,28 @@ steering in Racing, and the moving player on both the finish and dodge
 routes in 32-bit Unity Kapara. The latter used the existing input and
 readback harness; its independent gameplay log wasn't a search input.
 
+### Find the perspective camera
+
+`--poses` also searches full-viewport color draws for a single centered
+perspective view. The [detector](../scripts/slices/camera.py) uses no
+shader names or engine offsets. In a uniform block it looks for a
+projection and two rigid transforms that invert each other. It picks the
+view direction that puts more distinct model origins on screen, requiring
+at least two and rejecting ties. For a combined view-projection uniform
+it checks that a separate eye vector maps to zero clip X, Y and W, with
+nonzero Z. Competing views leave the camera unresolved.
+
+When every sample resolves, `poses.json` includes `camera.samples` from
+the opening onward: camera-to-world matrices, projection scales and
+vertical field of view in degrees. `camera.sources` lists memory matches
+that predicted a new final pose. An empty list means the tracer found
+the view but couldn't establish a moving memory source.
+
+Racing and Platformer both yielded 40° views from uniform blocks. Kapara
+yielded 60° from combined matrices. Its position matched the independent
+Unity log bit for bit in all 12 samples across both routes. Only XYZ
+matched memory there, insufficient for [full transform playback](scenes.md#drive-draws-from-memory-instead-of-mesh-observations).
+
 ## Rebuild selected frames in WebGL 2
 
 `capture` snapshots draw inputs from the running OpenGL game. The offline

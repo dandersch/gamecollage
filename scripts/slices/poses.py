@@ -1,5 +1,6 @@
 """Find persistent float transforms by predicting draws from pre-render memory."""
 from collections import defaultdict
+from contextlib import closing
 import errno
 import json
 import math
@@ -8,6 +9,8 @@ from pathlib import Path
 import signal
 import struct
 import subprocess
+
+import camera
 
 
 # Indices into a column-major GL mat4 in order of increasing CPU address.
@@ -72,12 +75,31 @@ def locate(memory, targets):
                     pos = data.find(pattern, pos+1)
 
 
+def submissions(env):
+    # The recorder flushes both streams at each end marker. Stop reading
+    # there so a paused player can append the next sample later.
+    with open(env['TRACE_GPU_COMMANDS']) as stream, open(env['TRACE_GPU_BYTES'], 'rb') as binary:
+        def read(ref):
+            offset, size = ref['blob']
+            return os.pread(binary.fileno(), size, offset)
+
+        for line in stream:
+            cmd = json.loads(line)
+            if cmd[0] == 'begin':
+                number, commands = cmd[1], []
+            elif cmd[0] in ('state', 'draw'):
+                commands.append(cmd)
+            elif cmd[0] == 'end':
+                models = {m for c in commands if c[0] == 'draw' for _, m in matrices(c)}
+                yield number, models, camera.discover(commands, cmd[2], cmd[3], read)
+
+
 def sample(command, env, selected):
     # At the third stop the first two submissions have been flushed. Find
     # newly seen poses in the *second* pre-render snapshot. For subsequent
     # frames read only those candidates, before seeing the new GPU values.
     history = {}
-    with subprocess.Popen(command, env=dict(env, TRACE_GPU_POSES=str(os.getpid()))) as child:
+    with closing(submissions(env)) as frames, subprocess.Popen(command, env=dict(env, TRACE_GPU_POSES=str(os.getpid()))) as child:
         try:
             for i, number in enumerate(selected):
                 _, status = os.waitpid(child.pid, os.WUNTRACED)
@@ -91,17 +113,14 @@ def sample(command, env, selected):
                     if i == 1:
                         memory = list(resident(child.pid, fd))
                     if i == 2:
-                        poses = {}
-                        with open(env['TRACE_GPU_COMMANDS']) as stream:
-                            for line in stream:
-                                cmd = json.loads(line)
-                                if cmd[0] == 'begin':
-                                    current = poses[cmd[1]] = set()
-                                elif cmd[0] == 'draw':
-                                    current.update(m for _, m in matrices(cmd))
-                        if list(poses) != selected[:3]:
+                        first, still, opening = next(frames)
+                        second, current, view = next(frames)
+                        if [first, second] != selected[:2]:
                             raise ValueError('Unexpected pose sample boundary')
-                        history = {k: [k[2]] for k in locate(memory, poses[selected[1]] - poses[selected[0]])}
+                        targets = current - still
+                        if opening and view and opening != view:
+                            targets.add(view['matrix'])
+                        history = {k: [k[2]] for k in locate(memory, targets)}
                         del memory
                     for key, track in list(history.items()):
                         addr, layout, initial = key
@@ -123,13 +142,14 @@ def sample(command, env, selected):
                 child.send_signal(signal.SIGCONT)
             if child.wait():
                 raise subprocess.CalledProcessError(child.returncode, command)
+            views = [opening, view, *(v for _, _, v in frames)]
         finally:
             if child.returncode is None:
                 child.kill()
-    return history
+    return history, views
 
 
-def correlate(frames, history):
+def correlate(frames, history, views):
     # Match geometry, not draw order. A single mesh may be drawn several
     # times, with different shaders for depth, shadows and final color.
     samples = []
@@ -159,4 +179,9 @@ def correlate(frames, history):
         bindings = [dict(uniform=name, draws=[s[m][name, mesh] for s, m in zip(samples, track)])
                     for name, mesh in sorted(keys)]
         tracks.append(dict(sources=sources, bindings=bindings))
-    return dict(frames=[f['number'] for f in frames[1:]], rejected=rejected, tracks=tracks)
+    result = dict(frames=[f['number'] for f in frames[1:]], rejected=rejected, tracks=tracks)
+    if len(views) == len(frames) and all(views):
+        path = tuple(view['matrix'] for view in views[1:])
+        sources = groups.get(path, []) if len(set(path[:-1])) >= 3 and path[-1] not in path[:-1] else []
+        result['camera'] = dict(samples=views, sources=sources)
+    return result

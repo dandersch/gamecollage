@@ -207,7 +207,7 @@ def run(args):
         env['LD_PRELOAD'] = ':'.join(filter(None, [env.get('LD_PRELOAD'), str(library)]))
         if args.mode == 'capture' and args.poses:
             import poses
-            history = poses.sample(args.command, env, selected)
+            history, views = poses.sample(args.command, env, selected)
         else:
             subprocess.run(args.command, env=env, check=True)
         if not trace.exists():
@@ -218,8 +218,12 @@ def run(args):
                 raise ValueError(f"Incomplete GPU trace: {report['gaps']}")
             frames, opening_blobs = pack(folder, folder / 'capture', selected)
             if args.poses:
-                result = poses.correlate(frames, history)
+                result = poses.correlate(frames, history, views)
                 result.update(layouts=poses.LAYOUTS, openingBlobs=opening_blobs)
+                if 'camera' in result:
+                    view = result['camera']
+                    print(f"tracegpu: {view['samples'][0]['fov']:.2f}° vertical FoV, "
+                          f"{len(view['sources'])} predictive camera sources", file=sys.stderr)
                 (folder / 'capture/poses.json').write_text(json.dumps(result, indent=2))
                 print(f"tracegpu: {len(result['tracks'])} moving poses predicted, {result['rejected']} failed holdout",
                       file=sys.stderr)

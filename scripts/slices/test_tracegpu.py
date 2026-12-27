@@ -6,16 +6,53 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+
+import camera
 
 
 TOOL = [sys.executable, Path(__file__).with_name('tracegpu.py')]
 
 
 class TraceGPUTest(unittest.TestCase):
+    def test_camera_direction_from_visible_origins(self):
+        def pose(x, z):
+            return [1,0,0,0, 0,1,0,0, 0,0,1,0, x,0,z,1]
+
+        world, view = pose(2, 8), pose(-2, -8)
+        projection = [.5,0,0,0, 0,1,0,0, 0,0,-1,-1, 0,0,-.25,0]
+        commands = [['state', [0,0,16,8], None, [1,1,1,1]]]
+        for x in (1, 3):
+            commands.append(['draw', 1, 0, 0, 0, 0, 0, {'a': pose(x, 0)}, [['b', 0]]])
+        for a, b in ((world, view), (view, world)):
+            block = struct.pack('<52f', *a, 8,7,6,5, *projection, *b)
+            result = camera.discover(commands, 16, 8, lambda _: block)
+            self.assertEqual(list(result['matrix']), world)
+            self.assertAlmostEqual(result['fov'], 90)
+        # An orthographic pass isn't evidence. If both directions see
+        # the same objects, neither matrix order nor offset breaks the tie.
+        ortho = struct.pack('<48f', *view, *pose(0, 0), *world)
+        self.assertIsNone(camera.discover(commands, 16, 8, lambda _: ortho))
+        for cmd in commands[1:]:
+            cmd[7]['a'][14] = -24
+        self.assertIsNone(camera.discover(commands, 16, 8, lambda _: block))
+
+    def test_competing_perspective_views(self):
+        def draw(z):
+            vp = [1,0,0,0, 0,1,0,0, 0,0,-1,-1, 0,0,z-.25,z]
+            return ['draw', 1, 0, 0, 0, 0, 0, {'p': vp, 'q': [0, 0, z]}]
+
+        color = ['state', [0,0,8,8], None, [1,1,1,1]]
+        depth = ['state', [0,0,8,8], None, [0,0,0,0]]
+        commands = [color, draw(8), depth, draw(3)]
+        self.assertEqual(camera.discover(commands, 8, 8, None)['matrix'][14], 8)
+        commands[2] = color
+        self.assertIsNone(camera.discover(commands, 8, 8, None))
+
     def test_recycled_names_and_readback_window(self):
         with tempfile.TemporaryDirectory() as tmp:
             trace = Path(tmp) / 'events'
@@ -86,6 +123,10 @@ read source:4
             self.assertNotIn(addresses[1], [s['address'] for s in track['sources']])
             self.assertEqual(track['bindings'], [{'uniform': 'q', 'draws': [[1], [0], [1], [0]]}])
             self.assertGreaterEqual(report['rejected'], 1)
+            view = report['camera']
+            self.assertIn({'address': addresses[2], 'layout': 'xyz'}, view['sources'])
+            self.assertEqual([v['matrix'][12:15] for v in view['samples']], [[i, 2, 8] for i in range(5)])
+            self.assertAlmostEqual(view['samples'][0]['fov'], 90)
 
 
 TRIANGLE = r'''
@@ -101,7 +142,8 @@ int main(int argc, char **argv) {
     GLuint p = glCreateProgram();
     const char *src[] = {
         argc == 1 ? "#version 330\n layout(location=0) in vec2 xy; void main(){gl_Position=vec4(xy,0,1);}" :
-        "#version 330\n layout(location=0) in vec2 xy; uniform mat4 q; void main(){gl_Position=q*vec4(xy,0,1);}",
+        "#version 330\n layout(location=0) in vec2 xy; uniform mat4 q,r; uniform vec3 s;"
+        "void main(){gl_Position=r*q*vec4(xy+s.xy,0,1);}",
         "#version 330\n uniform sampler2D a[2]; uniform uint blob; layout(std140) uniform Tint {uvec4 value;};"
         "out vec4 c; void main(){c=vec4(texture(a[0],vec2(0)).r,texture(a[1],vec2(0)).g,value.x-blob,1);}"};
     for (int i = 0; i < 2; i++) {
@@ -146,7 +188,8 @@ int main(int argc, char **argv) {
         // The static draw changes order. A second heap copy agrees on
         // every training frame, then goes stale on the blind sample.
         float *live = calloc(16, sizeof(float)), *old = calloc(16, sizeof(float));
-        printf("%p %p\n", (void *)live, (void *)old);
+        float *eye = calloc(3, sizeof(float));
+        printf("%p %p %p\n", (void *)live, (void *)old, (void *)eye);
         live[0] = live[5] = live[10] = live[15] = 1;
         float still[16];
         memcpy(still, live, sizeof still);
@@ -155,6 +198,10 @@ int main(int argc, char **argv) {
             live[13] = -.375f;
             live[0] = 1.f + i*.25f;
             if (i < 4) memcpy(old, live, sizeof still);
+            eye[0] = i; eye[1] = 2; eye[2] = 8;
+            glUniform3fv(glGetUniformLocation(p, "s"), 1, eye);
+            glUniformMatrix4fv(glGetUniformLocation(p, "r"), 1, GL_FALSE,
+                               (float[]){1,0,0,0, 0,1,0,0, 0,0,-1,-1, -i,-2,7.75f,8});
             glClear(GL_COLOR_BUFFER_BIT);
             for (int j = 0; j < 2; j++) {
                 glUniformMatrix4fv(glGetUniformLocation(p, "q"), 1, GL_FALSE, j == i%2 ? live : still);
