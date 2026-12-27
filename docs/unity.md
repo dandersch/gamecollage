@@ -256,8 +256,46 @@ the image at the same tick.
 
 This assumes one rigid object per draw, unique origins and a fixed lens.
 Visibility and light clusters stay at their opening settings, so the purple
-light near the pins fades as the camera moves. The simulation still uses
-Unity's input and rigid-body observer. Only the graphics binding is automatic.
+light near the pins fades as the camera moves. `--gpu` still samples the
+rigid bodies and camera through Unity. To remove those reads, rebuild the
+simulation with `--memory-poses` instead.
+
+### Drive Bowling from Wasm memory
+
+```sh
+xvfb-run -a uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/unity/native.py \
+  --game bowling --memory-poses --out .cache/bowling-memory
+node scripts/unity/verify-browser.mjs "file://$PWD/.cache/bowling-memory/site/index.html" \
+  .cache/bowling-memory/references.json
+```
+
+The CPU cut skips collider discovery and never asks Unity for a body or
+camera pose. A separate graphics run captures the opening draw list and
+six more sets of uniforms. The [matcher](../scripts/unity/rigid.mjs)
+compares model axes and translations with positions and XYZW quaternions
+in the stripped guest. Every byte must be present. The first mover must
+follow the GPU trajectory, as must the camera. Other bodies can settle
+slightly differently and take different paths after impact.
+
+Steering exposes two pins a straight throw missed. All bodies must share
+a record layout. When several copies agree at release, a majority must
+agree through all calibration throws. The player reads 84 floats per tick:
+seven for each of eleven bodies and seven for the camera. It ships only
+the opening GPU frame and the word indices, without the calibration runs.
+
+In a separate build with Unity's getters enabled for comparison, all
+38,760 poses across 19 throws agreed within 0.000001 world units in
+position and 0.00000014 in quaternion distance. In a stripped build,
+all 14,280 pose words in a 170-tick countersteer matched the resumed
+desktop process bit for bit. The ordinary exchange check in this mode
+covers audio cues and frame counters, not poses.
+
+This mode still needs the Bowling input and checkpoint recipe and the
+pin-count rule. It assumes stable memory locations for a whole throw.
+Use the offline timeline to trim after capture. `--window` and live
+recompilation can change the layout, and the alternate **Remix** view
+needs collider dimensions the cut no longer reads. `--graphics-only`
+can refresh a build made with the same mode.
 
 ## Pair two native Unity versions
 

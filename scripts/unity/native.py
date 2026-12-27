@@ -30,6 +30,7 @@ sys.path.append(str(SRC.parent / 'slices'))
 import bindings
 
 TICKS = 350
+POSE_TICKS = (0, 4, 32, 64, 94, 118, 144)
 LAST_BURN = 66  # Final safe ignition in the pinned RocketSlam descent.
 ROUTES = dict(impact='0'*TICKS, escape='5'*TICKS, reverse='8'*TICKS,
               pickup=':'*68 + '6'*82 + '0'*(TICKS-150), wave='5'*150 + '0'*(TICKS-150),
@@ -235,6 +236,7 @@ def prepared(out, game, source, gpu=False):
         (lib / dll).rename(root / dll)
         run('gcc', '-O2', '-shared', '-fPIC', '-o', root / 'libcheckpoint.so', SRC / 'checkpoint.c')
         run('mcs', '-target:library', '-unsafe', '-nostdlib', '-noconfig',
+            *(['-define:MEMORY_POSES'] if gpu == 'memory' else []),
             *(['-define:WORLD', f'-r:{lib}/UnityEngine.TerrainModule.dll', SRC / 'World.cs']
               if game in ('bowling', 'rocket') else []),
             *(['-define:ROCKET', f'-r:{root / dll}', SRC / 'Rocket.cs'] if game == 'rocket' else []),
@@ -270,9 +272,11 @@ def prepared(out, game, source, gpu=False):
                 graphics = dict(env, HOME=home, CUT_WORLD=str(spec.get('followTicks', 0)))
                 tracer = []
                 if gpu:
-                    graphics.update(CUT_GPU='1', CUT_WORLD='70')
+                    samples = POSE_TICKS if gpu == 'memory' else (0,)
+                    graphics.update(CUT_GPU=','.join(map(str, samples)), CUT_WORLD=str(max(70, *samples)))
+                    frames = [str(i) for i, t in enumerate(sorted((*samples, 70))) if t != 70]
                     tracer = [sys.executable, SRC.parent / 'slices/tracegpu.py', 'capture', '--boundary', 'read',
-                              '--frames', '0', root / 'gpu', '--']
+                              '--uniform-samples', '--frames', ','.join(frames), root / 'gpu', '--']
                 run(*tracer, player, '-batchmode', '-force-glcore', '-screen-width', '640', '-screen-height', '400',
                     '-screen-fullscreen', '0', *cmd[3:], cwd=root, stdout=subprocess.DEVNULL, timeout=120,
                     env=graphics)
@@ -437,24 +441,33 @@ def cut(out, game, gpu=False):
     stage = json.loads((out / 'stage.json').read_text())
     if game in ('bowling', 'rocket'):
         spec = json.loads((SRC / f'{game}.json').read_text())
-        if game == 'bowling' and len(stage['bodies']) != 11:
-            raise ValueError('Expected the ball and ten pins')
         data = dict(game=game, ticks=spec['ticks'], stage=stage, demo=[0]*spec['ticks'],
                     snapshot=dict(tick=0, inputs=[], dt=.02))
-        # Instance IDs change between launches. Match the bodies before
-        # preroll, when pins are still in their starting arrangement.
-        initial = stage.pop('initial', stage['frame'])
-        count = len(stage['bodies']) if 'bodies' in stage else 1
-        positions = [initial[2+12*i:5+12*i] for i in range(count)]
         if gpu:
             with gzip.open(out / 'draws.json.gz') as stream:
                 payload = json.load(stream)
-            bindings.bind_blocks(payload, positions, initial[-11:-8])
+        # Instance IDs change between launches. Match the bodies before
+        # preroll, when pins are still in their starting arrangement.
+        if gpu == 'memory':
+            refs = json.loads((out / 'references.json').read_bytes())
+            routes = [refs['straight']['keys']] + [r['keys'] for name, r in refs.items()
+                      if name.startswith(('left', 'right'))]
+            stage['rigid'], positions, eye = bindings.discover_blocks(
+                payload, POSE_TICKS, out / 'step.wasm', routes, len(stage['frame']))
+        else:
+            initial = stage.pop('initial', stage['frame'])
+            count = len(stage['bodies']) if 'bodies' in stage else 1
+            positions = [initial[2+12*i:5+12*i] for i in range(count)]
+            eye = initial[-11:-8]
+        if game == 'bowling' and len(positions) != 11:
+            raise ValueError(f'Expected the ball and ten pins, found {len(positions)} bodies')
+        if gpu:
+            bindings.bind_blocks(payload, positions, eye)
             data['gpu'] = base64.b64encode(gzip.compress(json.dumps(payload, separators=(',', ':')).encode(), mtime=0)).decode()
         else:
             world = out / 'world.json'
             capture = json.loads(world.read_bytes())
-            if len(capture['bodies']) != count or not capture['instances']:
+            if len(capture['bodies']) != len(positions) or not capture['instances']:
                 raise ValueError('Graphics and simulation have different scene layouts')
             slots = []
             for p in capture['bodies']:
@@ -516,7 +529,10 @@ if __name__ == '__main__':
     parser.add_argument('--window', nargs=3, metavar=('ROUTE', 'START', 'END'), help='trace just this interval')
     parser.add_argument('--pair', action='store_true', help='include the other built native Unity cut')
     parser.add_argument('--graphics-only', action='store_true', help='refresh a built Unity 6 cut without retraining')
-    parser.add_argument('--gpu', action='store_true', help='bind intercepted draws instead of extracting Bowling meshes')
+    graphics = parser.add_mutually_exclusive_group()
+    graphics.add_argument('--gpu', action='store_true', help='bind intercepted draws instead of extracting Bowling meshes')
+    graphics.add_argument('--memory-poses', dest='gpu', action='store_const', const='memory',
+                          help='bind Bowling draws directly to Wasm without observing bodies or the camera')
     parser.add_argument('--serve', type=int, metavar='PORT', help='keep the checkpoint for live repair on localhost')
     parser.add_argument('--on-demand', action='store_true', help='with --serve, start after the seed routes')
     args = parser.parse_args()
@@ -526,7 +542,9 @@ if __name__ == '__main__':
         parser.error(f'No installed release at {args.source}')
     game = args.game
     if args.gpu and game != 'bowling':
-        parser.error('--gpu needs --game bowling')
+        parser.error('--gpu and --memory-poses need --game bowling')
+    if args.gpu == 'memory' and (args.window or args.serve):
+        parser.error('--memory-poses needs a complete offline cut with a fixed memory layout')
     out = OUT / ('native' if game == 'dont-fall' else game)
     if args.serve:
         out = out.with_name(out.name + '-live')
@@ -539,6 +557,8 @@ if __name__ == '__main__':
             parser.error('--graphics-only needs a built Unity 6 cut without --serve or --window')
         if json.loads((out / 'cut.json').read_bytes())['game'] != game:
             parser.error('The built cut belongs to another game')
+        if game == 'bowling' and ('bodies' not in json.loads((out / 'stage.json').read_bytes())) != (args.gpu == 'memory'):
+            parser.error('Changing --memory-poses requires rebuilding the simulation')
         with prepared(out, game, args.source, args.gpu):
             bundle(out, game, args.pair, args.gpu)
     else:

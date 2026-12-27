@@ -3,11 +3,21 @@ import {machine} from '../native/sparse.mjs';
 // Two input axes, one slot per body or trigger, audio cues, camera and phase counters.
 export const stride = 12, cameraWords = 11;
 
-export function start(module, length, prepare, tick = 0) {
+export function start(module, length, prepare, tick = 0, rigid) {
   const guest = machine(module, prepare);
   const {memory, io, step, wakes} = guest;
   tick += guest.origin?.value ?? 0;
   const state = new Float32Array(memory.buffer, io.value, length);
+  // Keep the raw exchange intact for comparisons. Append the same live
+  // memory words after a step and after restoring a checkpoint.
+  const data = rigid && new Float32Array(memory.buffer);
+  const poses = rigid && new Float32Array(length + rigid.length);
+  function frame() {
+    if (!rigid) return state;
+    poses.set(state);
+    for (let i = 0; i < rigid.length; i++) poses[length+i] = data[rigid[i]];
+    return poses;
+  }
   function advance(keys) {
     state[0] = (keys & 1) - (keys >> 1 & 1);
     state[1] = (keys >> 2 & 1) - (keys >> 3 & 1);
@@ -17,10 +27,10 @@ export function start(module, length, prepare, tick = 0) {
     // plausible poses for several frames, so check each callback directly.
     if (state.subarray(-4).some(n => n !== tick))
       throw Error(`Unity frame ${tick}: unexpected callback counts ${state.slice(-4)}`);
-    return state;
+    return frame();
   }
   advance.guest = guest;
-  advance.frame = () => state;
+  advance.frame = frame;
   advance.wakes = wakes;
   return advance;
 }

@@ -78,6 +78,7 @@ public static partial class Probe {
     class World : MonoBehaviour {
         readonly int start = int.Parse(Environment.GetEnvironmentVariable("CUT_FRAME")) - 1;
         readonly int followTicks = int.Parse(Environment.GetEnvironmentVariable("CUT_WORLD"));
+        readonly string samples = Environment.GetEnvironmentVariable("CUT_GPU");
         readonly SceneData scene = new SceneData();
         readonly Dictionary<Mesh, int> meshes = new Dictionary<Mesh, int>();
         readonly Dictionary<Material, int> materials = new Dictionary<Material, int>();
@@ -306,12 +307,14 @@ public static partial class Probe {
             int tick = ++frame - start;
             if (tick < 0) return;
             try {
-                // Reference pixels stay outside the cut. The GPU path only
-                // intercepts the opening render; reserve a later one for checks.
+                // Reference pixels stay outside the cut. Reserve a later view
+                // for checks independently of any calibration samples.
                 if (tick == 0) File.WriteAllBytes("camera.png", Render(Camera.main, 640, 400, false));
-                if (Environment.GetEnvironmentVariable("CUT_GPU") != null) {
+                if (samples != null) {
+                    if (tick == 70) File.WriteAllBytes("approach.png", Render(Camera.main, 640, 400, false));
+                    else if (tick > 0 && Array.IndexOf(samples.Split(','), tick.ToString()) >= 0)
+                        Render(Camera.main, 640, 400, false);
                     if (tick < followTicks) return;
-                    File.WriteAllBytes("approach.png", Render(Camera.main, 640, 400, false));
                     Application.Quit();
                     return;
                 }

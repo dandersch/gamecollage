@@ -322,7 +322,7 @@ export async function mount(data, save, restore) {
     canvas.onlostpointercapture = e => { if (drag?.id === e.pointerId) drag = null; };
     $('main').classList.toggle('original', original && racing);
     $('main').classList.toggle('sampled', original && !!cut.lighting);
-    $('#look').hidden = !slot.original;
+    $('#look').hidden = !slot.original || !!cut.stage?.rigid;
     $('#look').textContent = original ? 'Remix' : cut.lighting ? 'Unity light' : 'Original';
   }
   function switchTo(next) {

@@ -157,6 +157,44 @@ class CodeSliceTest(unittest.TestCase):
             self.assertNotEqual(failed.returncode, 0)
             self.assertIn('Unbound draw', failed.stderr)
 
+    def test_rigid_motion_on_an_unfilmed_branch(self):
+        # The first draw moves only under steering. The second moves
+        # first on every route; a stale copy follows it for one tick.
+        def pose(x, camera=False):
+            return [1,0,0,0, 0,1,0,0, 0,0,-1 if camera else 1,0, x,3,4,1]
+
+        body = lambda x: struct.pack('<8f', 0,0,0,1, x,3,4,0)
+        image = body(2) + body(2) + body(20) + struct.pack('<8f', 7,3,4,0, 0,0,0,1)
+        request = dict(routes=['0000', '0100'], length=6, ticks=list(range(5)),
+                       views=[pose(7+i, True) for i in range(5)], opening=[pose(20), pose(2)],
+                       moving=[False, True], models=[[pose(2+i)] for i in range(5)])
+        with TemporaryDirectory() as tmp:
+            wasm = Path(tmp) / 'step.wasm'
+            data = ''.join(f'\\{b:02x}' for b in image + b'\xff'*16)
+            wat = f'''(module (memory (export "memory") 1)
+                (global (export "io") i32 (i32.const 0))
+                (global (export "image") i32 (i32.const 256))
+                (global (export "valid") i32 (i32.const 384))
+                (data (i32.const 256) "{data}")
+                (func $add (param $p i32) (param $v f32)
+                    (f32.store (local.get $p) (f32.add (f32.load (local.get $p)) (local.get $v))))
+                (func (export "step")
+                    (f32.store (i32.const 272) (f32.const 3))
+                    (call $add (i32.const 304) (f32.const 1))
+                    (call $add (i32.const 336) (f32.load (i32.const 0)))
+                    (call $add (i32.const 352) (f32.const 1))
+                    {''.join(f'(call $add (i32.const {i}) (f32.const 1))' for i in range(8,24,4))}))'''
+            subprocess.run(['wat2wasm', '-', '-o', wasm], input=wat, text=True, check=True)
+            command = ['node', Path(__file__).parents[1] / 'unity/rigid.mjs', wasm]
+            binding = json.loads(subprocess.check_output(command, input=json.dumps(request).encode()))
+            self.assertEqual(binding['slots'], [1, 0])
+            self.assertEqual(binding['words'][::7], [76, 84, 88])
+            self.assertEqual(binding['words'][3::7], [72, 80, 92])
+            request['views'] = [pose(7, True)] * 5
+            failed = subprocess.run(command, input=json.dumps(request), capture_output=True, text=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn('camera', failed.stderr)
+
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
     def test_optimistic_survey_separates_branch_directions_and_missing_data(self):
         from optimism import instrument

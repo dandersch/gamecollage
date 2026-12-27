@@ -8,24 +8,30 @@ import {desktopFrames, digest} from '../native/desktop.mjs';
 // when its replacement has the same dimensions and uses the same material.
 function observe(state, frame, stage, sound) {
   const {entities} = state;
-  const camera = frame.length - cameraWords;
-  const cues = 2 + stage.bodies.length * stride;
-  for (let i = 2; i < cues; i += stride) {
-    const id = (i - 2) / stride;
+  const {rigid} = stage;
+  const cueEnd = stage.frame.length - cameraWords;
+  const camera = rigid ? frame.length - 7 : cueEnd;
+  const cues = rigid ? 2 : 2 + stage.bodies.length * stride;
+  const count = rigid ? rigid.length / 7 - 1 : stage.bodies.length;
+  for (let id = 0; id < count; id++) {
+    const i = rigid ? stage.frame.length + id*7 : 2 + id*stride;
+    const q = i + (rigid ? 3 : 6);
     const body = entities[id] ??= {id, controlled:id === 0, scripts:{}, scale:{x:1}};
-    body.radius = frame[i+10];
-    body.trigger = frame[i+11];
+    if (!rigid) {
+      body.radius = frame[i+10];
+      body.trigger = frame[i+11];
+    }
     // A mesh can have neither radius nor trigger scale. Only empty slots
     // have a zero quaternion.
-    body.active = !!(frame[i+6] || frame[i+7] || frame[i+8] || frame[i+9]);
+    body.active = !!(frame[q] || frame[q+1] || frame[q+2] || frame[q+3]);
     if (!body.active) continue;
     body.position = {x:frame[i], y:frame[i+1], z:frame[i+2]};
-    body.rotation = {x:frame[i+6], y:frame[i+7], z:frame[i+8], w:frame[i+9]};
+    body.rotation = {x:frame[q], y:frame[q+1], z:frame[q+2], w:frame[q+3]};
     body.yaw = 2 * Math.atan2(body.rotation.y, body.rotation.w);
   }
   // During restore we only need poses. Never replay the sounds leading
   // up to a save or a failed instruction.
-  for (let i = cues; i < camera && frame[i]; i += 3) {
+  for (let i = cues; i < cueEnd && frame[i]; i += 3) {
     sound?.(frame[i] - 1, frame[i+1], frame[i+2]);
   }
   const eye = entities.camera;
@@ -60,7 +66,7 @@ export function initialize(cut) {
   const update = actions ? actors : observe;
   if (cut.game === 'bowling') cut.snapshot.down = 0;
   if (!actions) cut.snapshot.entities = {camera:{fov, rim, parent:'focus', scripts:{}}, focus:{scripts:{}}};
-  update(cut.snapshot, frame, cut.stage);
+  if (!cut.stage.rigid) update(cut.snapshot, frame, cut.stage);
   return update;
 }
 
@@ -75,14 +81,14 @@ export async function play(data, load, save) {
     modules.set(cut.game, {module:await WebAssembly.compile(await load(cut.game)), initial:cut.snapshot,
       saves, update, track:modules.size,
       create:(module, prepare, tick) => cut.stage.actions ? godot(module, prepare, tick, cut.stage) :
-        start(module, cut.stage.frame.length, prepare, tick)});
+        start(module, cut.stage.frame.length, prepare, tick, cut.stage.rigid)});
   }
   await mount(data, save, ({game, stage, snapshot, ticks}, sound) => {
     const source = modules.get(game);
     const state = structuredClone(source.initial);
     state.tick = snapshot.tick;
     const prepare = source.saves.get(snapshot.delta);
-    const connection = sound && desktop && {token:desktop.content, track:source.track, stage, game,
+    const connection = sound && desktop && !stage.rigid && {token:desktop.content, track:source.track, stage, game,
       session:crypto.getRandomValues(new Uint32Array(1))[0]};
     const lead = connection && [];
     function open(history) {
@@ -94,8 +100,8 @@ export async function play(data, load, save) {
       return next;
     }
     let advance = open(lead), disposed = false, preview = false, remote = false, base;
-    const initial = state.tick ? advance.frame().slice() : stage.frame;
-    if (state.tick) source.update(state, initial, stage);
+    const initial = state.tick || stage.rigid ? advance.frame().slice() : stage.frame;
+    if (state.tick || stage.rigid) source.update(state, initial, stage);
     // Only the interactive player records a timeline. A drag previews the
     // exact pose immediately, without running the guest or playing sounds.
     const frames = sound ? [{frame:initial, wakes:advance.wakes.value}] : null;
@@ -138,6 +144,7 @@ export async function play(data, load, save) {
       if (first < 0 || first >= last || last >= frames.length) throw RangeError('Outside the recorded run');
       if (to > strictEnd) throw Error('Cannot export estimated frames');
       const frame = [...frames[first].frame];
+      if (stage.rigid) frame.length = stage.frame.length;
       const demo = frames.slice(first+1, last+1).map(f => f.mask);
       const saved = await freeze(source.module, atFrame(from).guest, from);
       return {stage:{...stage, frame}, ticks:to, demo, snapshot:{dt:state.dt, ...saved}};
@@ -412,6 +419,7 @@ export async function play(data, load, save) {
         if (!remote && frames.length % 45 === 0) entry.checkpoint = checkpoint(base ??= machine(source.module), advance.guest);
         frames.push(entry);
       }
+      if (stage.rigid) return frame.subarray(0, stage.frame.length);
       return stage.poseWords ? frame.subarray(0, frame[2]) : frame;
     }
     return {state, step, seek:frames && seek, materialize, clip, recording,

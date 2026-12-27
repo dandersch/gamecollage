@@ -27,12 +27,14 @@ public static partial class Probe {
 
 #if !ROCKET
     [Serializable] class Stage {
+#if !MEMORY_POSES
         public float fov = eye.fieldOfView;
         public float ortho = eye.orthographic ? eye.orthographicSize : 0;
         public Vector3[] rim = Support(ground);
         public Vector3 size = ground.bounds.size;
         public Vector3 center = ground.bounds.center;
         public Vector3[] bodies = Array.ConvertAll(shapes, s => s ? s.bounds.size : Vector3.zero);
+#endif
         public float[] durations = Array.ConvertAll(clips, c => c.length);
         public float[] frame = new float[Words];
     }
@@ -96,6 +98,9 @@ public static partial class Probe {
 
 #if !ROCKET
     static void Discover() {
+#if MEMORY_POSES
+        const int capacity = 0;
+#else
         eye = Camera.main;
         var controlled = reader.GetComponent<Collider>();
         RaycastHit hit;
@@ -111,16 +116,18 @@ public static partial class Probe {
             if (body ? !all.Exists(s => s.attachedRigidbody == body) : shape.isTrigger) all.Add(shape);
         }
         int capacity = Math.Max(8, all.Count);
+        shapes = new Collider[capacity];
+        count = 0;
+        foreach (var shape in all) Track(shape);
+#endif
         clips = Resources.FindObjectsOfTypeAll<AudioClip>();
         Array.Sort(clips, (a, b) => String.CompareOrdinal(a.name, b.name));
         CueOffset = 2 + capacity * Stride;
         Words = CueOffset + cues.Length + 11;
         if (Words > 1024) throw new InvalidOperationException("Scene exceeds exchange page");
-        shapes = new Collider[capacity];
-        count = 0;
-        foreach (var shape in all) Track(shape);
     }
 
+#if !MEMORY_POSES
     static unsafe void Sample(Collider shape, float* p) {
         var body = shape.attachedRigidbody;
         var t = shape.transform;
@@ -133,22 +140,26 @@ public static partial class Probe {
         p[10] = shape is SphereCollider ? ((SphereCollider)shape).radius * t.lossyScale.x : 0;
         p[11] = shape.isTrigger ? t.lossyScale.x : 0;
     }
+#endif
 
     public static unsafe void Observe(float* io) {
+#if !MEMORY_POSES
         for (int i = 2; i < CueOffset; i++) io[i] = 0;
         for (int i = 0; i < count; i++) {
             var shape = shapes[i];
             if (shape && shape.enabled && shape.gameObject.activeInHierarchy) Sample(shape, io + 2 + i * Stride);
         }
-        for (int i = 0; i < cues.Length; i++) io[CueOffset + i] = i < used ? cues[i] : 0;
-        used = 0;
         var camera = io + CueOffset + cues.Length;
         var pos = eye.transform.position;
         var q = eye.transform.rotation;
         camera[0] = pos.x; camera[1] = pos.y; camera[2] = pos.z;
         camera[3] = q.x; camera[4] = q.y; camera[5] = q.z; camera[6] = q.w;
-        camera[7] = Time.frameCount - origin;
-        camera[8] = fixedSteps; camera[9] = updates; camera[10] = lateSteps;
+#endif
+        for (int i = 0; i < cues.Length; i++) io[CueOffset + i] = i < used ? cues[i] : 0;
+        used = 0;
+        var phases = io + Words - 4;
+        phases[0] = Time.frameCount - origin;
+        phases[1] = fixedSteps; phases[2] = updates; phases[3] = lateSteps;
     }
 #endif
 
@@ -231,7 +242,9 @@ public static partial class Probe {
                     NextInput();
                     return;
                 }
-                io[0] = io[1] = 0;
+                // A stripped cut leaves the camera area of the exchange
+                // unused. Never serialize uninitialized stack words.
+                for (int i = 0; i < Words; ++i) io[i] = 0;
                 SetAxes(io);
                 Observe(io);
                 var stage = new Stage();

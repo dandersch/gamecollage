@@ -58,6 +58,50 @@ def reduce_repeated(draws, blobs, moving):
             blobs.append(struct.pack(f'<{len(reduced)}I', *reduced))
 
 
+def block_models(draws, blobs):
+    blocks = {index for cmd in draws if len(cmd) > 8 for _, index in cmd[8]}
+    for index in sorted(blocks):
+        data = blobs[index]
+        for offset in range(0, len(data)-127, 16):
+            m = struct.unpack_from('<16f', data, offset)
+            if m[3::4] != (0,0,0,1) or not inverse_pair(m, struct.unpack_from('<16f', data, offset+64)):
+                continue
+            # One object per draw. The binding range can extend into
+            # neighboring records in a ring buffer; never animate those.
+            yield index, offset, m
+            break
+
+
+def discover_blocks(payload, ticks, wasm, routes, length):
+    """Match rigid GPU draws to position/quaternion records in a separate guest."""
+    blobs = [base64.b64decode(b) for b in payload['blobs']]
+    views, models = [], []
+    meshes = defaultdict(set)
+    for tick, frame in zip(ticks, payload['frames'], strict=True):
+        view = camera.discover(frame['commands'], frame['width'], frame['height'], blobs.__getitem__)
+        if not view:
+            raise ValueError(f'No unique perspective camera at tick {tick}')
+        views.append(view['matrix'])
+        draws = [cmd for cmd in frame['commands'] if cmd[0] == 'draw' and len(cmd) > 8]
+        blocks = {i: m for i, _, m in block_models(draws, blobs)}
+        models.append(set(blocks.values()))
+        if not tick:
+            for cmd in draws:
+                meshes[geometry(cmd)].update(blocks[i] for _, i in cmd[8] if i in blocks)
+
+    # Include stationary copies of moving meshes: another input may hit
+    # them. The other lanes and any stale copies must stay still in Wasm.
+    static = set.intersection(*models)
+    opening = sorted({m for group in meshes.values() if group - static for m in group})
+    request = dict(ticks=ticks, views=views, routes=routes, length=length, opening=opening,
+                   moving=[m not in static for m in opening], models=[sorted(row-static) for row in models])
+    script = Path(__file__).resolve().parents[1] / 'unity/rigid.mjs'
+    result = json.loads(subprocess.check_output(['node', script, wasm], input=json.dumps(request).encode()))
+    payload['frames'] = payload['frames'][:1]
+    payload['blobs'] = payload['blobs'][:payload.pop('openingBlobs')]
+    return result['words'], [opening[i][12:15] for i in result['slots']], views[0][12:15]
+
+
 def bind_blocks(payload, positions, camera_position):
     """Locate rigid bodies in adjacent std140 model/inverse pairs."""
     frame, = payload['frames']
@@ -68,28 +112,19 @@ def bind_blocks(payload, positions, camera_position):
     world = view['matrix']
     eye = world[12:15]
     draws = [cmd for cmd in frame['commands'] if cmd[0] == 'draw']
-    blocks = {index for cmd in draws if len(cmd) > 8 for _, index in cmd[8]}
     bodies = defaultdict(list)
     scales = {}
-    for index in sorted(blocks):
-        data = blobs[index]
-        for offset in range(0, len(data)-127, 16):
-            m = struct.unpack_from('<16f', data, offset)
-            if m[3::4] != (0,0,0,1) or not inverse_pair(m, struct.unpack_from('<16f', data, offset+64)):
-                continue
-            # One object per draw. The binding range can extend into
-            # neighboring records in a ring buffer; never animate those.
-            matches = [i for i, p in enumerate(positions) if math.dist(p, m[12:15]) < .005]
-            if not matches:
-                break
-            if len(matches) != 1:
-                raise ValueError('Ambiguous body in uniform block')
-            slot, = matches
-            scale = [math.hypot(*m[i:i+3]) for i in (0,4,8)]
-            if math.dist(scales.setdefault(slot, scale), scale) > .001:
-                raise ValueError('Inconsistent body scale across passes')
-            bodies[slot].append((index, offset))
-            break
+    for index, offset, m in block_models(draws, blobs):
+        matches = [i for i, p in enumerate(positions) if math.dist(p, m[12:15]) < .005]
+        if not matches:
+            continue
+        if len(matches) != 1:
+            raise ValueError('Ambiguous body in uniform block')
+        slot, = matches
+        scale = [math.hypot(*m[i:i+3]) for i in (0,4,8)]
+        if math.dist(scales.setdefault(slot, scale), scale) > .001:
+            raise ValueError('Inconsistent body scale across passes')
+        bodies[slot].append((index, offset))
     if len(bodies) != len(positions):
         raise ValueError(f'Found {len(bodies)} of {len(positions)} bodies in uniform blocks')
 

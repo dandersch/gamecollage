@@ -147,7 +147,7 @@ function verifyCues(route, offset) {
   // Observe real Web Audio starts on the live player. Replaying an offline
   // prefix must not create an extra volley of impacts on resume.
   const bodies = Number(browser('eval', `[JSON.parse(document.querySelector('#data').textContent)].flat()
-    .find(c => c.game === sceneState.scene).stage.bodies.length`));
+    .find(c => c.game === sceneState.scene).stage.bodies?.length ?? 0`));
   const expected = [];
   for (const words of route.states.slice(offset)) {
     for (let i = bodies*12; i < words.length-11 && words[i]; i += 3) expected.push(words.slice(i+1, i+3));
@@ -321,9 +321,10 @@ function native(offset = 0) {
   const file = new URL(`../../.cache/unity/${scene}/references.json`, import.meta.url);
   const path = process.argv[scene === first ? 3 : 4] || fileURLToPath(file);
   const refs = JSON.parse(readFileSync(path));
+  const rigid = lane && JSON.parse(browser('eval', `([JSON.parse(document.querySelector('#data').textContent)]
+    .flat().some(c => c.game === 'bowling' && !!c.stage.rigid))`));
   if (!offset && !refs.clip && (lane || rocket)) {
     const before = state();
-    assert.equal(browser('get', 'text', '#look').trim(), 'Remix');
     const render = (ticks = 0, mask = 0) => JSON.parse(browser('eval', `(() => {
       const game = openCut();
       for (let i = 0; i < ${ticks}; i++) game.step(${mask});
@@ -338,10 +339,15 @@ function native(offset = 0) {
     if (gpu) compareImage('approach', approach, join(dirname(path), 'approach.png'), [6, 8]);
     // A recording indexed by time could match the opening and still ignore input.
     assert.ok(approach !== render(70, rocket ? 4 : 1), 'Different moves must change the same frame');
-    browser('click', '#look');
-    assert.ok(render() !== original, 'Remix must change the view');
-    browser('click', '#look');
-    assert.ok(render() === original, 'Restore the same camera and poses');
+    if (rigid) {
+      assert.equal(browser('is', 'visible', '#look').trim(), 'false');
+    } else {
+      assert.equal(browser('get', 'text', '#look').trim(), 'Remix');
+      browser('click', '#look');
+      assert.ok(render() !== original, 'Remix must change the view');
+      browser('click', '#look');
+      assert.ok(render() === original, 'Restore the same camera and poses');
+    }
     assert.deepEqual(state(), before);
   }
   const routes = refs.clip ? ['clip'] : rocket ? ['delay-66', 'delay-67'] : lane ? ['straight', 'left', 'right'] : ['wave'];
@@ -415,10 +421,23 @@ function native(offset = 0) {
     browser('press', 'Space');
     browser('keyup', 'd');
     const {tick, position} = state();
-    // CDP prints decimal numbers. Compare in the player's binary32 format
-    // rather than testing the last bit of the intervening JSON doubles.
-    const xyz = new Float32Array([position.x, position.y, position.z]);
-    assert.deepEqual([...new Uint32Array(xyz.buffer)], refs['right-hold'].states[tick-1].slice(0,3));
+    if (rigid) {
+      // The exchange no longer contains positions. Compare keyboard and
+      // direct controls, then distinguish a pin impact from a gutter ball.
+      const shot = (key, n) => JSON.parse(browser('eval', `(() => {
+        const game = openCut();
+        for (let i = 0; i < ${n}; i++) if (!game.step(${key})) throw Error(game.state.over);
+        return {position:game.state.entities[0].position, down:game.state.down};
+      })()`));
+      assert.deepEqual(position, shot(1, tick).position);
+      assert.notDeepEqual(position, shot(0, tick).position);
+      assert.ok(shot(0, ticks).down > 0);
+      assert.equal(shot(1, ticks).down, 0);
+    } else {
+      // CDP prints decimal numbers. Compare in the player's binary32 format.
+      const xyz = new Float32Array([position.x, position.y, position.z]);
+      assert.deepEqual([...new Uint32Array(xyz.buffer)], refs['right-hold'].states[tick-1].slice(0,3));
+    }
     // Save before the three paths split. Reopening must still accept the
     // left and right single-tick taps and the straight continuation.
     browser('press', 'r');

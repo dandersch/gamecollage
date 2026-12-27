@@ -248,6 +248,7 @@
   @media(min-width:901px) and (max-width:1000px) {
     :is(.rocket,.bowling) #save {width:43px;padding:0}
     :is(.rocket,.bowling) #save span {display:none}
+    .bowling #swap {position:absolute;top:52px;min-height:34px}
   }
   @media(max-width:360px) {
     #range button {font-size:12px;padding:0 6px}
@@ -285,7 +286,7 @@
     .rocket h1 {font-size:21px}
   }
   @media(max-width:560px) {
-    .rocket .wave {left:auto;right:3%;transform:none;top:66px}
+    .rocket .wave,.bowling:has(#swap:not([hidden])) .wave {left:auto;right:3%;transform:none;top:66px}
     .rocket #takeover {top:125px}
     :is(.rocket,.bowling):has(#look:not([hidden])) .wave {left:auto;right:3%;transform:none;top:110px}
     :is(.rocket,.bowling):has(#look:not([hidden])) #takeover {left:3%;right:auto;transform:none;top:110px}

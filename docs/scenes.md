@@ -268,19 +268,19 @@ camera, a single perspective uniform block and full float transforms in
 the stripped guest. Motion and pickups absent from the sample route can
 go undetected. New spawns, particles, skid marks and skeletal animation
 are outside the rigid opening draw set. Godot still supplies controls,
-player status, audio and culling setup. Only the Godot player currently
-reads poses directly from Wasm memory. [Kapara](unity.md#kaparas-graphics-come-from-the-running-player)
-and [Bowling](unity.md#replay-bowlings-original-shaders) bind intercepted
-draws to simulation snapshots and observed poses, respectively.
+player status, audio and culling setup. [Unity Bowling](unity.md#drive-bowling-from-wasm-memory)
+also reads poses directly from Wasm, using position and quaternion records
+instead of full matrices. [Kapara](unity.md#kaparas-graphics-come-from-the-running-player)
+binds intercepted draws to simulation snapshots.
 
-To pair the two engines, build Platformer with `--memory-poses` as above
-and Bowling with `--gpu`. Use the two build directories directly:
+To pair the two engines, build Platformer and Bowling with `--memory-poses`.
+Use the two build directories directly:
 
 ```sh
-python3 scripts/scene.py --cut .cache/unity/bowling straight 0 \
+python3 scripts/scene.py --cut .cache/bowling-memory straight 0 \
   --cut .cache/platformer-memory demo 0 -o .cache/cross.html
 node scripts/unity/verify-browser.mjs "file://$PWD/.cache/cross.html" \
-  .cache/unity/bowling/references.json .cache/platformer-memory/references.json
+  .cache/bowling-memory/references.json .cache/platformer-memory/references.json
 ```
 
 ## What runs in the Godot cut
