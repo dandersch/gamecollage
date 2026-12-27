@@ -346,6 +346,7 @@ class CodeSliceTest(unittest.TestCase):
             'pcmpgtq %xmm0, %xmm1', 'pcmpeqw 16(%rdi), %xmm1',
             'sqrtpd %xmm2, %xmm1', 'psrld $21, %xmm1', 'psrld $32, %xmm1', 'psrad $33, %xmm1',
             'psraw $8, %xmm1', 'psraw $16, %xmm1',
+            'movaps %xmm0, %xmm1; psllw $8, %xmm1', 'psllw $16, %xmm1',
             'packssdw %xmm0, %xmm1', 'packsswb 32(%rdi), %xmm1',
             'pcmpeqd %xmm1, %xmm1; ptest %xmm2, %xmm1; setz %al; setc %ah; movq %rax, %xmm1',
             'pxor %xmm1, %xmm1; ptest 16(%rdi), %xmm1; setz %al; setc %ah; movq %rax, %xmm1',

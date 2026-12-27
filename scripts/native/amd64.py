@@ -32,7 +32,7 @@ UNPACK = {M.PUNPCKLBW: 1, M.PUNPCKLWD: 2, M.PUNPCKLDQ: 4, M.PUNPCKLQDQ: 8,
           M.UNPCKLPS: 4, M.UNPCKHPS: -4, M.UNPCKLPD: 8, M.UNPCKHPD: -8,
           M.PUNPCKHBW: -1, M.PUNPCKHWD: -2, M.PUNPCKHDQ: -4, M.PUNPCKHQDQ: -8}
 SHIFTS = {M.PSRAD: 'i32x4.shr_s', M.PSRAW: 'i16x8.shr_s', M.PSRLQ: 'i64x2.shr_u', M.PSRLW: 'i16x8.shr_u',
-          M.PSRLD: 'i32x4.shr_u', M.PSLLQ: 'i64x2.shl', M.PSLLD: 'i32x4.shl'}
+          M.PSRLD: 'i32x4.shr_u', M.PSLLQ: 'i64x2.shl', M.PSLLD: 'i32x4.shl', M.PSLLW: 'i16x8.shl'}
 FLOAT = {M.ADDSS: 'f32.add', M.MULSS: 'f32.mul', M.SUBSS: 'f32.sub', M.DIVSS: 'f32.div',
          M.ADDSD: 'f64.add', M.MULSD: 'f64.mul', M.SUBSD: 'f64.sub', M.DIVSD: 'f64.div'}
 
@@ -656,7 +656,7 @@ def vector(p, i):
         result = shuffle(ZERO, a, (max(0, 16 + n - i.immediate8) for n in range(16)))
     elif op in SHIFTS and i.op1_kind == Kind.IMMEDIATE8:
         # SSE shifts bits off the end; Wasm masks counts to the lane width.
-        lane = 64 if op in (M.PSLLQ, M.PSRLQ) else 16 if op in (M.PSRLW, M.PSRAW) else 32
+        lane = 64 if op in (M.PSLLQ, M.PSRLQ) else 16 if op in (M.PSLLW, M.PSRLW, M.PSRAW) else 32
         count = min(i.immediate8, lane-1) if op in (M.PSRAD, M.PSRAW) else i.immediate8
         result = ZERO if count >= lane else f'({SHIFTS[op]} {a} (i32.const {count}))'
     elif op in FLOAT or op in (M.CVTSI2SS, M.CVTSI2SD, M.CVTSS2SD, M.CVTSD2SS, M.COMISS, M.COMISD,
