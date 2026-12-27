@@ -914,10 +914,10 @@ def instruction(p, i):
             (global.set $r1 (i64.sub (global.get $r1) (i64.const 1)))
             (global.set $c (i64.lt_u (local.get $a) (local.get $b)))
             (global.set $z (i64.eq (local.get $a) (local.get $b))) (br_if 0 (global.get $z))))'''
-    if i.is_string_instruction and op in (M.MOVSW, M.MOVSQ, M.MOVSD, M.STOSB, M.STOSD, M.STOSQ):
+    if i.is_string_instruction and op in (M.MOVSB, M.MOVSW, M.MOVSQ, M.MOVSD, M.STOSB, M.STOSD, M.STOSQ):
         # The System V ABI requires the direction flag clear at calls. An
         # explicit STD elsewhere in the code is an unsupported instruction.
-        size = {M.STOSB: 1, M.MOVSW: 2, M.MOVSD: 4, M.STOSD: 4}.get(op, 8)
+        size = {M.MOVSB: 1, M.STOSB: 1, M.MOVSW: 2, M.MOVSD: 4, M.STOSD: 4}.get(op, 8)
         src = f'({LOAD[size]} (call $ptr (global.get $r6) (i32.const {PAGE-size})))'
         advance = f'(global.set $r6 (i64.add (global.get $r6) (i64.const {size})))'
         if op in (M.STOSB, M.STOSD, M.STOSQ):

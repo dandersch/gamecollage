@@ -367,6 +367,9 @@ class CodeSliceTest(unittest.TestCase):
             'btl $8, 36(%rdi); setc %al; btl $9, 36(%rdi); setc %ah; movq %rax, %xmm1',
             'movntps %xmm2, 48(%rdi); sfence; movaps 48(%rdi), %xmm1',
             'movntdq %xmm0, 48(%rdi); sfence; movaps 48(%rdi), %xmm1',
+            # Forward overlapping string moves repeat the first three bytes.
+            'movups %xmm0, -24(%rsp); mov %rdi, %rdx; lea -24(%rsp), %rsi; lea 3(%rsi), %rdi; '
+            'mov $13, %ecx; rep movsb; movups -16(%rdi), %xmm1; mov %rdx, %rdi',
         ]
         asm = 'movaps 16(%rdi), %xmm2; movaps 32(%rdi), %xmm0\n'
         # Real x86 sums (2**26 + 1) and (-2**26 + 1) separately, then
