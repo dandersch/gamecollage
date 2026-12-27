@@ -48,7 +48,7 @@ function simulate(keys, moment, cameras = []) {
   return samples;
 }
 
-function compareImage(name, image, reference) {
+function compareImage(name, image, reference, limits = reference ? [24, 32] : [1, 1.5]) {
   const rgb = input => execFileSync('magick', ['png:-', '-depth', '8', 'rgb:-'], {input});
   const expected = rgb(readFileSync(reference ?? new URL(`../../.cache/unity/kapara/${name}.png`, import.meta.url)));
   const actual = rgb(Buffer.from(image.split(',')[1], 'base64'));
@@ -64,9 +64,7 @@ function compareImage(name, image, reference) {
   }
   const mean = total / actual.length, road = course / (actual.length/2);
   console.log(`${name}: mean absolute RGB error ${mean.toFixed(3)}, lower half ${road.toFixed(3)}`);
-  // Unity 6 uses approximated URP materials and shadows. Reject a missing
-  // world or a wrong camera without imposing Kapara's shader tolerance.
-  assert.ok(reference ? mean < 24 && road < 32 : mean < 1 && road < 1.5);
+  assert.ok(mean < limits[0] && road < limits[1]);
 }
 
 function compareRun(name, offset = 0, moment = offset ? 'extra' : 'snapshot') {
@@ -332,9 +330,14 @@ function native(offset = 0) {
       return game.render(640,400);
     })()`));
     const original = render();
-    compareImage(scene, original, join(dirname(path), 'camera.png'));
+    const gpu = lane && JSON.parse(browser('eval', `([JSON.parse(document.querySelector('#data').textContent)]
+      .flat().some(c => c.game === 'bowling' && !!c.gpu))`));
+    compareImage(scene, original, join(dirname(path), 'camera.png'), gpu ? [2, 3] : undefined);
+    const approach = render(70);
+    // This second view was never used to bind the camera or the ball.
+    if (gpu) compareImage('approach', approach, join(dirname(path), 'approach.png'), [6, 8]);
     // A recording indexed by time could match the opening and still ignore input.
-    assert.ok(render(70) !== render(70, rocket ? 4 : 1), 'Different moves must change the same frame');
+    assert.ok(approach !== render(70, rocket ? 4 : 1), 'Different moves must change the same frame');
     browser('click', '#look');
     assert.ok(render() !== original, 'Remix must change the view');
     browser('click', '#look');

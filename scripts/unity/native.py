@@ -1,7 +1,9 @@
 """Lift Unity's native PlayerLoop and compare it with desktop continuations."""
 from concurrent.futures import ProcessPoolExecutor
 import argparse
+import base64
 from contextlib import contextmanager
+import gzip
 from hashlib import sha256
 from itertools import product, repeat
 import json
@@ -23,6 +25,9 @@ from player import bundle_native, pack
 sys.path.insert(0, str(SRC.parent / 'native'))
 from sparse import parked_worker, Trace
 import window
+
+sys.path.append(str(SRC.parent / 'slices'))
+import bindings
 
 TICKS = 350
 LAST_BURN = 66  # Final safe ignition in the pinned RocketSlam descent.
@@ -220,7 +225,7 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
 
 
 @contextmanager
-def prepared(out, game, source):
+def prepared(out, game, source, gpu=False):
     spec = json.loads((SRC / f'{game}.json').read_text())
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
@@ -262,12 +267,22 @@ def prepared(out, game, source):
             # Keep the full presentation loop in a disposable player. Never
             # import its graphics driver or render workers into the CPU cut.
             with tempfile.TemporaryDirectory(dir=root) as home:
-                run(player, '-batchmode', '-force-glcore', '-screen-width', '640', '-screen-height', '400',
+                graphics = dict(env, HOME=home, CUT_WORLD=str(spec.get('followTicks', 0)))
+                tracer = []
+                if gpu:
+                    graphics.update(CUT_GPU='1', CUT_WORLD='70')
+                    tracer = [sys.executable, SRC.parent / 'slices/tracegpu.py', 'capture', '--boundary', 'read',
+                              '--frames', '0', root / 'gpu', '--']
+                run(*tracer, player, '-batchmode', '-force-glcore', '-screen-width', '640', '-screen-height', '400',
                     '-screen-fullscreen', '0', *cmd[3:], cwd=root, stdout=subprocess.DEVNULL, timeout=120,
-                    env=dict(env, HOME=home, CUT_WORLD=str(spec.get('followTicks', 0))))
-                if not (root / 'world.json').exists():
+                    env=graphics)
+                if not (root / 'camera.png').exists():
                     raise ValueError(f'No Unity scene captured: {log}')
-                (root / 'world.json').replace(out / 'world.json')
+                if gpu:
+                    (root / 'gpu/draws.json.gz').replace(out / 'draws.json.gz')
+                    (root / 'approach.png').replace(out / 'approach.png')
+                else:
+                    (root / 'world.json').replace(out / 'world.json')
                 (root / 'camera.png').replace(out / 'camera.png')
         else:
             warmup = ROUTES['powered'] + ',' + ROUTES['giant']
@@ -284,8 +299,8 @@ def prepared(out, game, source):
 
 
 @contextmanager
-def checkpoint(out, game, source, lead=(), demo=None, record=None):
-    with prepared(out, game, source) as (root, cmd, env, warmup):
+def checkpoint(out, game, source, lead=(), demo=None, record=None, gpu=False):
+    with prepared(out, game, source, gpu) as (root, cmd, env, warmup):
         log = out / 'unity.log'
         if lead:
             (root / 'prefix.bin').write_bytes(b''.join(axes(buttons(lead))))
@@ -323,7 +338,7 @@ def checkpoint(out, game, source, lead=(), demo=None, record=None):
                     p.kill()
 
 
-def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, source=None, interval=None):
+def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, source=None, interval=None, gpu=False):
     spec = json.loads((SRC / f'{game}.json').read_text())
     shots = {}
     name = 'native' if game == 'dont-fall' else game
@@ -353,7 +368,7 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
         if len(lead) + len(demo) > spec.get('ticks', TICKS):
             raise ValueError('Selection exceeds the warmed Unity run')
     log = out / 'unity.log'
-    with checkpoint(out, game, source, lead, demo) as (p, root, cmd, env, words):
+    with checkpoint(out, game, source, lead, demo, gpu=gpu) as (p, root, cmd, env, words):
         entry = [int(v, 16) for v in (root / 'entry').read_text().split()]
         worker = parked_worker(p.pid, 'Job.worker 0')
         trace, references = lift(out, p.pid, entry, worker, name, shots, words if shots or port or demo else 0,
@@ -370,7 +385,7 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
             (out / 'stage.json').write_text(json.dumps(stage))
         if port:
             from trainer import serve
-            bundle(out, game, pair)
+            bundle(out, game, pair, gpu)
             check = SRC / 'native-check.mjs'
             ticks = len(demo) if demo else spec.get('ticks', TICKS)
             with open(f'/proc/{p.pid}/mem', 'rb') as mem:
@@ -418,7 +433,7 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
         run('node', SRC / 'native-check.mjs', out / 'step.wasm', out / 'references.json')
 
 
-def cut(out, game):
+def cut(out, game, gpu=False):
     stage = json.loads((out / 'stage.json').read_text())
     if game in ('bowling', 'rocket'):
         spec = json.loads((SRC / f'{game}.json').read_text())
@@ -428,21 +443,27 @@ def cut(out, game):
                     snapshot=dict(tick=0, inputs=[], dt=.02))
         # Instance IDs change between launches. Match the bodies before
         # preroll, when pins are still in their starting arrangement.
-        world = out / 'world.json'
-        capture = json.loads(world.read_bytes())
-        count = len(stage['bodies']) if 'bodies' in stage else 1
-        if len(capture['bodies']) != count or not capture['instances']:
-            raise ValueError('Graphics and simulation have different scene layouts')
         initial = stage.pop('initial', stage['frame'])
-        slots = []
-        for p in capture['bodies']:
-            errors = [sum((p[k] - initial[2 + 12*i + j])**2 for j, k in enumerate('xyz'))
-                      for i in range(count)]
-            slot = errors.index(min(errors))
-            if slot in slots or errors[slot] > .25**2:
-                raise ValueError(f'Cannot bind graphical body at {p} to the simulation')
-            slots.append(slot)
-        data['world'] = dict(scene=pack(world), slots=slots)
+        count = len(stage['bodies']) if 'bodies' in stage else 1
+        positions = [initial[2+12*i:5+12*i] for i in range(count)]
+        if gpu:
+            with gzip.open(out / 'draws.json.gz') as stream:
+                payload = json.load(stream)
+            bindings.bind_blocks(payload, positions, initial[-11:-8])
+            data['gpu'] = base64.b64encode(gzip.compress(json.dumps(payload, separators=(',', ':')).encode(), mtime=0)).decode()
+        else:
+            world = out / 'world.json'
+            capture = json.loads(world.read_bytes())
+            if len(capture['bodies']) != count or not capture['instances']:
+                raise ValueError('Graphics and simulation have different scene layouts')
+            slots = []
+            for p in capture['bodies']:
+                errors = [sum((p[k] - xyz[j])**2 for j, k in enumerate('xyz')) for xyz in positions]
+                slot = errors.index(min(errors))
+                if slot in slots or errors[slot] > .25**2:
+                    raise ValueError(f'Cannot bind graphical body at {p} to the simulation')
+                slots.append(slot)
+            data['world'] = dict(scene=pack(world), slots=slots)
         if game == 'rocket':
             data['extra'] = dict(tick=LAST_BURN, inputs=[0]*LAST_BURN)
     else:
@@ -482,9 +503,9 @@ def desktop(stack, source, prefix, game):
     return data, advance
 
 
-def bundle(out, game='dont-fall', pair=False):
+def bundle(out, game='dont-fall', pair=False, gpu=False):
     other = OUT / ('native' if game == 'bowling' else 'bowling')
-    bundle_native(out, cut(out, game), other if pair else None)
+    bundle_native(out, cut(out, game, gpu), other if pair else None)
 
 
 if __name__ == '__main__':
@@ -495,6 +516,7 @@ if __name__ == '__main__':
     parser.add_argument('--window', nargs=3, metavar=('ROUTE', 'START', 'END'), help='trace just this interval')
     parser.add_argument('--pair', action='store_true', help='include the other built native Unity cut')
     parser.add_argument('--graphics-only', action='store_true', help='refresh a built Unity 6 cut without retraining')
+    parser.add_argument('--gpu', action='store_true', help='bind intercepted draws instead of extracting Bowling meshes')
     parser.add_argument('--serve', type=int, metavar='PORT', help='keep the checkpoint for live repair on localhost')
     parser.add_argument('--on-demand', action='store_true', help='with --serve, start after the seed routes')
     args = parser.parse_args()
@@ -503,6 +525,8 @@ if __name__ == '__main__':
     if args.source and not args.source.exists():
         parser.error(f'No installed release at {args.source}')
     game = args.game
+    if args.gpu and game != 'bowling':
+        parser.error('--gpu needs --game bowling')
     out = OUT / ('native' if game == 'dont-fall' else game)
     if args.serve:
         out = out.with_name(out.name + '-live')
@@ -515,8 +539,8 @@ if __name__ == '__main__':
             parser.error('--graphics-only needs a built Unity 6 cut without --serve or --window')
         if json.loads((out / 'cut.json').read_bytes())['game'] != game:
             parser.error('The built cut belongs to another game')
-        with prepared(out, game, args.source):
-            bundle(out, game, args.pair)
+        with prepared(out, game, args.source, args.gpu):
+            bundle(out, game, args.pair, args.gpu)
     else:
-        capture(out, game, args.serve, args.pair, args.on_demand, args.source, args.window)
-        bundle(out, game, args.pair)
+        capture(out, game, args.serve, args.pair, args.on_demand, args.source, args.window, args.gpu)
+        bundle(out, game, args.pair, args.gpu)

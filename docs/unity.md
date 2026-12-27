@@ -227,6 +227,38 @@ shadows. Distant repeated meshes can use fewer triangles. The recipes
 still select the game, input hooks and checkpoint. Keep the generated
 files private: they contain scene assets as well as translated code.
 
+### Replay Bowling's original shaders
+
+With `libgl-dev` and `libegl-dev` installed, add `--gpu` to the Bowling
+build below to capture the player's OpenGL commands instead of querying
+Unity for geometry and materials. To reuse an existing CPU cut:
+
+```sh
+xvfb-run -a uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/unity/native.py \
+  --game bowling --gpu --graphics-only
+node scripts/unity/verify-browser.mjs "file://$PWD/.cache/unity/bowling/site/index.html"
+```
+
+The [binder](../scripts/slices/bindings.py) finds adjacent model and inverse
+matrices in uniform buffers and matches their translations to the ball and
+ten pins within 5 mm. Only the first pair in a bound range counts: later
+records can belong to unrelated draws. The [player](../scripts/unity/gpu.mjs)
+updates all 44 bindings from live Wasm poses and rotates and translates the
+view while keeping each pass's projection. No shader names or mesh IDs are
+required. For `--window`, matching uses the release poses before preroll.
+
+One opening submission supplies 878 draws. Simplifying repeated meshes
+reduces the triangle count across passes from 5.91 million to 278,171.
+The browser check compares against two desktop images kept outside the
+player. Mean absolute RGB error was 0.78/255 at release and 4.06/255 at
+tick 70, a view the binder never saw. It also checks that steering changes
+the image at the same tick.
+
+This assumes one rigid object per draw, unique origins and a fixed lens.
+Visibility and light clusters stay at their opening settings, so the purple
+light near the pins fades as the camera moves. The simulation still uses
+Unity's input and rigid-body observer. Only the graphics binding is automatic.
+
 ## Pair two native Unity versions
 
 [Bowling 3D v1.0.0](https://github.com/for5en/unity-bowling-3d/releases/tag/v1.0.0)

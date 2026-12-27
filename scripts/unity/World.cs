@@ -252,8 +252,6 @@ public static partial class Probe {
         }
 
         void Capture(Camera cam) {
-            // The check reads this separately. No reference frames go into the cut.
-            File.WriteAllBytes("camera.png", Render(cam, 640, 400, false));
             scene.near = cam.nearClipPlane; scene.far = cam.farClipPlane; scene.fov = cam.fieldOfView;
             scene.background = cam.backgroundColor; scene.ambient = RenderSettings.ambientLight;
             scene.fog = RenderSettings.fogColor;
@@ -308,6 +306,15 @@ public static partial class Probe {
             int tick = ++frame - start;
             if (tick < 0) return;
             try {
+                // Reference pixels stay outside the cut. The GPU path only
+                // intercepts the opening render; reserve a later one for checks.
+                if (tick == 0) File.WriteAllBytes("camera.png", Render(Camera.main, 640, 400, false));
+                if (Environment.GetEnvironmentVariable("CUT_GPU") != null) {
+                    if (tick < followTicks) return;
+                    File.WriteAllBytes("approach.png", Render(Camera.main, 640, 400, false));
+                    Application.Quit();
+                    return;
+                }
                 if (tick == 0) Capture(Camera.main);
                 if (followTicks > 0) {
                     if (tick % 4 == 0 || tick == followTicks) SampleView(Camera.main);
