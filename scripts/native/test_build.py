@@ -363,6 +363,8 @@ class CodeSliceTest(unittest.TestCase):
             'mov (%rdi), %rdx; mov $75, %cl; shrd %cl, %rdx, %rax; movq %rax, %xmm1',
             'mov (%rdi), %edx; mov $17, %cl; shld %cl, %edx, %eax; movq %rax, %xmm1',
             'tzcnt %rax, %rax; movq %rax, %xmm1', 'xor %eax, %eax; tzcnt %rax, %rax; movq %rax, %xmm1',
+            'movntps %xmm2, 48(%rdi); sfence; movaps 48(%rdi), %xmm1',
+            'movntdq %xmm0, 48(%rdi); sfence; movaps 48(%rdi), %xmm1',
         ]
         asm = 'movaps 16(%rdi), %xmm2; movaps 32(%rdi), %xmm0\n'
         # Real x86 sums (2**26 + 1) and (-2**26 + 1) separately, then

@@ -499,7 +499,9 @@ def mask_dwords(value, keep):
 def vector(p, i):
     op = i.mnemonic
     b = operand(p, i, 1)
-    if op in (M.MOVAPS, M.MOVUPS, M.MOVDQA, M.MOVDQU, M.MOVAPD, M.MOVUPD):
+    # Cache policy is invisible to the cooperative guest. Streaming
+    # stores still write all 16 bytes through the normal address guards.
+    if op in (M.MOVAPS, M.MOVUPS, M.MOVDQA, M.MOVDQU, M.MOVAPD, M.MOVUPD, M.MOVNTPS, M.MOVNTDQ):
         return write(p, i, b)
     if op in (M.MOVLPS, M.MOVLPD, M.MOVHPS, M.MOVHPD):
         lane = int(op in (M.MOVHPS, M.MOVHPD))
@@ -724,7 +726,7 @@ def scalar(i, value, t):
 
 def instruction(p, i):
     op = i.mnemonic
-    if op in (M.NOP, M.PAUSE, M.ENDBR64, M.PREFETCHT0, M.PREFETCHT2, M.MFENCE, M.CLD):
+    if op in (M.NOP, M.PAUSE, M.ENDBR64, M.PREFETCHT0, M.PREFETCHT2, M.MFENCE, M.SFENCE, M.CLD):
         return ''
     if hasattr(p, 'mxcsr'):
         if op == M.STMXCSR:
