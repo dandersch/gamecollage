@@ -324,6 +324,7 @@ static void framebuffer(GLenum target, GLbitfield mask) {
 
 static void draw(const char *fn, int indexed) {
     event("draw");
+    before_render();
     fprintf(out, " %s", fn);
     GLint active = integer(GL_ACTIVE_TEXTURE), program = integer(GL_CURRENT_PROGRAM);
     if (program) shader_inputs(program);
@@ -376,6 +377,7 @@ void glDrawElementsInstanced(GLenum mode, GLsizei count, GLenum type, const void
 void glClear(GLbitfield bits) {
     if (getenv("TRACE_GPU_FRAMES")) {
         event("clear\n");
+        before_render();
         if (capturing) frame_clear(bits);
     }
     REAL(glClear)(bits);
@@ -384,6 +386,7 @@ void glClear(GLbitfield bits) {
 void glClearBufferfv(GLenum buffer, GLint index, const GLfloat *value) {
     if (getenv("TRACE_GPU_FRAMES")) {
         event("clear\n");
+        before_render();
         if (capturing) {
             if (buffer != GL_COLOR || index != 0) fail("unsupported clear buffer");
             frame_state();

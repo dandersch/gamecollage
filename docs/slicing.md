@@ -153,6 +153,43 @@ Check `gaps` and compare against an independent API trace for a new game.
 Unhooked calls can be invisible, including indirect draws, compute, named
 texture writes and copies. This doesn't cover Vulkan, Direct3D or Metal.
 
+## Find moving transforms without scene names
+
+Add `--poses` to `capture` for a trusted game launched directly by the
+tracer. Pick at least five intervals with real motion. For example, using
+the [exported Platformer pack](scenes.md#set-up-the-desktop):
+
+```sh
+mkdir -p .cache/gpu
+home=$(mktemp -d)
+xvfb-run -a env HOME="$home" python3 scripts/slices/tracegpu.py capture --poses \
+  --frames 12,15,19,23,27,32 .cache/gpu/motion -- "$PWD"/.cache/godot4/Godot_v4* \
+  --main-pack "$PWD/.cache/godot4/platformer.pck" --rendering-method gl_compatibility \
+  --rendering-driver opengl3 --audio-driver Dummy --resolution 640x400 --fixed-fps 60 --quit-after 35
+```
+
+The [matcher](../scripts/slices/poses.py) stops the child before each
+selected interval's first intercepted clear or draw. It compares the
+second sample's resident private memory with newly seen affine uniforms,
+then reads just the candidate addresses at later stops. This requires
+Linux `/proc` access to the child and at most 512 MiB of resident writable
+anonymous memory. No heap dump goes to disk. Keep `poses.json` private:
+its addresses apply only to that process and stay out of `draws.json.gz`.
+
+Each track lists possible float layouts and zero-based draw indices per
+sample, starting at the second interval. Geometry and uniform identity
+must agree across at least three distinct poses, then predict a new pose
+on the last interval. A translation alone must preserve the entire basis.
+Ordering may change; identical copies remain candidates. This finds
+correlation, not ownership: a render queue can already contain the pose.
+It misses culled draws, changing geometry, transforms computed only in
+shaders, and matrices packed into uniform blocks.
+
+The same search found 19 tracks in idle Platformer, six car parts while
+steering in Racing, and the moving player on both the finish and dodge
+routes in 32-bit Unity Kapara. The latter used the existing input and
+readback harness; its independent gameplay log wasn't a search input.
+
 ## Rebuild selected frames in WebGL 2
 
 `capture` snapshots draw inputs from the running OpenGL game. The offline

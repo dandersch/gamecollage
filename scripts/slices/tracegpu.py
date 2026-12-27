@@ -163,6 +163,7 @@ def pack(folder, output, selected):
     data = gzip.compress(json.dumps(payload, separators=(',', ':')).encode(), compresslevel=6, mtime=0)
     (output / 'draws.json.gz').write_bytes(data)
     print(f'tracegpu: {len(frames)} frames, {len(blobs)} unique buffers/images/stages, {len(data)} bytes', file=sys.stderr)
+    return frames
 
 
 def run(args):
@@ -182,6 +183,8 @@ def run(args):
             selected = sorted(set(map(int, args.frames.split(','))))
             if not selected or selected[0] < 0 or selected[-1] > 2147483647:
                 raise ValueError('Expected nonnegative frame numbers')
+            if args.poses and len(selected) < 5:
+                raise ValueError('Pose discovery needs at least five frames')
             env.update(TRACE_GPU_FRAMES=','.join(map(str, selected)), TRACE_GPU_COMMANDS=str(folder / 'commands'),
                        TRACE_GPU_BYTES=str(folder / 'bytes'))
             if args.boundary == 'read':
@@ -200,14 +203,23 @@ def run(args):
                         '-shared', '-fPIC', Path(__file__).with_suffix('.c'), '-o', library,
                         '-lGL', '-lEGL', '-ldl'], check=True)
         env['LD_PRELOAD'] = ':'.join(filter(None, [env.get('LD_PRELOAD'), str(library)]))
-        subprocess.run(args.command, env=env, check=True)
+        if args.mode == 'capture' and args.poses:
+            import poses
+            history = poses.sample(args.command, env, selected)
+        else:
+            subprocess.run(args.command, env=env, check=True)
         if not trace.exists():
             raise ValueError('No GPU events. Check the graphics API and executable architecture.')
         if args.mode == 'capture':
             report = analyze(trace, boundary=args.boundary)
             if report['gaps']:
                 raise ValueError(f"Incomplete GPU trace: {report['gaps']}")
-            pack(folder, folder / 'capture', selected)
+            frames = pack(folder, folder / 'capture', selected)
+            if args.poses:
+                result = poses.correlate(frames, history)
+                (folder / 'capture/poses.json').write_text(json.dumps(result, indent=2))
+                print(f"tracegpu: {len(result['tracks'])} moving poses predicted, {result['rejected']} failed holdout",
+                      file=sys.stderr)
             (folder / 'capture').rename(path)
         elif probe:
             if not filecmp.cmp(trace, path, shallow=False):
@@ -228,6 +240,7 @@ def main():
         p = modes.add_parser(mode)
         if mode == 'capture':
             p.add_argument('--frames', required=True, help='zero-based intervals, e.g. 0,30,60')
+            p.add_argument('--poses', action='store_true', help='correlate draws with private pre-render memory')
             p.add_argument('--boundary', choices=['swap', 'read'], default='swap')
         p.add_argument('--i386', action='store_true', help='build the tracer for a 32-bit x86 executable')
         p.add_argument('trace', type=Path)

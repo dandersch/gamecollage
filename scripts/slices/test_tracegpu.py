@@ -77,6 +77,16 @@ read source:4
             self.assertEqual(blobs[dict(draw[8])['Tint']], b'\x01\0\0\xf0' + bytes(12))
             self.assertEqual(blobs[draw[5]], b'\0\0\0\0\1\0\0\0\2\0\0\0')
 
+            motion = Path(tmp) / 'motion'
+            addresses = subprocess.check_output([*TOOL, 'capture', '--poses', '--frames', '0,1,2,3,4', motion,
+                                                 '--', binary, 'animate'], env=env, text=True).split()
+            report = json.loads((motion / 'poses.json').read_text())
+            track, = report['tracks']
+            self.assertIn({'address': addresses[0], 'layout': 'mat4'}, track['sources'])
+            self.assertNotIn(addresses[1], [s['address'] for s in track['sources']])
+            self.assertEqual(track['bindings'], [{'uniform': 'q', 'draws': [[1], [0], [1], [0]]}])
+            self.assertGreaterEqual(report['rejected'], 1)
+
 
 TRIANGLE = r'''
 #define GL_GLEXT_PROTOTYPES
@@ -84,13 +94,14 @@ TRIANGLE = r'''
 #include <GL/gl.h>
 #include <assert.h>
 #include <stdio.h>
-int main(void) {
+int main(int argc, char **argv) {
     assert(!SDL_Init(SDL_INIT_VIDEO));
     SDL_Window *w = SDL_CreateWindow("", 0, 0, 8, 8, SDL_WINDOW_OPENGL);
     assert(w && SDL_GL_CreateContext(w));
     GLuint p = glCreateProgram();
     const char *src[] = {
-        "#version 330\n layout(location=0) in vec2 xy; void main(){gl_Position=vec4(xy,0,1);}",
+        argc == 1 ? "#version 330\n layout(location=0) in vec2 xy; void main(){gl_Position=vec4(xy,0,1);}" :
+        "#version 330\n layout(location=0) in vec2 xy; uniform mat4 q; void main(){gl_Position=q*vec4(xy,0,1);}",
         "#version 330\n uniform sampler2D a[2]; uniform uint blob; layout(std140) uniform Tint {uvec4 value;};"
         "out vec4 c; void main(){c=vec4(texture(a[0],vec2(0)).r,texture(a[1],vec2(0)).g,value.x-blob,1);}"};
     for (int i = 0; i < 2; i++) {
@@ -131,6 +142,28 @@ int main(void) {
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, 3, (GLubyte[]){0,1,2}, GL_STATIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, b[2]);
     typeof(&glDrawElements) draw = SDL_GL_GetProcAddress("glDrawElements");
+    if (argc > 1) {
+        // The static draw changes order. A second heap copy agrees on
+        // every training frame, then goes stale on the blind sample.
+        float *live = calloc(16, sizeof(float)), *old = calloc(16, sizeof(float));
+        printf("%p %p\n", (void *)live, (void *)old);
+        live[0] = live[5] = live[10] = live[15] = 1;
+        float still[16];
+        memcpy(still, live, sizeof still);
+        for (int i = 0; i < 5; i++) {
+            live[12] = (i+1) * .125f;
+            live[13] = -.375f;
+            live[0] = 1.f + i*.25f;
+            if (i < 4) memcpy(old, live, sizeof still);
+            glClear(GL_COLOR_BUFFER_BIT);
+            for (int j = 0; j < 2; j++) {
+                glUniformMatrix4fv(glGetUniformLocation(p, "q"), 1, GL_FALSE, j == i%2 ? live : still);
+                draw(GL_TRIANGLES, 3, GL_UNSIGNED_BYTE, NULL);
+            }
+            SDL_GL_SwapWindow(w);
+        }
+        return 0;
+    }
     draw(GL_TRIANGLES, 3, GL_UNSIGNED_BYTE, NULL);
     GLint unit;
     glGetIntegerv(GL_ACTIVE_TEXTURE, &unit);

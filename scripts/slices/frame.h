@@ -1,9 +1,10 @@
 // Optional draw-time snapshots for tracegpu.c. Keep the unfiltered link
 // history and native comparison pixels in the private build directory.
 #include <math.h>
+#include <signal.h>
 
 static FILE *frames, *binary;
-static int capturing, read_boundary, interval;
+static int capturing, read_boundary, interval, sample_pose;
 static const char *wanted;
 
 static void *allocate(size_t n) {
@@ -65,11 +66,21 @@ static void forget_image(GLuint id) {
 static void begin_interval(void) {
     image_count = 0;
     capturing = *wanted && atoi(wanted) == interval;
+    sample_pose = capturing && getenv("TRACE_GPU_POSES") != NULL;
     if (capturing) {
         wanted += strcspn(wanted, ",");
         if (*wanted) wanted++;
         fprintf(frames, "[\"begin\",%d]\n", interval);
     }
+}
+
+// Let the parent read the child before this interval's first clear or
+// draw, not after the recorder and driver have copied all its uniforms.
+static void before_render(void) {
+    if (!sample_pose) return;
+    sample_pose = 0;
+    if (getppid() != atoi(getenv("TRACE_GPU_POSES"))) fail("pose capture requires a direct child");
+    if (fflush(frames) || raise(SIGSTOP)) fail("stopping for pose discovery");
 }
 
 static void frame_init(void) {
@@ -204,8 +215,14 @@ static void frame_texture(int unit, GLenum key) {
                 glGetTexImage(first + i, mip, GL_RGBA, hdr ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE, pixels + i * (total / faces));
             }
             if (lum && !hdr) for (size_t i = 0; i < total; i += 4) pixels[i+1] = pixels[i+2] = pixels[i];
-            if (remap) {
-                if (hdr) fail("swizzled floating-point texture");
+            if (remap && hdr) {
+                GLushort *half = (GLushort *)pixels;
+                for (size_t i = 0; i < total / sizeof *half; i += 4) {
+                    // The constant one is binary16, not a normalized ushort.
+                    GLushort rgba[6] = {half[i], half[i+1], half[i+2], half[i+3], 0, 0x3c00};
+                    for (int c = 0; c < 4; c++) half[i+c] = rgba[swizzle[c]];
+                }
+            } else if (remap) {
                 for (size_t i = 0; i < total; i += 4) {
                     GLubyte rgba[6] = {pixels[i], pixels[i+1], pixels[i+2], pixels[i+3], 0, 255};
                     for (int c = 0; c < 4; c++) pixels[i+c] = rgba[swizzle[c]];
