@@ -11,7 +11,7 @@ import secrets
 import struct
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import mkdtemp, TemporaryDirectory
 from threading import Lock
 import time
 import traceback
@@ -118,7 +118,7 @@ def compile_takes(takes, pair, progress, leases, preview=None):
         return page
 
 
-def track(stack, source, args, index):
+def track(stack, source, args, index, rehearsal=()):
     if source:
         game, command = compiler(source, args)
     else:
@@ -137,7 +137,7 @@ def track(stack, source, args, index):
         sys.path.insert(0, str(SRC / 'unity'))
         from unity.native import desktop
         def open_game(prefix):
-            return desktop(stack, source, prefix, game, images)
+            return desktop(stack, source, prefix, game, images, rehearsal)
 
     data, advance = open_game([])
     data.update(track=index, compiler=args.compile)
@@ -201,6 +201,39 @@ def track(stack, source, args, index):
         return b''.join(frames[offset:])
 
     return data, step, take
+
+
+def retake(args):
+    # A rehearsal can change contact ordering. Never relax an existing
+    # recording's digest check: create new takes and verify those instead.
+    CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    out = Path(mkdtemp(dir=CACHE, prefix='retake-'))
+    takes = []
+    with ExitStack() as leases:
+        for i, (source, path) in enumerate(zip(args.source, args.retake, strict=True)):
+            previous = json.loads(path.read_bytes())
+            match previous:
+                case {'game': str(game), 'keys': list(keys), 'from': start, 'to': end} if (
+                        type(start) is type(end) is int and 0 <= start < end == len(keys) <= 5400):
+                    pass
+                case _:
+                    raise ValueError(f'Expected a Save inputs recording with a marked interval: {path}')
+            window.validate(game, keys)
+            with ExitStack() as player:
+                data, step, select = track(player, source, args, i, keys if game.startswith('unity-') else ())
+                if data['game'] != game or end > data['ticks']:
+                    raise ValueError(f'Wrong source or duration for {path}')
+                step(0, keys, i)
+                command, take, image = select(leases, i, start, end)
+                takes.append((command, take, image))
+            if previous.get('observations') and previous['observations'] != take['observations']:
+                print(f'{path}: desktop observations changed; verifying the new take only', flush=True)
+            saved = out / f'take-{i+1}.json'
+            saved.write_text(json.dumps(take))
+            print(f'Recorded {start}:{end} in {saved}', flush=True)
+        page = compile_takes(takes, args.pair, {}, leases)
+    (out / 'index.html').write_bytes(page)
+    print(out / 'index.html')
 
 
 def record(stack, args, pool):
@@ -370,6 +403,8 @@ def main():
     parser.add_argument('--port', type=int, default=8080)
     parser.add_argument('--play', action='append', type=Path, metavar='BUILD',
                         help='play an existing cut with desktop fallback; one build per source, in order')
+    parser.add_argument('--retake', action='append', type=Path, metavar='TAKE',
+                        help='record fresh desktop takes from saved controls and compile offline; one per source')
     parser.add_argument('--compile', action='store_true', help='allow a local author to compile a recorded range')
     parser.add_argument('--train', action='store_true', help='keep the latest build open for live repairs before download')
     parser.add_argument('--pair', type=Path, help='include this previously built cut in each download')
@@ -379,6 +414,10 @@ def main():
         args.source = [path.resolve() for path in args.source]
         if len(args.source) + bool(args.pair) > 2:
             parser.error('Choose at most two games, including --pair')
+    if args.retake:
+        if args.train or args.play or len(args.retake) != len(args.source or []):
+            parser.error('Use one --retake per --source, without --play or --train')
+        args.compile = True
     if (args.quick or args.pair or args.train) and not args.compile:
         parser.error('--quick, --pair and --train require --compile')
     if args.gpu and not (args.compile and args.source):
@@ -387,6 +426,8 @@ def main():
         parser.error('--unity-graphics requires --trust-unity and --compile')
     if args.play and (args.compile or len(args.play) != len(args.source or [None])):
         parser.error('Use one --play per source, without --compile')
+    if args.retake:
+        return retake(args)
     with ExitStack() as stack, ThreadPoolExecutor(max_workers=1) as pool:
         record(stack, args, pool)
 

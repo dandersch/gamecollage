@@ -132,6 +132,24 @@ replays the file on the desktop and verifies the digest when present.
 Recordings are specific to the game build. Save one per game before
 closing the tab.
 
+If the original snapshot is gone and you want a **new take** using the
+same controls, pass one `--retake` per source, in order. The studio runs
+without a browser and prints the path to a new directory's `index.html`.
+It saves `take-1.json` and, for a pair of recordings, `take-2.json` there.
+
+```sh
+xvfb-run -a uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/studio.py \
+  --source .cache/godot4/racing.pck --retake race.json \
+  --source "$UNITY_GAME" --trust-unity "$DIGEST" --retake run.json --gpu
+```
+
+For discovered Unity movement games, the studio rehearses the controls
+before recording so Mono can compile code first reached late in the run.
+Physics may change. The studio reports any difference from the saved
+digest and verifies the build against the **new** recording. It leaves
+the original files untouched. Use **Load inputs** instead if the original
+observations must match.
+
 To check a download, give the [offline verifier](../scripts/native/verify-take.mjs)
 its corresponding recording files in source order. It uses `agent-browser`
 to open the HTML with networking disabled, switch games and compare every

@@ -895,12 +895,14 @@ def cut(out, game, gpu=False):
     return data
 
 
-def desktop(stack, source, prefix, game, images=None):
+def desktop(stack, source, prefix, game, images=None, rehearsal=()):
     out = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=OUT)))
     channel, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
     stack.enter_context(channel)
     with child:
-        player, root, _, _, words = stack.enter_context(checkpoint(out, game, source, prefix, record=child))
+        warmups = [buttons(rehearsal)] if rehearsal and game.startswith('unity-') else []
+        player, root, _, _, words = stack.enter_context(checkpoint(out, game, source, prefix, record=child,
+                                                                  extra_warmups=warmups))
     data = cut(out, game)
     data.pop('demo')
     data.pop('extra', None)
