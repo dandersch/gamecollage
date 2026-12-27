@@ -1,7 +1,8 @@
 import {mount} from './play.mjs';
 import {cameraWords, fallen, start, stride} from './native-step.mjs';
-import {lost, start as godot, observe as actors} from '../godot/step.mjs';
-import {checkpoint, freeze, machine, restore, thaw} from '../native/sparse.mjs';
+import {finished, lost, start as godot, observe as actors} from '../godot/step.mjs';
+import {checkpoint, CoverageMiss, freeze, machine, restore, thaw} from '../native/sparse.mjs';
+import {desktopFrames, digest} from '../native/desktop.mjs';
 
 // Slots belong to collider lifetimes. A despawn clears the slot, even
 // when its replacement has the same dimensions and uses the same material.
@@ -55,12 +56,13 @@ export function initialize(cut) {
 export async function play(data, load, save) {
   const modules = new Map();
   const trainer = document.querySelector('meta[name=trainer]');
+  const desktop = document.querySelector('meta[name=desktop]');
   for (const cut of [data].flat()) {
     const update = initialize(cut);
     const saves = new Map();
     for (const save of [cut.snapshot, cut.saved]) if (save?.delta) saves.set(save.delta, await thaw(save));
     modules.set(cut.game, {module:await WebAssembly.compile(await load(cut.game)), initial:cut.snapshot,
-      saves, update,
+      saves, update, track:modules.size,
       create:cut.stage.actions ? godot : (module, prepare, tick) => start(module, cut.stage.frame.length, prepare, tick)});
   }
   await mount(data, save, ({game, stage, snapshot, ticks}, sound) => {
@@ -68,12 +70,18 @@ export async function play(data, load, save) {
     const state = structuredClone(source.initial);
     state.tick = snapshot.tick;
     const prepare = source.saves.get(snapshot.delta);
-    function open() {
+    const connection = sound && desktop && {token:desktop.content, track:source.track, stage,
+      session:crypto.getRandomValues(new Uint32Array(1))[0]};
+    const lead = connection && [];
+    function open(history) {
       const next = source.create(source.module, prepare, prepare ? snapshot.tick : 0);
-      for (const mask of snapshot.inputs ?? []) next(mask);
+      for (const mask of snapshot.inputs ?? []) {
+        const frame = next(mask);
+        history?.push(frame.slice());
+      }
       return next;
     }
-    let advance = open(), disposed = false, preview = false, base;
+    let advance = open(lead), disposed = false, preview = false, remote = false, base;
     const initial = state.tick ? advance.frame().slice() : stage.frame;
     if (state.tick) source.update(state, initial, stage);
     // Only the interactive player records a timeline. A drag previews the
@@ -85,7 +93,7 @@ export async function play(data, load, save) {
       if (!entry) throw RangeError('Outside the recorded run');
       state.tick = tick;
       state.over = entry.over;
-      delete state.missed;
+      delete state.recovery;
       state.pending = 0;
       source.update(state, entry.frame, stage);
       preview = true;
@@ -100,7 +108,7 @@ export async function play(data, load, save) {
       return next;
     }
     function materialize() {
-      if (!preview) return;
+      if (!preview || remote) return;
       advance = atFrame(state.tick);
       preview = false;
     }
@@ -113,6 +121,126 @@ export async function play(data, load, save) {
       const demo = frames.slice(first+1, last+1).map(f => f.mask);
       const saved = await freeze(source.module, atFrame(from).guest, from);
       return {stage:{...stage, frame}, ticks:to, demo, snapshot:{dt:state.dt, ...saved}};
+    }
+    const recording = frames && snapshot.inputs && !stage.origin ?
+      to => snapshot.inputs.concat(frames.slice(1, to - snapshot.tick + 1).map(f => f.mask)) : null;
+    const observations = to => lead.concat(frames.slice(1, to - snapshot.tick + 1).map(f => f.frame));
+    async function send(keys) {
+      // After a seek or disconnect the server may be on another branch.
+      // Verify the entire prefix again before displaying any new frame.
+      const resume = !remote || preview;
+      const end = state.tick - snapshot.tick + 1;
+      const batch = await desktopFrames(connection, state.tick,
+        resume ? recording(state.tick).concat(keys) : keys,
+        resume ? observations(state.tick) : null);
+      if (disposed) return;
+      if (resume) {
+        state.recovery = {tick:state.tick, message:'Continued on desktop · Inputs preserved'};
+        delete state.missed;
+      }
+      remote = true;
+      preview = false;
+      frames.length = end;
+      for (const [i, frame] of batch.entries()) accept(keys[i], frame);
+    }
+    async function record(buttons, hold, count, demo) {
+      const keys = Array(Math.min(count, ticks-state.tick)).fill(hold);
+      if (demo) {
+        for (let i = 0; i < keys.length; ++i) keys[i] = demo[state.tick - snapshot.tick + i];
+      } else keys[0] = (buttons | state.pending) >>> 0;
+      state.pending = 0;
+      try {
+        await send(keys);
+      } catch (error) {
+        console.warn(error);
+        preview = true;
+        state.recovery = {tick:state.tick, paused:true, message:'Desktop unavailable · Resume to reconnect or save your inputs'};
+      }
+    }
+    let lastMiss = -Infinity, consecutive = 0;
+    async function fallback(mask) {
+      // A miss can occur after writing to either stack. Discard that guest,
+      // and retain the original tape separately from the playable branch.
+      const tick = state.tick;
+      if (connection && recording) {
+        try {
+          return await send([mask]);
+        } catch (error) {
+          if (disposed) return;
+          console.warn(error);
+        }
+      }
+      consecutive = tick > lastMiss && tick - lastMiss < 8 ? consecutive + 1 : 1;
+      lastMiss = tick;
+      if (recording && consecutive === 1) state.missed = recording(tick).concat(mask);
+      const limit = Math.min(tick - snapshot.tick, Math.round(1 / state.dt));
+      // Try releasing just the pointer, then actions, then all controls.
+      // For delayed effects, release an earlier input and retry the actual
+      // move. Do not synthesize a press or skip a physics step.
+      const attempts = [[0, mask & 127], [0, mask & 15], [0, 0]];
+      for (const back of new Set([1, 3, 8, 16, Math.round(.5 / state.dt), limit])) {
+        if (!back || back > limit) continue;
+        attempts.push([back, 0]);
+        // A sustained press may have to end a little earlier, especially
+        // when a contact was already inevitable by the last tick.
+        if (back >= 3) attempts.push([back, 0, Math.min(back, 8)]);
+      }
+      let paint = performance.now();
+      const seen = new Set();
+      const ended = frame => stage.actions ? finished(frame) : game !== 'bowling' && fallen(frame);
+      for (const [back, substitute, release] of attempts) {
+        if (consecutive > 3) break;
+        const index = frames.length - back;
+        const keys = frames.slice(index).map(f => f.mask).concat(mask);
+        if (release) {
+          if (!keys.slice(0, release).some(Boolean)) continue;
+          keys.fill(0, 0, release);
+        } else {
+          if (keys[0] === substitute) continue;
+          keys[0] = substitute;
+        }
+        const id = keys.join(',');
+        if (seen.has(id)) continue;
+        seen.add(id);
+        if (performance.now() - paint > 30) {
+          await new Promise(resolve => setTimeout(resolve, 0));
+          if (disposed) return;
+          paint = performance.now();
+        }
+        const retry = atFrame(tick - back), branch = [];
+        try {
+          for (const key of keys) {
+            const frame = retry(key);
+            if (ended(frame)) break;
+            branch.push({mask:key, frame:frame.slice(), wakes:retry.wakes.value});
+          }
+          if (branch.length !== keys.length) continue;
+          // A one-tick release can just postpone the same trap. Check a
+          // short hold on a disposable fork, without consuming future input,
+          // repeating pointer deltas or emitting speculative sound cues.
+          if (tick + 1 < ticks) {
+            const saved = checkpoint(base ??= machine(source.module), retry.guest);
+            const probe = source.create(source.module, restore(saved), tick + 1);
+            for (let i = 1; i <= 10 && tick + i < ticks; ++i) {
+              if (ended(probe(mask & 63))) break;
+            }
+          }
+        } catch (error) {
+          if (!(error instanceof CoverageMiss)) throw error;
+          continue;
+        }
+        const last = branch.pop();
+        frames.splice(index, back, ...branch);
+        advance = retry;
+        // A past observation may have changed. Only play the last cue.
+        source.update(state, frames.at(-1).frame, stage);
+        state.recovery = {tick, message:release ? 'Continued · Briefly released controls' : 'Continued · Adjusted one input'};
+        return accept(last.mask, last.frame);
+      }
+      // No covered continuation nearby. Leave the full timeline available
+      // and let the player steer again instead of restarting the cut.
+      seek(tick - limit);
+      state.recovery = {tick:state.tick, paused:true, message:'Path unavailable · Try a different move here'};
     }
     async function repair(mask) {
       try {
@@ -140,8 +268,9 @@ export async function play(data, load, save) {
         advance = retry;
         accept(mask, frame);
       } catch (error) {
-        console.error(error);
-        state.over = 'Could not recover this move. Try again from the cut.';
+        if (disposed) return;
+        console.warn(error);
+        return fallback(mask);
       }
     }
     function step(mask) {
@@ -152,16 +281,18 @@ export async function play(data, load, save) {
         state.pending = 0;
       }
       let frame;
+      materialize();
+      if (frames) frames.length = state.tick - snapshot.tick + 1;
       try {
-        materialize();
-        if (frames) frames.length = state.tick - snapshot.tick + 1;
         frame = advance(mask);
       } catch (error) {
-        if (error instanceof RangeError && sound && trainer?.dataset.game === game) return repair(mask);
-        // The failed tick may already have modified guest memory. Only the
-        // inputs up to and including the trap can safely leave this instance.
-        if (error instanceof RangeError && frames && snapshot.inputs && !stage.origin) state.missed = mask;
-        console.error(error);
+        if (!(error instanceof CoverageMiss)) throw error;
+        if (frames) {
+          // The pose may be a view into the failed guest's live memory.
+          source.update(state, frames.at(-1).frame, stage);
+          return trainer?.dataset.game === game && snapshot.inputs ? repair(mask) : fallback(mask);
+        }
+        // Independent correctness checks must never adjust their input.
         state.over = 'This move reached an uncaptured path.';
         return;
       }
@@ -187,16 +318,14 @@ export async function play(data, load, save) {
       else if (state.tick === ticks) state.over = 'You stayed on!';
       if (frames) {
         const entry = {mask, frame:frame.slice(), wakes:advance.wakes.value, over:state.over};
-        if (frames.length % 45 === 0) entry.checkpoint = checkpoint(base ??= machine(source.module), advance.guest);
+        if (!remote && frames.length % 45 === 0) entry.checkpoint = checkpoint(base ??= machine(source.module), advance.guest);
         frames.push(entry);
       }
       return frame;
     }
-    return {state, step, seek:frames && seek, materialize, clip,
-      // A resumed save deliberately has no input history. Native recapture
-      // needs a complete tape back to the desktop fixture's entry point.
-      recording:frames && snapshot.inputs && !stage.origin ?
-        to => snapshot.inputs.concat(frames.slice(1, to - snapshot.tick + 1).map(f => f.mask)) : null,
+    return {state, step, seek:frames && seek, materialize, clip, recording,
+      get record() { return remote && record; },
+      get digest() { return remote && ((from, to) => digest(observations(to).slice(from))); },
       get end() { return frames ? snapshot.tick + frames.length - 1 : state.tick; },
       freeze() { materialize(); return freeze(source.module, advance.guest, state.tick); },
       get wakes() { return preview ? {value:frames[state.tick - snapshot.tick].wakes} : advance.wakes; },

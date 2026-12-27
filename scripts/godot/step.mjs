@@ -10,6 +10,10 @@ export function lost(frame) {
   return !frame[3] || frame[6] !== 0;
 }
 
+export function finished(frame) {
+  return lost(frame) || (frame[0] === 1234568 && [15,18,21,24].every(i => frame[i] < 0));
+}
+
 export function observe(state, frame, stage, sound) {
   if (frame[0] === 1234569) {
     // The live matrix buffer is overwritten on the next step. Keep a copy

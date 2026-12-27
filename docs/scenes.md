@@ -1,8 +1,9 @@
 # Start playing at a frame you choose
 
 Record your own run with `scripts/studio.py` or select an existing route
-with `scripts/scene.py`. Both produce a private offline HTML file. The
-desktop player runs during capture only. In the download, WebAssembly
+with `scripts/scene.py`. Both produce a private offline HTML file. Only
+[connected play](#continue-past-a-missing-path) can hand control back to
+the desktop after capture. In the download, WebAssembly
 runs the game and its worker, WebGL 2 draws it and Web Audio plays sounds.
 
 | Input | Example route and frame | What is happening |
@@ -240,6 +241,50 @@ agreement with the desktop game.
 
 `--save-miss` writes the earliest failing sequence to a new file for
 **Load inputs** in the studio. Omit it for a cut missing its lead-in.
+
+## Continue past a missing path
+
+The interactive player discards the interrupted Wasm guest. It never
+skips a physics tick or invents a missing memory value. There are three
+ways to continue:
+
+* **Connected play** keeps the original input. Start the studio with one
+  full build directory (`cut.json` and `step.wasm`) per installation:
+
+  ```sh
+  uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/studio.py \
+    --source .cache/godot4/blaster.pck --play BUILD_FPS \
+    --source /path/to/DontFall --play BUILD_ISLAND --port 8080
+  ```
+
+  The browser runs Wasm until a miss. It then sends the button and mouse
+  history to the same server. The desktop replays it from the opening.
+  The browser checks a digest of **every previous observation** before
+  accepting the missed step. This checks visible state, not hidden memory.
+  If the replay agrees, the desktop simulates the rest of that run and
+  the browser keeps rendering. Rewind and reconnect repeat the check.
+  Pause to **Save inputs** for the recorder. Restart to return to Wasm.
+  A desktop branch cannot be saved directly as playable HTML.
+
+  Use a private server with one active player per track. Bowling, cuts
+  with a discarded lead-in and saved memory snapshots cannot use this
+  mode. Downloaded HTML never carries the desktop connection.
+* **Offline play** can change the move. If exact recovery isn't available
+  or fails, the player tries releasing aim, actions or movement for up to
+  eight ticks within the last second. It replays each candidate from a
+  clean checkpoint and tests up to ten more ticks on a disposable copy
+  to avoid immediately trapping again. A notice identifies an adjustment.
+  The timeline and saves follow the corrected branch. If none works or misses
+  keep recurring, the player rewinds up to one second and pauses for a
+  different move. Strict checks and coverage surveys never adjust inputs.
+* **Live training** expands the Wasm itself. Use the trainer below instead
+  of `--play` when the recovered path needs to work in an offline export.
+
+To check a known gap, run `node scripts/native/verify-recovery.mjs URL_OR_HTML
+first.json desktop` with `agent-browser` installed. Use the `--save-miss`
+recording from the same build. For an offline file, replace `desktop` with
+the expected `adjust` or `rewind`. The check confirms that strict replay
+traps and that interactive playback retains the original input recording.
 
 ## Repair a new input while you play
 

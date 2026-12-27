@@ -3,7 +3,8 @@
 import {mount} from './unity/play.mjs';
 import {initialize} from './unity/native-play.mjs';
 import {fallen} from './unity/native-step.mjs';
-import {lost, stride} from './godot/step.mjs';
+import {lost} from './godot/step.mjs';
+import {desktopFrames, digest} from './native/desktop.mjs';
 
 export async function play(data) {
   const job = document.querySelector('#job');
@@ -72,24 +73,14 @@ export async function play(data) {
       }
     }
     async function send(keys, audio) {
-      const response = await fetch('/step', {method:'POST', mode:'same-origin', headers,
-        body:new Uint32Array([session, track, state.tick, ...keys]),
-        signal:AbortSignal.timeout(30000)});
-      if (!response.ok) throw Error(`Recorder returned ${response.status}`);
-      const words = new Float32Array(await response.arrayBuffer());
+      const batch = await desktopFrames({token:data.token, session, track, stage}, state.tick, keys);
       if (disposed) return;
-      let cursor = 0;
-      for (const key of keys) {
-        const n = !stage.actions ? stage.frame.length :
-          words[cursor] === 1234567 ? 6 + stride*words[cursor+3] : words[cursor+2];
-        if (!Number.isInteger(n) || n < 6 || n > 1023 || cursor+n > words.length) throw Error('Incomplete frame');
+      for (const [i, frame] of batch.entries()) {
         tape.length = state.tick;
         frames.length = state.tick + 1;
-        tape.push(key);
-        frames.push(words.subarray(cursor, cursor+n));
-        cursor += n;
+        tape.push(keys[i]);
+        frames.push(frame);
         show(state.tick+1, audio);
-        if (state.over) break;
       }
     }
     return {state, record, wakes:{value:0}, get end() { return tape.length; },
@@ -125,11 +116,7 @@ export async function play(data) {
           build.disabled = false;
         }
       }),
-      async digest(from, to) {
-        const bytes = await new Blob(frames.slice(from+1, to+1)).arrayBuffer();
-        const hash = await crypto.subtle.digest('SHA-256', bytes);
-        return new Uint8Array(hash).toHex();
-      },
+      digest:(from, to) => digest(frames.slice(from+1, to+1)),
       dispose() { disposed = true; }};
   });
 }

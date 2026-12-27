@@ -89,8 +89,13 @@ def track(stack, source, args, index):
         return command, {'game':data['game'], 'from':start, 'to':end, 'keys':tape[:end],
                          'observations':sha256(b''.join(frames[start:end])).hexdigest()}
 
-    def step(offset, keys, session):
+    def step(offset, keys, session, resume=False):
         nonlocal advance, ended, owner
+        # A new browser handoff always starts on a clean desktop. Return
+        # only the digest of the old observations and the new frame(s).
+        prefix = offset if resume else 0
+        if resume:
+            offset = 0
         # Seeking only previews local poses. A new branch replays the known
         # prefix on a fresh desktop player before accepting the first key.
         if offset and (owner != session or offset > len(tape) or ended and offset == len(tape)):
@@ -105,7 +110,6 @@ def track(stack, source, args, index):
             del tape[offset:], frames[offset:]
             ended = False
         owner = session
-        result = bytearray()
         for key in keys:
             try:
                 frame, ended = advance(key, len(tape))
@@ -115,10 +119,13 @@ def track(stack, source, args, index):
                 raise
             tape.append(key)
             frames.append(frame)
-            result.extend(frame)
             if ended:
                 break
-        return result
+        if resume:
+            if len(tape) <= prefix:
+                return None
+            return sha256(b''.join(frames[:prefix])).digest() + b''.join(frames[prefix:])
+        return b''.join(frames[offset:])
 
     return data, step, take
 
@@ -134,9 +141,23 @@ def record(stack, args, pool):
     job = None
     progress = {}
     with TemporaryDirectory(dir=CACHE) as tmp:
-        data = dict(cuts=cuts, token=token, compiler=args.compile, paired=bool(args.pair))
-        package(Path(tmp), json.dumps(data), '../record.mjs', {})
+        if args.play:
+            builds = [json.loads((root / 'cut.json').read_bytes()) for root in args.play]
+            for cut, build in zip(cuts, builds):
+                if (cut['game'] != build['game'] or build['snapshot'] != dict(tick=0, inputs=[], dt=cut['snapshot']['dt'])
+                        or 'origin' in build['stage'] or not 0 < build['ticks'] <= cut['ticks']
+                        or cut['stage']['frame'] != build['stage']['frame']):
+                    raise ValueError(f"Expected a matching full build starting at frame zero for {cut['game']}")
+                cut['ticks'] = build['ticks']
+            modules = {cut['game']: root / 'step.wasm' for cut, root in zip(cuts, args.play)}
+            package(Path(tmp), json.dumps(builds), 'native-play.mjs', modules)
+        else:
+            data = dict(cuts=cuts, token=token, compiler=args.compile, paired=bool(args.pair))
+            package(Path(tmp), json.dumps(data), '../record.mjs', {})
         html = (Path(tmp) / 'site/index.html').read_bytes()
+        if args.play:
+            # The offline export only copies whitelisted head elements.
+            html = html.replace(b'<title>', f'<meta name="desktop" content="{token}"><title>'.encode(), 1)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
@@ -191,8 +212,11 @@ def record(stack, args, pool):
         def do_POST(self):
             if self.headers.get('X-Recorder') != token:
                 return self.send_error(403)
+            resume = self.path == '/resume' and bool(args.play)
             length = self.headers.get('Content-Length', '')
-            if self.headers.get('Transfer-Encoding') or length not in {str(n) for n in range(12, 61, 4)}:
+            limit = max(c['ticks'] for c in cuts) if resume else 12
+            if (self.headers.get('Transfer-Encoding') or not length.isascii() or not length.isdigit() or
+                    len(length) > 5 or not 12 <= int(length) <= 12 + 4*limit or int(length) % 4):
                 return self.send_error(400)
             self.connection.settimeout(10)
             body = self.rfile.read(int(length))
@@ -201,12 +225,14 @@ def record(stack, args, pool):
             session, index, offset, *keys = struct.unpack(f'<{len(body)//4}I', body)
             if self.path == '/compile' and args.compile:
                 return self.build(session, [index, offset, *keys])
-            if self.path != '/step':
+            if not resume and self.path != '/step':
                 return self.send_error(404)
             if not keys or index >= len(tracks):
                 return self.send_error(400)
             cut, step, _ = tracks[index]
-            if offset + len(keys) > cut['ticks']:
+            if resume and not 1 <= len(keys) - offset <= 12:
+                return self.send_error(400)
+            if (0 if resume else offset) + len(keys) > cut['ticks']:
                 return self.send_error(400)
             try:
                 window.validate(cut['game'], keys)
@@ -214,7 +240,7 @@ def record(stack, args, pool):
                 return self.send_error(400)
             with lock:
                 try:
-                    result = step(offset, keys, session)
+                    result = step(offset, keys, session, resume)
                 except Exception:
                     traceback.print_exc()
                     return self.send_error(422)
@@ -223,7 +249,8 @@ def record(stack, args, pool):
             self.send('application/octet-stream', result)
 
     with ThreadingHTTPServer(('127.0.0.1', args.port), Handler) as server:
-        print(f'Recording {", ".join(c["game"] for c in cuts)} on port {server.server_port}', flush=True)
+        mode = 'Playing' if args.play else 'Recording'
+        print(f'{mode} {", ".join(c["game"] for c in cuts)} on port {server.server_port}', flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
@@ -237,6 +264,8 @@ def main():
     parser.add_argument('--trust-pck', action='append', default=[], metavar='SHA256',
                         help='allow this exact pack to execute as your user; requires xvfb-run -a')
     parser.add_argument('--port', type=int, default=8080)
+    parser.add_argument('--play', action='append', type=Path, metavar='BUILD',
+                        help='play an existing cut with desktop fallback; one build per source, in order')
     parser.add_argument('--compile', action='store_true', help='allow a local author to compile a recorded range')
     parser.add_argument('--pair', type=Path, help='include this previously built cut in each download')
     parser.add_argument('--quick', action='store_true', help='use a smaller coverage corpus for development')
@@ -247,6 +276,8 @@ def main():
             parser.error('Choose at most two games, including --pair')
     if (args.quick or args.pair) and not args.compile:
         parser.error('--quick and --pair require --compile')
+    if args.play and (args.compile or len(args.play) != len(args.source or [None])):
+        parser.error('Use one --play per source, without --compile')
     with ThreadPoolExecutor(max_workers=1) as pool, ExitStack() as stack:
         record(stack, args, pool)
 

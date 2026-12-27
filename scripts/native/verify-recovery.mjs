@@ -1,0 +1,66 @@
+// Replay a real survey.py --save-miss tape, first strictly and then through
+// the interactive player. Both runs must use the same full build.
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {readFileSync, rmSync} from 'node:fs';
+import {resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const [, , target, file, expected] = process.argv;
+assert.ok(['desktop', 'adjust', 'rewind'].includes(expected), 'Expected URL or HTML, recording.json and desktop|adjust|rewind');
+const {game, keys} = JSON.parse(readFileSync(file));
+assert.ok(keys.length > 0 && keys.length <= 5400 && keys.every(k => k === (k >>> 0)));
+const saved = resolve(`${file}.${process.pid}.json`);
+const browser = (...args) => execFileSync('agent-browser', ['--session', `resume-${process.pid}`, ...args],
+  {encoding:'utf8', timeout:120000});
+const evaluate = code => JSON.parse(browser('eval', code));
+try {
+  const online = /^https?:/.test(target);
+  browser('open', online ? target : pathToFileURL(target).href);
+  browser('set', 'viewport', '1024', '640', '2');
+  if (!online) browser('set', 'offline', 'on');
+  browser('wait', '--fn', '!!window.sceneState');
+  if (evaluate('sceneState.scene') !== game) browser('press', 'F1');
+  assert.equal(evaluate('sceneState.scene'), game);
+  // Use one clock tick per input and model captured mouse motion without
+  // depending on window focus, device scale or the host's frame rate.
+  const strict = evaluate(`(() => {
+    const keys = ${JSON.stringify(keys)}, test = openCut();
+    for (const k of keys) { test.step(k); if (test.state.over) break; }
+    const codes = ['KeyD','KeyA','KeyW','KeyS','Space',sceneState.scene.startsWith('world-') ? 'ShiftLeft' : 'KeyF','KeyQ'];
+    if (sceneState.scene === 'squash') codes.splice(0, 2, 'KeyA', 'KeyD');
+    const key = (down, code) => window.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', {code}));
+    const canvas = document.querySelector('canvas');
+    let time = 0, held = 0;
+    performance.now = () => time;
+    Object.defineProperty(document, 'pointerLockElement', {configurable:true, value:canvas});
+    try {
+      document.querySelector('#play').click();
+      for (const [i, k] of keys.entries()) {
+        codes.forEach((code, bit) => { if ((held ^ k) & (1 << bit)) key(k & (1 << bit), code); });
+        if (k >>> 8) canvas.dispatchEvent(new PointerEvent('pointermove', {movementX:k<<12>>20, movementY:k>>20}));
+        held = k;
+        time = (i+1)*test.state.dt*1000 + .1;
+        key(false, 'KeyZ');
+      }
+    } finally { delete document.pointerLockElement; delete performance.now; }
+    document.querySelector('#pause').click();
+    return [test.state.tick, test.state.over];
+  })()`);
+  assert.equal(strict[0], keys.length-1);
+  assert.match(strict[1], /uncaptured path/);
+  browser('wait', '--fn', '!sceneState.repairing', '--timeout', '45000');
+  const after = evaluate('sceneState');
+  assert.equal(after.running, false);
+  assert.ok(after.recovery);
+  if (expected === 'rewind') assert.ok(after.recovery.paused && after.tick < keys.length);
+  else assert.equal(after.tick, keys.length);
+  browser('download', expected === 'desktop' ? '#save' : '#miss', saved);
+  const tape = JSON.parse(readFileSync(saved));
+  assert.deepEqual(tape.keys, keys);
+  assert.equal(!!tape.observations, expected === 'desktop');
+  console.log(`${game}: ${strict[0]} → ${after.tick}, ${after.recovery.message}, original inputs preserved`);
+} finally {
+  browser('close');
+  rmSync(saved, {force:true});
+}
