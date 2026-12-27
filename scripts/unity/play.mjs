@@ -53,7 +53,7 @@ export async function mount(data, save, restore) {
   const renderer = new WebGLRenderer({canvas, alpha:true, antialias:true});
   const slots = [data].flat().map(cut => ({cut, start:cut.saved ?? cut.snapshot}));
   for (const slot of slots) if (slot.cut.world || slot.cut.graphics || slot.cut.gpu || slot.cut.lighting) {
-    slot.original = slot.cut.world ? await unityView(renderer, slot.cut.world) :
+    slot.original = slot.cut.world ? await unityView(renderer, slot.cut.world, slot.cut.stage.player) :
       slot.cut.lighting ? await litView(renderer, slot.cut) :
       slot.cut.gpu ? await gpuView(slot.cut) : await capturedView(renderer, slot.cut);
     slot.draw = slot.original;
@@ -168,7 +168,7 @@ export async function mount(data, save, restore) {
     } else if (vector || cut.stage?.keys) {
       info.wakes = game.wakes.value;
       $('#number').textContent = `${((cut.ticks-state.tick)*state.dt).toFixed(2)}s`;
-      hint = state.over || (vector ? `Move the marked body with WASD or arrows.${cut.stage.button ? ' Hold Space for action.' : ''}` :
+      hint = state.over || (vector ? `Move with WASD or arrows.${cut.stage.button ? ' Hold Space for action.' : ''}` :
         `Steer left with ${keys[0].textContent} or ←, right with ${keys[1].textContent} or →.`);
     } else if (steering) {
       info.wakes = game.wakes.value;
@@ -331,7 +331,11 @@ export async function mount(data, save, restore) {
     $('main').classList.toggle('original', original && racing);
     $('main').classList.toggle('sampled', original && !!cut.lighting);
     $('#look').hidden = !slot.original || !!cut.stage?.rigid;
-    $('#look').textContent = original ? 'Remix' : cut.lighting ? 'Unity light' : 'Original';
+    if (vector) {
+      const view = cut.gpu ? 'Shaders' : cut.world?.measured ? 'Primitives' : 'Meshes';
+      canvas.setAttribute('aria-label', `${title(cut)} · ${original ? view : 'Physics'}`);
+      $('#look').textContent = original ? 'Physics' : view;
+    } else $('#look').textContent = original ? 'Remix' : cut.lighting ? 'Unity light' : 'Original';
   }
   function switchTo(next) {
     // Park the live PhysX scene, including its warm contact caches.
@@ -361,7 +365,7 @@ export async function mount(data, save, restore) {
     accent.textContent = name.slice(split);
     $('h1').replaceChildren(name.slice(0, split), accent);
     document.title = $('h1').textContent + ' · Game collage';
-    canvas.setAttribute('aria-label', vector ? `${name} physics view` : rocket ? 'Rocket descending toward the pad' : world || steering ? name : fps ? 'Floating islands. Drag to aim, tap to fire.' : squash ? 'Rooftop arena' : racing ? 'Obstacle course' : 'Three-dimensional arena');
+    if (!vector) canvas.setAttribute('aria-label', rocket ? 'Rocket descending toward the pad' : world || steering ? name : fps ? 'Floating islands. Drag to aim, tap to fire.' : squash ? 'Rooftop arena' : racing ? 'Obstacle course' : 'Three-dimensional arena');
     $('.wave span').textContent = rocket ? 'ALTITUDE' : world || vector || cut.stage?.keys ? (cut.stage.counter ? 'SCORE · TIME' : 'TIME LEFT') : fps ? 'DRONES' : squash ? 'STOMPS · TIME' : steering ? 'PINS DOWN' : racing ? 'SCORE' : cut.game === 'native' ? 'SECONDS LEFT' : 'WAVE';
     $('output').hidden = racing || steering || rocket || movement;
     $('output').replaceChildren();

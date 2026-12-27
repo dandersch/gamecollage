@@ -323,9 +323,11 @@ function native(offset = 0) {
   const refs = JSON.parse(readFileSync(path));
   const vector = !!refs.neutral;
   const lane = scene === 'bowling' || (discovered && !vector);
-  const rigid = lane && JSON.parse(browser('eval', `([JSON.parse(document.querySelector('#data').textContent)]
-    .flat().some(c => c.game === sceneState.scene && !!c.stage.rigid))`));
-  if (!offset && !refs.clip && (lane || rocket)) {
+  const {rigid, gpu, world, measured} = JSON.parse(browser('eval', `(() => {
+    const c = [JSON.parse(document.querySelector('#data').textContent)].flat().find(c => c.game === sceneState.scene);
+    return {rigid:!!c.stage.rigid, gpu:!!c.gpu, world:!!c.world, measured:!!c.world?.measured};
+  })()`));
+  if (!offset && !refs.clip && (lane || rocket || (vector && (gpu || world)))) {
     const before = state();
     const render = (ticks = 0, mask = 0) => JSON.parse(browser('eval', `(() => {
       const game = openCut();
@@ -333,19 +335,20 @@ function native(offset = 0) {
       return game.render(640,400);
     })()`));
     const original = render();
-    const gpu = lane && JSON.parse(browser('eval', `([JSON.parse(document.querySelector('#data').textContent)]
-      .flat().some(c => c.game === sceneState.scene && !!c.gpu))`));
-    compareImage(scene, original, join(dirname(path), 'camera.png'), gpu ? [2, 3] : undefined);
-    const approach = render(70);
-    // This second view was never used to bind the camera or the ball.
-    if (gpu) compareImage('approach', approach, join(dirname(path), 'approach.png'), [6, 8]);
-    // A recording indexed by time could match the opening and still ignore input.
-    assert.ok(approach !== render(70, rocket ? 4 : 1), 'Different moves must change the same frame');
+    if (!measured) {
+      compareImage(scene, original, join(dirname(path), 'camera.png'), gpu ? [2, 3] : undefined);
+      // This second view was never used for binding. A recording indexed
+      // by time could match it and still ignore input (checked below).
+      const approach = render(vector ? Math.min(70, refs.neutral.keys.length - 1) : 70);
+      if (gpu || vector) compareImage('approach', approach, join(dirname(path), 'approach.png'), gpu ? [6, 8] : undefined);
+      if (!vector) assert.ok(approach !== render(70, rocket ? 4 : 1), 'Different moves must change the same frame');
+    }
     if (rigid) {
       assert.equal(browser('is', 'visible', '#look').trim(), 'false');
     } else {
-      assert.equal(browser('get', 'text', '#look').trim(), 'Remix');
+      assert.equal(browser('get', 'text', '#look').trim(), vector ? 'Physics' : 'Remix');
       browser('click', '#look');
+      if (vector) assert.equal(browser('get', 'text', '#look').trim(), gpu ? 'Shaders' : measured ? 'Primitives' : 'Meshes');
       assert.ok(render() !== original, 'Remix must change the view');
       browser('click', '#look');
       assert.ok(render() === original, 'Restore the same camera and poses');

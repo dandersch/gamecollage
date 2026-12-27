@@ -11,6 +11,12 @@ RocketSlam v1.0.0 (gameplay and scene) · https://github.com/hhvitek/hhvitek-roc
 Copyright (c) 2026 hhvitek
 Third-party textures and sky: CC0 · https://github.com/hhvitek/hhvitek-rocket-slam/blob/v1.0.0/THIRD_PARTY.md
 
+Unity Lab v1.0.4 · https://github.com/miguelrg14/Unity-Lab
+Copyright (c) 2026 Miguel Rodríguez Gallego
+
+Unity Minigames v1.0.0 · https://github.com/PresidenteOG/unity-minigames
+Copyright (c) 2026 Daniel Adanegbe
+
 Godot Engine and Squash the Creeps (gameplay) · https://godotengine.org/license/
 Copyright (c) 2014-present Godot Engine contributors
 Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.

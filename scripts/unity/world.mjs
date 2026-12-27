@@ -3,7 +3,16 @@ import * as T from 'three';
 const color = c => new T.Color().copy(c).convertSRGBToLinear();
 const floats = data => new Float32Array(Uint8Array.fromBase64(data).buffer);
 
-function geometry({positions, normals, uv, indices, counts}) {
+function geometry({positions, normals, uv, indices, counts, primitive, size, center}) {
+  if (primitive) {
+    const shape = primitive === 'sphere' ? new T.SphereGeometry(.5, 32, 20) :
+      primitive === 'drum' ? new T.CylinderGeometry(.5, .5, 1, 48) : new T.BoxGeometry();
+    shape.scale(Math.max(.001,size.x), Math.max(.001,size.y), Math.max(.001,size.z));
+    shape.translate(center.x, center.y, center.z);
+    shape.clearGroups();
+    shape.addGroup(0, shape.index.count, 0);
+    return shape;
+  }
   const g = new T.BufferGeometry();
   g.setAttribute('position', new T.BufferAttribute(floats(positions), 3));
   if (uv) g.setAttribute('uv', new T.BufferAttribute(floats(uv), 2));
@@ -82,10 +91,12 @@ function followCamera(camera, samples, objects) {
   };
 }
 
-export async function unityView(renderer, {scene:encoded, slots}) {
+export async function unityView(renderer, {scene:encoded, slots, measured}, player) {
   const stream = new Blob([Uint8Array.fromBase64(encoded)]).stream().pipeThrough(new DecompressionStream('gzip'));
   const g = await new Response(stream).json();
-  const scene = new T.Scene(), camera = new T.PerspectiveCamera(g.fov, 1, g.near, g.far);
+  const scene = new T.Scene();
+  const camera = g.ortho ? new T.OrthographicCamera(-1, 1, g.ortho, -g.ortho, g.near, g.far) :
+    new T.PerspectiveCamera(g.fov, 1, g.near, g.far);
   const loader = new T.TextureLoader();
   const images = await Promise.all(g.textures.map(data => loader.loadAsync('data:image/png;base64,' + data)));
   for (const image of images) image.colorSpace = T.SRGBColorSpace;
@@ -106,7 +117,7 @@ export async function unityView(renderer, {scene:encoded, slots}) {
   root.add(...bodies);
   const meshes = g.meshes.map(geometry);
   const materials = g.materials.map(m => {
-    const params = {color:color(m.color)};
+    const params = {color:measured ? new T.Color().copy(m.color) : color(m.color)};
     if (m.texture >= 0) {
       const map = params.map = images[m.texture].clone();
       map.wrapS = map.wrapT = T.RepeatWrapping;
@@ -121,6 +132,16 @@ export async function unityView(renderer, {scene:encoded, slots}) {
   const distantMeshes = meshes.map((mesh, i) => instances[i]*mesh.index.count > 300000 && distant(mesh));
   const objects = g.instances.map(o => {
     const obj = new T.Mesh(meshes[o.mesh], o.materials.map(i => materials[i]));
+    // A uniform tint alone makes rotation invisible. Mark the controlled
+    // sphere in its own coordinates so the stripe rolls with the body.
+    const shape = g.meshes[o.mesh];
+    if (measured && slots[o.body] === player && shape.primitive === 'sphere') {
+      const band = new T.Mesh(new T.TorusGeometry(.492, .028, 8, 48), new T.MeshBasicMaterial({color:0x74ffdd}));
+      band.rotation.x = Math.PI/3;
+      band.position.copy(shape.center);
+      band.scale.copy(shape.size);
+      obj.add(band);
+    }
     if (distantMeshes[o.mesh] && obj.material.every(m => !m.map))
       levels.push({obj, near:obj.geometry, far:distantMeshes[o.mesh]});
     obj.matrix.fromArray(o.matrix);
@@ -129,8 +150,9 @@ export async function unityView(renderer, {scene:encoded, slots}) {
     (bodies[o.body] ?? root).add(obj);
     return obj;
   });
-  const follow = g.follow.length && followCamera(camera, g.follow, objects);
+  const follow = g.follow.length > 1 && followCamera(camera, g.follow, objects);
   scene.add(new T.AmbientLight(color(g.ambient), Math.PI));
+  if (measured) scene.add(new T.HemisphereLight(0xffffff, 0x867fac, 1.2));
   for (const l of g.lights) {
     if (!l.sun) {
       const light = new T.PointLight(color(l.color), l.intensity, l.range);
@@ -192,13 +214,19 @@ export async function unityView(renderer, {scene:encoded, slots}) {
       bodies[i].position.copy(e.position);
       bodies[i].quaternion.copy(e.rotation);
     }
+    // Detached markers can follow the sampled path even when the guest
+    // supplies a more accurate live camera than the sampled one.
+    if (follow) follow(bodies[0].position);
     if (entities.camera) {
       camera.position.copy(entities.camera.position);
       camera.quaternion.copy(entities.camera.rotation);
-    } else follow(bodies[0].position);
+    }
     camera.position.z *= -1;
     camera.quaternion.x *= -1; camera.quaternion.y *= -1;
-    camera.aspect = aspect;
+    if (g.ortho) {
+      camera.left = -g.ortho * aspect;
+      camera.right = g.ortho * aspect;
+    } else camera.aspect = aspect;
     camera.updateProjectionMatrix();
     if (levels.length) root.updateMatrixWorld();
     for (const {obj, near, far} of levels) {

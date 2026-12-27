@@ -388,7 +388,7 @@ def prepared(out, game, source, gpu=False, scout_only=False):
         run('gcc', '-O2', '-shared', '-fPIC', '-o', root / 'libcheckpoint.so', SRC / 'checkpoint.c')
         world = ['-define:WORLD', f'-r:{lib}/UnityEngine.TerrainModule.dll', SRC / 'World.cs']
         compiler = ['mcs', '-target:library', '-unsafe', '-nostdlib', '-noconfig',
-            *(['-define:MEMORY_POSES'] if gpu == 'memory' else []),
+            *(['-define:MEMORY_POSES'] if discover or gpu == 'memory' else []),
             *(['-define:DISCOVER'] if discover else []),
             *(world if game in ('bowling', 'rocket') else []),
             *(['-define:ROCKET', f'-r:{root / dll}', SRC / 'Rocket.cs'] if game == 'rocket' else []),
@@ -429,7 +429,7 @@ def prepared(out, game, source, gpu=False, scout_only=False):
                 if not keys:
                     env['CUT_FRAME'] = str(start)
                     env['GLIBC_TUNABLES'] += ',-FMA,-FMA4,-SSE4_1'
-                    run(*compiler, '-define:VECTOR')
+                    compiler.append('-define:VECTOR')
                     ticks = min(last - start, 2*hz)
                     if ticks < hz // 2:
                         raise ValueError('Too few consecutive control frames for movement calibration')
@@ -437,15 +437,22 @@ def prepared(out, game, source, gpu=False, scout_only=False):
                     # First contact can lazily compile a managed callback.
                     # Exercise all directions before freezing Mono's code.
                     warmup = ','.join(movement_seeds(ticks + hz, button).values())
-                    yield root, cmd, env, warmup, dict(title=title, ticks=ticks, button=button)
-                    return
+                    controls = dict(title=title, ticks=ticks, button=button)
+                    if not gpu:
+                        run(*compiler)
+                        yield root, cmd, env, warmup, controls
+                        return
+                else:
+                    if gpu == 'measure':
+                        raise ValueError('Measurement requires a movement cut')
+                    gpu = 'memory'
+                    ticks = last - start + 1 + hz
+                    if ticks <= max(POSE_TICKS):
+                        raise ValueError('Too few consecutive control frames for pose calibration')
+                    warmup = ','.join(key * (((last + hz-1)//hz)*hz - start + 1) for key in '01')
+                    print(f'Found {keys}: polled at {first}..{last}; checkpoint {start-1}, {ticks} ticks', flush=True)
+                    controls = dict(title=title, keys=keys[:2], ticks=ticks)
                 run(*compiler, *world)
-                ticks = last - start + 1 + hz
-                if ticks <= max(POSE_TICKS):
-                    raise ValueError('Too few consecutive control frames for pose calibration')
-                warmup = ','.join(key * (((last + hz-1)//hz)*hz - start + 1) for key in '01')
-                print(f'Found {keys}: polled at {first}..{last}; checkpoint {start-1}, {ticks} ticks', flush=True)
-                controls = dict(title=title, keys=keys[:2], ticks=ticks)
             elif game == 'rocket':
                 # Keep Unity's allocator from committing pages mid-flight.
                 cmd.extend(['-level', '1', '-memorysetup-main-allocator-mimalloc-enabled', '0',
@@ -460,23 +467,33 @@ def prepared(out, game, source, gpu=False, scout_only=False):
             with tempfile.TemporaryDirectory(dir=root) as home:
                 graphics = dict(env, HOME=home, CUT_WORLD=str(spec.get('followTicks', 0)))
                 tracer = []
-                if gpu:
-                    samples = POSE_TICKS if gpu == 'memory' else (0,)
-                    graphics.update(CUT_GPU=','.join(map(str, samples)), CUT_WORLD=str(max(70, *samples)))
-                    frames = [str(i) for i, t in enumerate(sorted((*samples, 70))) if t != 70]
+                vector = 'button' in controls
+                if gpu == 'measure':
+                    graphics['CUT_SUMMARY'] = '1'
+                elif gpu:
+                    frames = ['0']
+                    if vector:
+                        graphics['CUT_WORLD'] = str(controls['ticks'] - 1)
+                    else:
+                        samples = POSE_TICKS if gpu == 'memory' else (0,)
+                        graphics.update(CUT_GPU=','.join(map(str, samples)), CUT_WORLD=str(max(70, *samples)))
+                        frames = [str(i) for i, t in enumerate(sorted((*samples, 70))) if t != 70]
                     tracer = [sys.executable, SRC.parent / 'slices/tracegpu.py', 'capture', '--boundary', 'read',
-                              '--uniform-samples', '--frames', ','.join(frames), root / 'gpu', '--']
+                              *([] if vector else ['--uniform-samples']), '--frames', ','.join(frames), root / 'gpu', '--']
                 run(*tracer, player, '-batchmode', '-force-glcore', '-screen-width', '640', '-screen-height', '400',
                     '-screen-fullscreen', '0', *cmd[3:], cwd=root, stdout=subprocess.DEVNULL, timeout=120,
                     env=graphics)
-                if not (root / 'camera.png').exists():
-                    raise ValueError(f'No Unity scene captured: {log}')
-                if gpu:
+                if gpu != 'measure':
+                    if not (root / 'camera.png').exists():
+                        raise ValueError(f'No Unity scene captured: {log}')
+                    (root / 'camera.png').replace(out / 'camera.png')
+                if tracer:
                     (root / 'gpu/draws.json.gz').replace(out / 'draws.json.gz')
                     (root / 'approach.png').replace(out / 'approach.png')
-                else:
+                if vector or not tracer:
                     (root / 'world.json').replace(out / 'world.json')
-                (root / 'camera.png').replace(out / 'camera.png')
+                if vector:
+                    run(*compiler)
         else:
             warmup = ROUTES['powered'] + ',' + ROUTES['giant']
             with tempfile.TemporaryDirectory(dir=root) as home:
@@ -502,7 +519,8 @@ def checkpoint(out, game, source, lead=(), demo=None, record=None, gpu=False, ex
             live['CUT_RECORD'] = '1'
         with subprocess.Popen(cmd, cwd=root, env=live, stdin=record, stdout=subprocess.DEVNULL) as p:
             try:
-                deadline = time.monotonic() + 25
+                # Each warmup can reload the level and regenerate terrain.
+                deadline = time.monotonic() + 25 + 2*live['CUT_WARMUP'].count(',')
                 while time.monotonic() < deadline:
                     pid, status = os.waitpid(p.pid, os.WNOHANG | os.WUNTRACED)
                     if os.WIFSTOPPED(status):
@@ -637,7 +655,8 @@ def cut(out, game, gpu=False):
         ticks = stage.pop('ticks') if game.startswith('unity-') else json.loads((SRC / f'{game}.json').read_text())['ticks']
         data = dict(game=game, ticks=ticks, stage=stage, demo=[0]*ticks,
                     snapshot=dict(tick=0, inputs=[], dt=.02))
-        if 'layout' in stage:
+        vector = 'layout' in stage
+        if vector:
             refs = json.loads((out / 'references.json').read_bytes())
             # Actor order can change on scene reload. Identify the controlled
             # body in this checkpoint rather than trusting the scout's index.
@@ -656,13 +675,15 @@ def cut(out, game, gpu=False):
                 raise ValueError('No controllable body in the lifted interval')
             stage['player'] = actor
             data['demo'] = [ord(k)-48 for k in refs[route]['keys']]
-            return data
-        if gpu:
+            if not gpu:
+                return data
+            if not stage.get('view'):
+                raise ValueError('Graphics require a simulation built with a live camera')
+        elif game.startswith('unity-'):
+            gpu = 'memory'
+        if gpu == 'memory':
             with gzip.open(out / 'draws.json.gz') as stream:
                 payload = json.load(stream)
-        # Instance IDs change between launches. Match the bodies before
-        # preroll, when pins are still in their starting arrangement.
-        if gpu == 'memory':
             refs = json.loads((out / 'references.json').read_bytes())
             routes = [refs['straight']['keys']] + [r['keys'] for name, r in refs.items()
                       if name.startswith(('left', 'right'))]
@@ -671,16 +692,15 @@ def cut(out, game, gpu=False):
             if 'keys' in stage and reversed_keys:
                 stage['reversed'] = True
         else:
+            # Instance IDs change between launches. Match bodies before preroll.
             initial = stage.pop('initial', stage['frame'])
             count = len(stage['bodies']) if 'bodies' in stage else 1
             positions = [initial[2+12*i:5+12*i] for i in range(count)]
-            eye = initial[-11:-8]
+            eye = initial[-12:-9] if vector else initial[-11:-8]
         if game == 'bowling' and len(positions) != 11:
             raise ValueError(f'Expected the ball and ten pins, found {len(positions)} bodies')
-        if gpu:
-            bindings.bind_blocks(payload, positions, eye)
-            data['gpu'] = base64.b64encode(gzip.compress(json.dumps(payload, separators=(',', ':')).encode(), mtime=0)).decode()
-        else:
+        parts = None
+        if not gpu or vector:
             world = out / 'world.json'
             capture = json.loads(world.read_bytes())
             if len(capture['bodies']) != len(positions) or not capture['instances']:
@@ -689,10 +709,32 @@ def cut(out, game, gpu=False):
             for p in capture['bodies']:
                 errors = [sum((p[k] - xyz[j])**2 for j, k in enumerate('xyz')) for xyz in positions]
                 slot = errors.index(min(errors))
-                if slot in slots or errors[slot] > .25**2:
+                if slot in slots or errors[slot] > .25**2 or errors.count(errors[slot]) > 1:
                     raise ValueError(f'Cannot bind graphical body at {p} to the simulation')
                 slots.append(slot)
-            data['world'] = dict(scene=pack(world), slots=slots)
+            # Terrain draws only cover the opening frustum and LOD. The
+            # sampled height field stays valid when the camera moves.
+            if not gpu or gpu == 'measure' or capture['terrain']:
+                data['world'] = dict(scene=pack(world), slots=slots)
+                if vector:
+                    data['world']['measured'] = gpu == 'measure'
+            else:
+                # A child mesh can be rotated and offset from the rigid body.
+                # Match its rendered transform and keep the local one for play.
+                parts = [(slots[o['body']], o['world'], o['matrix']) for o in capture['instances'] if o['body'] >= 0]
+        if 'world' not in data:
+            if gpu != 'memory':
+                with gzip.open(out / 'draws.json.gz') as stream:
+                    payload = json.load(stream)
+            try:
+                bindings.bind_blocks(payload, positions, eye, parts)
+            except ValueError as error:
+                if not vector:
+                    raise
+                print(f'Using GPU buffers instead of draws: {error}')
+                data['world'] = dict(scene=pack(world), slots=slots)
+            else:
+                data['gpu'] = base64.b64encode(gzip.compress(json.dumps(payload, separators=(',', ':')).encode(), mtime=0)).decode()
         if game == 'rocket':
             data['extra'] = dict(tick=LAST_BURN, inputs=[0]*LAST_BURN)
     else:
@@ -749,7 +791,9 @@ if __name__ == '__main__':
     parser.add_argument('--pair', action='store_true', help='include the other built native Unity cut')
     parser.add_argument('--graphics-only', action='store_true', help='refresh a built Unity 6 cut without retraining')
     graphics = parser.add_mutually_exclusive_group()
-    graphics.add_argument('--gpu', action='store_true', help='bind intercepted draws instead of extracting Bowling meshes')
+    graphics.add_argument('--gpu', action='store_true', help='capture draws and bind live graphics for Bowling or a discovered cut')
+    graphics.add_argument('--measure', dest='gpu', action='store_const', const='measure',
+                          help='use only primitive bounds and average GPU colors for a discovered movement cut')
     graphics.add_argument('--memory-poses', dest='gpu', action='store_const', const='memory',
                           help='bind Bowling draws directly to Wasm without observing bodies or the camera')
     parser.add_argument('--serve', type=int, metavar='PORT', help='keep the checkpoint for live repair on localhost')
@@ -762,15 +806,14 @@ if __name__ == '__main__':
     if args.source and not args.source.exists():
         parser.error(f'No installed release at {args.source}')
     game = args.game
-    if args.gpu and game != 'bowling':
-        parser.error('--gpu and --memory-poses need --game bowling')
     if args.discover is not None:
         if not re.fullmatch('[0-9a-f]{64}', args.discover) or not args.source or not args.source.is_dir():
             parser.error('--discover requires the trusted installation SHA256 and --source DIRECTORY')
-        if args.pair or args.graphics_only:
-            parser.error('Build the discovered cut first, then pair it with scripts/scene.py')
+        if args.pair or args.gpu == 'memory' or args.serve or args.window:
+            parser.error('--discover needs a complete offline cut; pair it with scripts/scene.py')
         game = 'unity-' + args.discover
-        args.gpu = 'memory'
+    elif args.gpu and (game != 'bowling' or args.gpu == 'measure'):
+        parser.error('--gpu requires Bowling or discovery; --measure requires discovery; --memory-poses requires Bowling')
     if args.gpu == 'memory' and (args.window or args.serve):
         parser.error('--memory-poses needs a complete offline cut with a fixed memory layout')
     out = OUT / ('native' if game == 'dont-fall' else game)
@@ -788,6 +831,8 @@ if __name__ == '__main__':
             parser.error('--graphics-only needs a built Unity 6 cut without --serve or --window')
         if json.loads((out / 'cut.json').read_bytes())['game'] != game:
             parser.error('The built cut belongs to another game')
+        if args.discover and 'layout' in json.loads((out / 'stage.json').read_bytes()) and not args.gpu:
+            parser.error('For a movement cut choose --gpu or --measure with --graphics-only')
         if game == 'bowling' and ('bodies' not in json.loads((out / 'stage.json').read_bytes())) != (args.gpu == 'memory'):
             parser.error('Changing --memory-poses requires rebuilding the simulation')
         with prepared(out, game, args.source, args.gpu):

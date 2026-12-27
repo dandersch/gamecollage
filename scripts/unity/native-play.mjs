@@ -9,7 +9,7 @@ import {desktopFrames, digest} from '../native/desktop.mjs';
 function observe(state, frame, stage, sound) {
   const {entities} = state;
   const {rigid} = stage;
-  const cueEnd = stage.frame.length - cameraWords;
+  const cueEnd = stage.frame.length - cameraWords - (stage.view ? 1 : 0);
   const camera = rigid ? frame.length - 7 : cueEnd;
   const cues = rigid ? 2 : 2 + stage.bodies.length * stride;
   const count = rigid ? rigid.length / 7 - 1 : stage.bodies.length;
@@ -34,7 +34,7 @@ function observe(state, frame, stage, sound) {
   for (let i = cues; i < cueEnd && frame[i]; i += 3) {
     sound?.(frame[i] - 1, frame[i+1], frame[i+2]);
   }
-  if (stage.layout) return;
+  if (stage.layout && !stage.view) return;
   const eye = entities.camera;
   eye.position = {x:frame[camera], y:frame[camera+1], z:frame[camera+2]};
   const {x,y,z,w} = eye.rotation = {x:frame[camera+3], y:frame[camera+4], z:frame[camera+5], w:frame[camera+6]};

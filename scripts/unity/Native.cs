@@ -31,6 +31,7 @@ public static partial class Probe {
     [Serializable] class Stage {
 #if VECTOR
         public Vector3[] bodies = Array.ConvertAll(actors, b => b.position);
+        public bool view = eye != null;
 #elif !MEMORY_POSES
         public float fov = eye.fieldOfView;
         public float ortho = eye.orthographic ? eye.orthographicSize : 0;
@@ -256,6 +257,7 @@ public static partial class Probe {
 #if VECTOR
         capturing = true;
         boundary = false;
+        eye = Camera.main;
         actors = UnityEngine.Object.FindObjectsOfType<Rigidbody>();
         int capacity = actors.Length;
 #elif MEMORY_POSES
@@ -284,6 +286,10 @@ public static partial class Probe {
         Array.Sort(clips, (a, b) => String.CompareOrdinal(a.name, b.name));
         CueOffset = 2 + capacity * Stride;
         Words = CueOffset + cues.Length + 11;
+#if VECTOR
+        // Keep the scene boundary immediately before the phase counters.
+        if (eye) Words++;
+#endif
         if (Words > 1024) throw new InvalidOperationException("Scene exceeds exchange page");
     }
 
@@ -304,7 +310,6 @@ public static partial class Probe {
 
     public static unsafe void Observe(float* io) {
 #if VECTOR
-        // Reuse the last unused camera word as a clip boundary flag.
         io[Words-5] = boundary || !reader ? -1 : 0;
         for (int i = 0; i < actors.Length; ++i) {
             var body = actors[i];
@@ -322,11 +327,15 @@ public static partial class Probe {
             var shape = shapes[i];
             if (shape && shape.enabled && shape.gameObject.activeInHierarchy) Sample(shape, io + 2 + i * Stride);
         }
-        var camera = io + CueOffset + cues.Length;
-        var pos = eye.transform.position;
-        var q = eye.transform.rotation;
-        camera[0] = pos.x; camera[1] = pos.y; camera[2] = pos.z;
-        camera[3] = q.x; camera[4] = q.y; camera[5] = q.z; camera[6] = q.w;
+#endif
+#if VECTOR || !MEMORY_POSES
+        if (eye) {
+            var camera = io + CueOffset + cues.Length;
+            var pos = eye.transform.position;
+            var q = eye.transform.rotation;
+            camera[0] = pos.x; camera[1] = pos.y; camera[2] = pos.z;
+            camera[3] = q.x; camera[4] = q.y; camera[5] = q.z; camera[6] = q.w;
+        }
 #endif
         for (int i = 0; i < cues.Length; i++) io[CueOffset + i] = i < used ? cues[i] : 0;
         used = 0;

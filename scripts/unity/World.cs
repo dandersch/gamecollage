@@ -10,6 +10,8 @@ public static partial class Probe {
     [Serializable] class Geometry {
         public string positions, normals, uv, indices;
         public int[] counts;
+        public string primitive;
+        public Vector3 center, size;
     }
     [Serializable] class Finish {
         public Color color;
@@ -22,7 +24,7 @@ public static partial class Probe {
         public int mesh, body;
         public int[] materials;
         public bool cast, receive;
-        public float[] matrix;
+        public float[] matrix, world;
     }
     [Serializable] class Lamp {
         public bool sun, shadows;
@@ -54,7 +56,7 @@ public static partial class Probe {
         [NonSerialized] public List<Follow> follow = new List<Follow>();
         public Vector3[] bodies;
         public Color ambient, background, fog;
-        public float near, far, fov, density;
+        public float near, far, fov, ortho, density;
         public string[] sky;
 
         // In a stripped player JsonUtility omits collections of injected
@@ -79,6 +81,7 @@ public static partial class Probe {
         readonly int start = int.Parse(Environment.GetEnvironmentVariable("CUT_FRAME")) - 1;
         readonly int followTicks = int.Parse(Environment.GetEnvironmentVariable("CUT_WORLD"));
         readonly string samples = Environment.GetEnvironmentVariable("CUT_GPU");
+        readonly bool measure = Environment.GetEnvironmentVariable("CUT_SUMMARY") != null;
         readonly SceneData scene = new SceneData();
         readonly Dictionary<Mesh, int> meshes = new Dictionary<Mesh, int>();
         readonly Dictionary<Material, int> materials = new Dictionary<Material, int>();
@@ -109,9 +112,19 @@ public static partial class Probe {
             return Encode(values);
         }
 
-        int Model(Mesh mesh) {
+        int Model(Mesh mesh, MeshRenderer renderer) {
             int id;
             if (meshes.TryGetValue(mesh, out id)) return id;
+            if (measure) {
+                // Export bounds and a primitive category only. No vertex,
+                // index or UV data is read in the measurement pass.
+                var size = mesh.bounds.size;
+                string shape = renderer.GetComponent<SphereCollider>() ? "sphere" :
+                    renderer.GetComponent<MeshCollider>() && Mathf.Abs(size.x-size.z) < .2f*size.x && size.y > .001f ? "drum" : "box";
+                id = meshes[mesh] = scene.meshes.Count;
+                scene.meshes.Add(new Geometry { primitive=shape, center=mesh.bounds.center, size=size });
+                return id;
+            }
             var streams = new byte[mesh.vertexBufferCount][];
             for (int i = 0; i < streams.Length; i++) using (var buffer = mesh.GetVertexBuffer(i)) {
                 streams[i] = new byte[buffer.count * buffer.stride];
@@ -138,15 +151,20 @@ public static partial class Probe {
             return id;
         }
 
-        static byte[] Pixels(RenderTexture target, bool opaque) {
+        static Texture2D Read(RenderTexture target) {
             var previous = RenderTexture.active;
             RenderTexture.active = target;
             var image = new Texture2D(target.width, target.height, TextureFormat.RGBA32, false);
             image.ReadPixels(new Rect(0, 0, target.width, target.height), 0, 0);
-            var result = opaque ? image.EncodeToJPG(92) : image.EncodeToPNG();
-            Destroy(image);
             RenderTexture.active = previous;
             RenderTexture.ReleaseTemporary(target);
+            return image;
+        }
+
+        static byte[] Pixels(RenderTexture target, bool opaque) {
+            var image = Read(target);
+            var result = opaque ? image.EncodeToJPG(92) : image.EncodeToPNG();
+            Destroy(image);
             return result;
         }
 
@@ -172,11 +190,30 @@ public static partial class Probe {
             return id;
         }
 
+        // Reduce a GPU surface to a single tint, even if the source
+        // texture is compressed or has no readable CPU copy.
+        static Color Average(RenderTexture target) {
+            var image = Read(target);
+            var sum = Color.clear;
+            foreach (var c in image.GetPixels()) sum += c;
+            var result = sum / (image.width * image.height);
+            Destroy(image);
+            return result;
+        }
+
         int SurfaceId(Material mat) {
             int id;
             if (materials.TryGetValue(mat, out id)) return id;
             id = materials[mat] = scene.materials.Count;
-            scene.materials.Add(new Finish { color = mat.color, texture = Image(mat.mainTexture),
+            var tint = mat.color;
+            if (measure && mat.mainTexture) {
+                var previous = RenderTexture.active;
+                var target = RenderTexture.GetTemporary(16,16,0);
+                Graphics.Blit(mat.mainTexture, target);
+                RenderTexture.active = previous;
+                tint *= Average(target);
+            }
+            scene.materials.Add(new Finish { color = tint, texture = measure ? -1 : Image(mat.mainTexture),
                 repeat = mat.mainTextureScale, offset = mat.mainTextureOffset, unlit = mat.shader.name.EndsWith("/Unlit"),
                 metallic = mat.HasProperty("_Metallic") ? mat.GetFloat("_Metallic") : 0,
                 smoothness = mat.HasProperty("_Smoothness") ? mat.GetFloat("_Smoothness") : 0 });
@@ -190,6 +227,15 @@ public static partial class Probe {
             var cam = new GameObject().AddComponent<Camera>();
             cam.enabled = false; cam.fieldOfView = 90; cam.cullingMask = 0;
             cam.clearFlags = CameraClearFlags.Skybox;
+            if (measure) {
+                cam.targetTexture = RenderTexture.GetTemporary(16,16,24);
+                cam.Render();
+                var target = cam.targetTexture;
+                cam.targetTexture = null;
+                scene.background = Average(target);
+                Destroy(cam.gameObject);
+                return;
+            }
             var directions = new[] { Vector3.left, Vector3.right, Vector3.up, Vector3.down, Vector3.back, Vector3.forward };
             scene.sky = Array.ConvertAll(directions, d => {
                 cam.transform.rotation = Quaternion.LookRotation(d, d.y == 0 ? Vector3.up : Vector3.forward*d.y);
@@ -254,6 +300,7 @@ public static partial class Probe {
 
         void Capture(Camera cam) {
             scene.near = cam.nearClipPlane; scene.far = cam.farClipPlane; scene.fov = cam.fieldOfView;
+            scene.ortho = cam.orthographic ? cam.orthographicSize : 0;
             scene.background = cam.backgroundColor; scene.ambient = RenderSettings.ambientLight;
             scene.fog = RenderSettings.fogColor;
             if (RenderSettings.fog) scene.density = RenderSettings.fogDensity;
@@ -263,13 +310,15 @@ public static partial class Probe {
             foreach (var r in FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None)) {
                 var filter = r.GetComponent<MeshFilter>();
                 if (!r.enabled || !filter || !filter.sharedMesh || (cam.cullingMask & (1 << r.gameObject.layer)) == 0) continue;
+                if (measure && r.sharedMaterial && r.sharedMaterial.color.a == 0) continue;
                 var body = r.GetComponentInParent<Rigidbody>();
                 var m = r.localToWorldMatrix;
+                var world = body && !measure ? Matrix(m) : null;
                 // Remove exactly the interpolated position and rotation, not
                 // scale: the simulation only publishes rigid poses.
                 if (body) m = Matrix4x4.TRS(body.transform.position, body.transform.rotation, Vector3.one).inverse * m;
-                scene.instances.Add(new Instance { mesh = Model(filter.sharedMesh), body = Array.IndexOf(bodies, body),
-                    matrix = Matrix(m), materials = Array.ConvertAll(r.sharedMaterials, SurfaceId),
+                scene.instances.Add(new Instance { mesh = Model(filter.sharedMesh, r), body = Array.IndexOf(bodies, body),
+                    matrix = Matrix(m), world = world, materials = Array.ConvertAll(r.sharedMaterials, SurfaceId),
                     cast = r.shadowCastingMode != ShadowCastingMode.Off, receive = r.receiveShadows });
                 renderers.Add(r);
             }
@@ -279,7 +328,7 @@ public static partial class Probe {
                     direction = l.transform.forward, color = l.color, intensity = l.intensity, range = l.range,
                     shadows = l.shadows != LightShadows.None });
             }
-            Landscape();
+            if (!measure) Landscape();
         }
 
         // For a single subject, sample camera and detached indicators along
@@ -309,7 +358,20 @@ public static partial class Probe {
             try {
                 // Reference pixels stay outside the cut. Reserve a later view
                 // for checks independently of any calibration samples.
-                if (tick == 0) File.WriteAllBytes("camera.png", Render(Camera.main, 640, 400, false));
+                if (!measure && tick == 0) {
+                    var cam = Camera.main;
+#if VECTOR
+                    // The cut reuses one draw list as the camera turns.
+                    // Widen only visibility, not the projection on screen.
+                    if (!cam.orthographic && Terrain.activeTerrains.Length == 0) {
+                        cam.cullingMatrix = Matrix4x4.Scale(new Vector3(.4f,.4f,1)) * cam.cullingMatrix;
+                    }
+#endif
+                    File.WriteAllBytes("camera.png", Render(cam, 640, 400, false));
+#if VECTOR
+                    cam.ResetCullingMatrix();
+#endif
+                }
                 if (samples != null) {
                     if (tick == 70) File.WriteAllBytes("approach.png", Render(Camera.main, 640, 400, false));
                     else if (tick > 0 && Array.IndexOf(samples.Split(','), tick.ToString()) >= 0)
@@ -319,8 +381,12 @@ public static partial class Probe {
                     return;
                 }
                 if (tick == 0) Capture(Camera.main);
+#if VECTOR
+                if (!measure && tick == Math.Min(70, followTicks))
+                    File.WriteAllBytes("approach.png", Render(Camera.main, 640, 400, false));
+#endif
                 if (followTicks > 0) {
-                    if (tick % 4 == 0 || tick == followTicks) SampleView(Camera.main);
+                    if (bodies.Length == 1 && bodies[0] && (tick % 4 == 0 || tick == followTicks)) SampleView(Camera.main);
                     if (tick < followTicks) return;
                 }
                 File.WriteAllText("world.json", scene.Json());

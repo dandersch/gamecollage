@@ -148,8 +148,8 @@
     .world #swap {position:absolute;top:52px;min-height:34px}
   }
   @media(min-width:901px) and (max-width:1160px) {
-    .world.mouse #save {width:43px;padding:0}
-    .world.mouse #save span {display:none}
+    .world:is(.mouse,:has(#look:not([hidden]))) #save {width:43px;padding:0}
+    .world:is(.mouse,:has(#look:not([hidden]))) #save span {display:none}
     .squash .keys span {display:none}
     .actions button {font-size:14px}
     .actions #play {font-size:16px}
@@ -200,6 +200,9 @@
     .blaster section {bottom:calc(22px + var(--deck))}
     .blaster .keys button:not(.down) {background:#363156}
   }
+  @media(orientation:portrait) {
+    .world:has(#look:not([hidden])) canvas {height:min(100%,80vw);margin:auto;object-fit:contain!important}
+  }
   @media(max-width:560px) {
     #swap {position:absolute;top:52px;min-height:34px}
     #look {position:absolute;right:0;top:52px;min-height:34px}
@@ -209,6 +212,9 @@
     .blaster #swap,.world #swap {font-size:12px;gap:4px}
     .world h1 {font-size:clamp(15px,4vw,26px)}
     .world #swap {padding:0 8px}
+    .world #look {right:111px;min-width:80px;padding:0 9px}
+    .world:has(#look:not([hidden])) #swap {max-width:calc(100% - 210px)}
+    .world #swap span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
     .world .wave {left:auto;right:3%;top:max(66px,calc(env(safe-area-inset-top) + 52px));transform:none;padding:5px 10px}
     .world .wave b {font-size:18px}
     p {max-width:90%}

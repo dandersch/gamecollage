@@ -370,7 +370,7 @@ node scripts/unity/verify-browser.mjs "file://$PWD/.cache/five.html" \
   .cache/{roll,minis,lab,fall,slam}/references.json
 ```
 
-Press **WASD** or the arrow keys to move the marked body. **Space** holds
+Press **WASD** or the arrow keys to move. **Space** holds
 the optional action (thrust in RocketSlam). **P** pauses, **R** restarts
 and **F1** cycles through the cuts. **Watch run** plays a captured input
 sequence until you take control. Rewind to any played frame to branch.
@@ -398,6 +398,41 @@ It checks the new module against x86 traces, including up to eight held-out
 routes, and compares a mixed-input route with the resumed desktop player.
 New inputs can still reach uncovered paths. The browser verifier compares
 the raw observation words before trying the controls and offline saves.
+
+#### Choose graphics for movement cuts
+
+By default the builder only packages the physics view. Add `--gpu` or
+`--measure` to the `--discover` command before combining the cuts. Both
+use the running game's main camera and rigid bodies. Select **Physics**
+in the player to compare the same instant, then switch back without
+restarting. To refresh graphics on a cut built with a live camera, repeat
+the build with `--graphics-only` and the desired graphics flag.
+
+| Option | Browser view | Tested releases |
+| --- | --- | --- |
+| `--gpu` | **Shaders** replays the intercepted OpenGL draws in WebGL 2 | Unity Minigames, Unity Lab |
+| `--gpu` | **Meshes** uses GPU buffers and reconstructed materials when terrain or incomplete bindings prevent draw replay | RocketSlam |
+| `--measure` | **Primitives** uses bounds, simple shapes and average colors, without packaging source meshes or textures | Roll-a-Ball, Don't Fall |
+
+Use `--gpu` only with permission to capture the artwork. A separate desktop
+run records an opening draw list and each renderer's transform relative to
+its parent body. The builder matches bodies by position across runs, then
+matches each part's world matrix to the active instances in the draw list.
+Unity Lab's four cars use 20 parts across 80 uniform block locations. If
+only some parts match, the builder uses the mesh view for the whole scene.
+Ambiguous body positions stop the build.
+
+The verifier compares the opening and a later neutral frame with desktop
+pixels for `--gpu`. At tick 70 the mean absolute RGB errors on a 0–255
+scale were 0.63 for Unity Minigames, 1.30 for Unity Lab and 9.86 for
+RocketSlam. `--measure` skips desktop screenshots. All five checks also
+require different inputs to change the rendered image at the same tick.
+
+The draw list can miss geometry revealed by a turn. Child parts move with
+their parent, so independent wheel animation and particles aren't captured.
+The mesh view approximates lighting and terrain. For a single moving body,
+it interpolates detached markers along the sampled path by position; they
+can drift when you steer away from that path.
 
 #### Discover a keyboard steering pair
 
