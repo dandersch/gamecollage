@@ -8,5 +8,6 @@
   "begin": "RocketSlam.Gameplay.LandingSession",
   "seed": 41,
   "frame": 895,
+  "followTicks": 116,
   "ticks": 825
 }

@@ -46,6 +46,13 @@ public static partial class Probe {
         used = 0;
         reader = null;
         frame = 0;
+#if WORLD
+        if (Environment.GetEnvironmentVariable("CUT_WORLD") != null) {
+            UnityEngine.Rendering.OnDemandRendering.renderFrameInterval = 100;
+            new GameObject().AddComponent<World>();
+            return;
+        }
+#endif
 #if ROCKET
         Flight();
 #endif

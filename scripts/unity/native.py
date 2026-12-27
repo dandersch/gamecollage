@@ -18,7 +18,7 @@ import tempfile
 import time
 
 from capture import CECIL, OUT, SRC, run, unpack
-from player import bundle_native
+from player import bundle_native, pack
 
 sys.path.insert(0, str(SRC.parent / 'native'))
 from sparse import parked_worker, Trace
@@ -220,7 +220,7 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
 
 
 @contextmanager
-def checkpoint(out, game, source, lead=(), demo=None, record=None):
+def prepared(out, game, source):
     spec = json.loads((SRC / f'{game}.json').read_text())
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
@@ -230,6 +230,8 @@ def checkpoint(out, game, source, lead=(), demo=None, record=None):
         (lib / dll).rename(root / dll)
         run('gcc', '-O2', '-shared', '-fPIC', '-o', root / 'libcheckpoint.so', SRC / 'checkpoint.c')
         run('mcs', '-target:library', '-unsafe', '-nostdlib', '-noconfig',
+            *(['-define:WORLD', f'-r:{lib}/UnityEngine.TerrainModule.dll', SRC / 'World.cs']
+              if game in ('bowling', 'rocket') else []),
             *(['-define:ROCKET', f'-r:{root / dll}', SRC / 'Rocket.cs'] if game == 'rocket' else []),
             *(f'-r:{lib}/{name}.dll' for name in ['mscorlib', 'System', 'UnityEngine.CoreModule',
                                                   'UnityEngine.PhysicsModule', 'UnityEngine.JSONSerializeModule',
@@ -257,6 +259,16 @@ def checkpoint(out, game, source, lead=(), demo=None, record=None):
             else:
                 env.update(CUT_SPACE=str(spec['space']), CUT_RESTART=spec['menu'][1])
                 warmup = ','.join(key * spec['warmup'] for key in '01')
+            # Keep the full presentation loop in a disposable player. Never
+            # import its graphics driver or render workers into the CPU cut.
+            with tempfile.TemporaryDirectory(dir=root) as home:
+                run(player, '-batchmode', '-force-glcore', '-screen-width', '640', '-screen-height', '400',
+                    '-screen-fullscreen', '0', *cmd[3:], cwd=root, stdout=subprocess.DEVNULL, timeout=120,
+                    env=dict(env, HOME=home, CUT_WORLD=str(spec.get('followTicks', 0))))
+                if not (root / 'world.json').exists():
+                    raise ValueError(f'No Unity scene captured: {log}')
+                (root / 'world.json').replace(out / 'world.json')
+                (root / 'camera.png').replace(out / 'camera.png')
         else:
             warmup = ROUTES['powered'] + ',' + ROUTES['giant']
             with tempfile.TemporaryDirectory(dir=root) as home:
@@ -268,6 +280,13 @@ def checkpoint(out, game, source, lead=(), demo=None, record=None):
                     raise ValueError(log)
                 (out / 'lighting.jsonl').write_bytes((Path(home) / 'lighting.jsonl').read_bytes())
                 (root / 'reference.bin').unlink()
+        yield root, cmd, env, warmup
+
+
+@contextmanager
+def checkpoint(out, game, source, lead=(), demo=None, record=None):
+    with prepared(out, game, source) as (root, cmd, env, warmup):
+        log = out / 'unity.log'
         if lead:
             (root / 'prefix.bin').write_bytes(b''.join(axes(buttons(lead))))
         live = dict(env, LD_PRELOAD=root / 'libcheckpoint.so', CUT_WARMUP=warmup)
@@ -291,6 +310,8 @@ def checkpoint(out, game, source, lead=(), demo=None, record=None):
                     stage['origin'] = len(lead)
                     stage['demo'] = demo
                 if lead:
+                    if game in ('bowling', 'rocket'):
+                        stage['initial'] = stage['frame']
                     for i, page in enumerate(window.preroll(root, len(lead))):
                         if finished('native' if game == 'dont-fall' else game, page):
                             raise ValueError(f'Game ended before the cut at frame {i+1}')
@@ -405,6 +426,23 @@ def cut(out, game):
             raise ValueError('Expected the ball and ten pins')
         data = dict(game=game, ticks=spec['ticks'], stage=stage, demo=[0]*spec['ticks'],
                     snapshot=dict(tick=0, inputs=[], dt=.02))
+        # Instance IDs change between launches. Match the bodies before
+        # preroll, when pins are still in their starting arrangement.
+        world = out / 'world.json'
+        capture = json.loads(world.read_bytes())
+        count = len(stage['bodies']) if 'bodies' in stage else 1
+        if len(capture['bodies']) != count or not capture['instances']:
+            raise ValueError('Graphics and simulation have different scene layouts')
+        initial = stage.pop('initial', stage['frame'])
+        slots = []
+        for p in capture['bodies']:
+            errors = [sum((p[k] - initial[2 + 12*i + j])**2 for j, k in enumerate('xyz'))
+                      for i in range(count)]
+            slot = errors.index(min(errors))
+            if slot in slots or errors[slot] > .25**2:
+                raise ValueError(f'Cannot bind graphical body at {p} to the simulation')
+            slots.append(slot)
+        data['world'] = dict(scene=pack(world), slots=slots)
         if game == 'rocket':
             data['extra'] = dict(tick=LAST_BURN, inputs=[0]*LAST_BURN)
     else:
@@ -456,6 +494,7 @@ if __name__ == '__main__':
     parser.add_argument('--out', type=Path, help='private build directory')
     parser.add_argument('--window', nargs=3, metavar=('ROUTE', 'START', 'END'), help='trace just this interval')
     parser.add_argument('--pair', action='store_true', help='include the other built native Unity cut')
+    parser.add_argument('--graphics-only', action='store_true', help='refresh a built Unity 6 cut without retraining')
     parser.add_argument('--serve', type=int, metavar='PORT', help='keep the checkpoint for live repair on localhost')
     parser.add_argument('--on-demand', action='store_true', help='with --serve, start after the seed routes')
     args = parser.parse_args()
@@ -471,5 +510,13 @@ if __name__ == '__main__':
         out = args.out.resolve()
     if args.source and args.source.is_dir() and out.is_relative_to(args.source.resolve()):
         parser.error('Build outside the installed release')
-    capture(out, game, args.serve, args.pair, args.on_demand, args.source, args.window)
-    bundle(out, game, args.pair)
+    if args.graphics_only:
+        if game == 'dont-fall' or args.serve or args.window or not (out / 'step.wasm').is_file():
+            parser.error('--graphics-only needs a built Unity 6 cut without --serve or --window')
+        if json.loads((out / 'cut.json').read_bytes())['game'] != game:
+            parser.error('The built cut belongs to another game')
+        with prepared(out, game, args.source):
+            bundle(out, game, args.pair)
+    else:
+        capture(out, game, args.serve, args.pair, args.on_demand, args.source, args.window)
+        bundle(out, game, args.pair)

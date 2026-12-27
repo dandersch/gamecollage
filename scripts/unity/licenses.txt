@@ -4,11 +4,12 @@ Copyright (c) 2024 Mohammad Ghaderi
 Kapara v0.0.5 (managed gameplay) · https://github.com/gioragutt/unity-kapara-game
 Copyright (c) 2018 Giora Guttsait
 
-Bowling 3D v1.0.0 (gameplay) · https://github.com/for5en/unity-bowling-3d
+Bowling 3D v1.0.0 (gameplay and scene) · https://github.com/for5en/unity-bowling-3d
 Copyright (c) 2026 for5en
 
-RocketSlam v1.0.0 (gameplay) · https://github.com/hhvitek/hhvitek-rocket-slam
+RocketSlam v1.0.0 (gameplay and scene) · https://github.com/hhvitek/hhvitek-rocket-slam
 Copyright (c) 2026 hhvitek
+Third-party textures and sky: CC0 · https://github.com/hhvitek/hhvitek-rocket-slam/blob/v1.0.0/THIRD_PARTY.md
 
 Godot Engine and Squash the Creeps (gameplay) · https://godotengine.org/license/
 Copyright (c) 2014-present Godot Engine contributors
