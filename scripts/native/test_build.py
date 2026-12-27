@@ -105,17 +105,20 @@ class CodeSliceTest(unittest.TestCase):
                 import assert from 'node:assert/strict';
                 import {readFileSync} from 'node:fs';
                 const [strict, trial] = process.argv.slice(2).map(p => new WebAssembly.Module(readFileSync(p)));
-                function run(module, key, offset) {
+                function run(module, key, offset, allowance) {
                   const g = new WebAssembly.Instance(module, {host:{miss() {throw RangeError();}}}).exports;
+                  if (allowance) g.allowance.value = allowance;
                   const io = new Uint32Array(g.memory.buffer, g.io.value, 2);
                   io.set([key, offset]); g.step();
                   return [io[0], g.used?.value];
                 }
                 for (const [key, offset, mask] of [[1,0,1], [2,0,2], [0,4,4], [1,4,5]]) {
                   assert.throws(() => run(strict, key, offset), RangeError);
-                  assert.deepEqual(run(trial, key, offset), [offset ? 0 : 17, mask]);
+                  assert.throws(() => run(trial, key, offset), RangeError);
+                  assert.deepEqual(run(trial, key, offset, 2), [offset ? 0 : 17, mask]);
                 }
-                assert.throws(() => run(trial, 0, 4096), RangeError);
+                assert.throws(() => run(trial, 1, 4, 1), RangeError);
+                assert.throws(() => run(trial, 0, 4096, 2), RangeError);
             ''')
 
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')

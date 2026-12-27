@@ -1,4 +1,4 @@
-"""Author-only experiment on an already stripped slice. Never package this module."""
+"""Add opt-in guesses to a stripped slice and measure them against desktop runs."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
@@ -15,7 +15,7 @@ def instrument(wasm, output):
     # addresses or coverage. Match only sparse.py's cold stubs and bitmap test.
     wat = subprocess.check_output(['wasm2wat', '--enable-tail-call', wasm], text=True)
     cold = dict(re.findall(r'  \(func \(;(\d+);\) \(type 0\)\s+i64.const (\d+)\s+call 0\s+unreachable\)', wat))
-    if not cold or '(import "host" "miss" (func (;0;)' not in wat:
+    if '(import "host" "miss" (func (;0;)' not in wat:
         raise ValueError('Expected a stripped sparse module with cold blocks')
 
     def branch(match):
@@ -33,15 +33,20 @@ def instrument(wasm, output):
     # translation, indirect calls, the block budget and syscall checks alone.
     wat, reads = re.subn(r'(i32\.load\s+i32\.and\s+i32\.ne\s+if  ;; label = @2\s+local\.get 0\s+)call 0\s+unreachable',
                           r'\1i32.const 4 call $guess', wat)
-    if reads != 1 or wat.count('call $guess') < 2:
-        raise ValueError('Unrecognized sparse guards or wasm2wat format')
+    if reads != 1:
+        # Older slices lack the byte-validity guard. Keep them strict.
+        return False
     wat = wat.rstrip()[:-1] + '''
+      (global $allowance (export "allowance") (mut i32) (i32.const 0))
       (global $first (export "first") (mut i64) (i64.const 0))
       (global $used (export "used") (mut i32) (i32.const 0))
       (func $guess (param $address i64) (param $kind i32)
+        (if (i32.le_s (global.get $allowance) (i32.const 0)) (then (call 0 (local.get $address)) unreachable))
+        (global.set $allowance (i32.sub (global.get $allowance) (i32.const 1)))
         (if (i32.eqz (global.get $used)) (then (global.set $first (local.get $address))))
         (global.set $used (i32.or (global.get $used) (local.get $kind)))))'''
     subprocess.run(['wat2wasm', '--enable-tail-call', '-', '-o', output], input=wat, text=True, check=True)
+    return True
 
 
 def compare(build, source, game, misses):
@@ -57,7 +62,8 @@ def compare(build, source, game, misses):
 
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
-        instrument(build / 'step.wasm', root / 'experiment.wasm')
+        if not instrument(build / 'step.wasm', root / 'experiment.wasm'):
+            raise ValueError('Unrecognized sparse guards or wasm2wat format')
 
         def replay(index):
             keys = misses[index][2]

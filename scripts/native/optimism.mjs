@@ -37,6 +37,7 @@ for (const {message, tick, keys, index, offset} of cases) {
   if (!prefix.every(agrees)) { excluded++; continue; }
   const advance = start(module, restore(checkpoint(base, shared.guest)), offset);
   const {first, used} = advance.guest;
+  advance.guest.allowance.value = 0x7fffffff;
   let i = offset, crossed = 0, drift = false, stopped = false;
   for (; i < keys.length; i++) {
     let frame;

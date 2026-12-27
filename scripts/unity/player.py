@@ -5,12 +5,25 @@ import json
 import os
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 
 SRC = Path(__file__).resolve().parent
 
 
 def pack(path):
     return base64.b64encode(gzip.compress(path.read_bytes(), mtime=0)).decode()
+
+
+def pack_native(path):
+    # Both engine builders put scripts/native on the import path. The
+    # standalone scene compiler imports this file as unity.player instead.
+    if __package__:
+        from native.optimism import instrument
+    else:
+        from optimism import instrument
+    with TemporaryDirectory() as tmp:
+        guarded = Path(tmp) / 'player.wasm'
+        return pack(guarded if instrument(path, guarded) else path)
 
 
 def package(out, data, entry, wasm):
@@ -21,8 +34,9 @@ def package(out, data, entry, wasm):
     site.mkdir(exist_ok=True)
     page = (SRC / 'index.html').read_text()
     page = page.replace('__BUNDLE__', pack(out / 'play.js'))
+    encode = pack_native if entry == 'native-play.mjs' else pack
     page = page.replace('__WASM__', '\n'.join(
-        f'<script id="wasm-{name}" type="application/octet-stream">{pack(path)}</script>'
+        f'<script id="wasm-{name}" type="application/octet-stream">{encode(path)}</script>'
         for name, path in wasm.items()))
     page = page.replace('__CREDITS__', (SRC / 'licenses.txt').read_text())
     page = page.replace('__CUT__', data.replace('<', r'\u003c'))

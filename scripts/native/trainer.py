@@ -9,7 +9,7 @@ from threading import Lock
 import time
 import traceback
 
-from player import pack
+from player import pack_native
 
 
 def serve(port, out, name, ticks, buttons, trace, references, check, expand):
@@ -18,7 +18,7 @@ def serve(port, out, name, ticks, buttons, trace, references, check, expand):
     lock = Lock()
     page = out / 'site/index.html'
     wasm = out / 'step.wasm'
-    packed = pack(wasm)
+    packed = pack_native(wasm)
     fixtures = out / 'references.json'
     fixtures.write_text(json.dumps(references))
     subprocess.run(['node', check, wasm, fixtures], check=True)
@@ -45,7 +45,7 @@ def serve(port, out, name, ticks, buttons, trace, references, check, expand):
         tests = out / 'candidate.json'
         tests.write_text(json.dumps(references | ref))
         subprocess.run(['node', check, binary, tests], check=True)
-        new = pack(binary)
+        new = pack_native(binary)
         html = page.read_text()
         if html.count(packed) != 1:
             raise ValueError('Offline bundle changed during training')
