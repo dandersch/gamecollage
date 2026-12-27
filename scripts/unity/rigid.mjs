@@ -43,7 +43,7 @@ function locate({xyz, axes}) {
       if (!words.every(present)) continue;
       const rotation = initial.subarray(q,q+4);
       if (Math.abs(Math.hypot(...rotation)-1) < .0001 && distance(axes, basis(rotation)) < .03)
-        matches.push({words, delta, xyz, first:Infinity, samples:0, movingSamples:0, history:[]});
+        matches.push({words, delta, xyz, moved:false, samples:0, movingSamples:0, history:[]});
     }
   }
   return matches;
@@ -65,7 +65,7 @@ for (const [route, keys] of routes.entries()) {
       const q = pose.slice(3);
       if (!pose.every(Number.isFinite) || Math.abs(Math.hypot(...q)-1) > .0001) copy.invalid = true;
       const moved = distance(copy.xyz, pose) > .001;
-      if (moved) copy.first = Math.min(copy.first, t);
+      copy.moved ||= moved;
       copy.history.push(...pose);
       if (sample < 0) continue;
       const row = track === eye ? [cameras[sample]] : draws[sample];
@@ -82,13 +82,19 @@ for (const [route, keys] of routes.entries()) {
 // one route. Siblings untouched in the filmed route must move under input.
 for (const group of tracks) {
   const required = group === eye || moving[group.slot];
-  group.copies = group.copies.filter(c => !c.invalid && Number.isFinite(c.first) && (!required || c.samples >= 3));
+  group.copies = group.copies.filter(c => !c.invalid && c.moved && (!required || c.samples >= 3));
   if (required && !group.copies.length) throw Error(`Missing live transform: ${group.slot ?? 'camera'}`);
 }
 const bodies = groups.filter(g => g.copies.length);
 // An adjacent object's quaternion can also match at rest. Infer one
 // layout shared by the whole rigid array; the camera can use another.
-const shared = layouts.filter(d => bodies.every(g => g.copies.some(c => c.delta === d)));
+// When both neighbors fit, require the winner to have at least as many
+// matching GPU samples on every body. A tie or conflicting evidence fails.
+const candidates = layouts.filter(d => bodies.every(g => g.copies.some(c => c.delta === d)));
+const shared = candidates.filter(d => bodies.every(({copies}) => {
+  const best = Math.max(...copies.filter(c => candidates.includes(c.delta)).map(c => c.samples));
+  return copies.some(c => c.delta === d && c.samples === best);
+}));
 if (shared.length !== 1) throw Error('No unique shared rigid-body layout');
 function select(copies) {
   // Reject a stale cache even if it followed the live object up to impact.
@@ -99,11 +105,30 @@ function select(copies) {
   return match;
 }
 const slots = bodies.map(({slot,copies}) => ({slot, ...select(copies.filter(c => c.delta === shared[0]))}));
-slots.sort((a,b) => a.first-b.first);
-if (slots.length < 2 || slots[0].first === slots[1].first || slots[0].movingSamples < 3)
-  throw Error('No unique first mover matching the GPU');
+// A moving platform can start before the player. Find the first body that
+// the two held inputs displace in opposite directions relative to coasting.
+// The opening camera's right axis tells us which key to put on each side.
+const span = routes[0].length;
+const right = cameras[0].axes.slice(0,3);
+const holds = ['1','2'].map(key => routes.indexOf(key.repeat(span)));
+if (holds.includes(-1)) throw Error('Missing held-input calibration');
+for (const body of slots) {
+  body.response = Infinity;
+  for (let i = 0; i < span*7; i += 7) {
+    const [a,b] = holds.map(r => right.reduce((d,v,j) =>
+      d + v * (body.history[r*span*7+i+j] - body.history[i+j]), 0));
+    if (Math.min(Math.abs(a),Math.abs(b)) > .001 && a*b < 0) {
+      body.response = i;
+      body.reversed = a < 0;
+      break;
+    }
+  }
+}
+slots.sort((a,b) => a.response-b.response);
+if (!Number.isFinite(slots[0]?.response) || slots[0].response === slots[1]?.response || slots[0].movingSamples < 3)
+  throw Error('No unique steering response matching the GPU');
 const camera = select(eye.copies);
 if (camera.movingSamples < 3) throw Error('Insufficient camera motion');
 const words = [...slots, camera].flatMap(c => c.words);
 if (new Set(words).size !== words.length) throw Error('Overlapping rigid transforms');
-process.stdout.write(JSON.stringify({slots:slots.map(s => s.slot), words}));
+process.stdout.write(JSON.stringify({slots:slots.map(s => s.slot), words, reversed:slots[0].reversed}));
