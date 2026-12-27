@@ -45,6 +45,8 @@ if __name__ == '__main__':
     parser.add_argument('--seed', type=int, default=776032)
     parser.add_argument('--samples', type=int, default=240)
     parser.add_argument('--save-miss', type=Path, help='save the earliest failing input tape for desktop replay')
+    parser.add_argument('--test-optimism', type=Path, metavar='SOURCE',
+                        help='compare speculative retries with the installed game, without changing the build')
     args = parser.parse_args()
     if args.samples < 1:
         parser.error('Choose at least one sample')
@@ -54,6 +56,14 @@ if __name__ == '__main__':
         parser.error('Rebundle the build with a demo input tape before surveying takeovers')
     if args.save_miss and stage.get('origin'):
         parser.error('Cannot export a desktop recording without the original lead-in')
+    if args.test_optimism:
+        if stage.get('origin') or cut['snapshot']['tick'] or game == 'bowling' or game.startswith('world-'):
+            parser.error('Use an opening cut of a pinned Godot pack or Don’t Fall')
+        if game == 'native':
+            if not (args.test_optimism / 'UnityPlayer.so').is_file():
+                parser.error('Supply the installed Unity game directory')
+        elif not args.test_optimism.is_file():
+            parser.error('Supply the original Godot PCK file')
     godot = 'actions' in stage
     pointer = game == 'blaster' or stage.get('firstPerson')
     jump = godot and stage['actions'][4]
@@ -102,4 +112,7 @@ if __name__ == '__main__':
             start = max(0, tick+1 - round(2/cut['snapshot']['dt']))
             with args.save_miss.open('x') as output:
                 json.dump({'game':game, 'from':start, 'to':tick+1, 'keys':keys[:tick+1]}, output)
+        if args.test_optimism:
+            from optimism import compare
+            compare(args.build, args.test_optimism.resolve(), game, misses)
         raise SystemExit(1)

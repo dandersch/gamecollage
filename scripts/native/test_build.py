@@ -86,6 +86,39 @@ class CodeSliceTest(unittest.TestCase):
             self.assertNotIn(b'private data', wasm.read_bytes())
 
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
+    def test_optimistic_survey_separates_branch_directions_and_missing_data(self):
+        from optimism import instrument
+        from sparse import Trace
+        # Both conditionals can reach the same unobserved RET. The second
+        # input selects a table entry, independently of the branch outcome.
+        entry, table = 0x400000, 0x500000
+        code = (bytes.fromhex('833f01 7405 833f02 7501 c3 48b8') + struct.pack('<Q', table) +
+                bytes.fromhex('8b4f04 8b0408 8907 c3'))
+        pages = {entry: code, table: struct.pack('<II', 17, 42)}
+        trace = Trace(entry, 0, 0x1f80, lambda a: pages[a].ljust(PAGE, b'\0'))
+        list(trace.train([bytes(8)]))
+        with TemporaryDirectory() as tmp:
+            wasm, trial = Path(tmp) / 'step.wasm', Path(tmp) / 'trial.wasm'
+            trace.lift(wasm)
+            instrument(wasm, trial)
+            subprocess.run(['node', '--input-type=module', '-', wasm, trial], check=True, timeout=10, text=True, input='''
+                import assert from 'node:assert/strict';
+                import {readFileSync} from 'node:fs';
+                const [strict, trial] = process.argv.slice(2).map(p => new WebAssembly.Module(readFileSync(p)));
+                function run(module, key, offset) {
+                  const g = new WebAssembly.Instance(module, {host:{miss() {throw RangeError();}}}).exports;
+                  const io = new Uint32Array(g.memory.buffer, g.io.value, 2);
+                  io.set([key, offset]); g.step();
+                  return [io[0], g.used?.value];
+                }
+                for (const [key, offset, mask] of [[1,0,1], [2,0,2], [0,4,4], [1,4,5]]) {
+                  assert.throws(() => run(strict, key, offset), RangeError);
+                  assert.deepEqual(run(trial, key, offset), [offset ? 0 : 17, mask]);
+                }
+                assert.throws(() => run(trial, 0, 4096), RangeError);
+            ''')
+
+    @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
     def test_guest_writes_validate_only_the_bytes_written(self):
         from sparse import Trace
         # Store a dword at one offset and read back at another. Training

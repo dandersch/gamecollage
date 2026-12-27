@@ -242,6 +242,39 @@ agreement with the desktop game.
 `--save-miss` writes the earliest failing sequence to a new file for
 **Load inputs** in the studio. Omit it for a cut missing its lead-in.
 
+### Test optimistic execution against the desktop
+
+For a cut starting at the opening, supply the matching pinned Godot PCK
+or installed Don’t Fall directory. This runs a fresh desktop game for
+each strict miss. Start with `--samples 20` for a shorter check.
+
+```sh
+uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/native/survey.py \
+  BUILD_FPS --test-optimism .cache/godot4/blaster.pck
+```
+
+The experiment modifies a temporary copy of the stripped Wasm. It keeps
+the original inputs and checks four policies:
+
+| Policy | What the guest does at a miss |
+| --- | --- |
+| NOP | Ignore a conditional jump to missing code when the next block exists. |
+| Either branch | Also take a known jump when the next block is missing. |
+| Zero bytes | Read missing bytes as zero on mapped pages, keeping branches strict. |
+| Combined | Allow both branch substitutions and zero bytes. |
+
+Unmapped pages, unknown indirect targets and execution limits still stop
+the run. The experiment records which guesses each frame required, so
+stricter policies count a stop at their first disallowed guess.
+
+**Crossed** means the missed tick returned a valid observation. The other
+three counts partition the runs: every observation matched bit for bit
+through the end of the sample or normal game over, playback finished with
+a difference, or execution stopped. The survey excludes runs that already
+differed before the miss. Matching observations cannot prove hidden state
+is intact. Strict misses still give exit status 1, even if every retry
+matches. Neither the player nor its saved checkpoints use these guesses.
+
 ## Continue past a missing path
 
 The interactive player discards the interrupted Wasm guest. It never
