@@ -176,7 +176,7 @@ function verifyCues(route, offset) {
 function godot(offset = 0) {
   const scene = state().scene, fps = scene === 'blaster';
   const file = new URL('../../.cache/godot4/arena/references.json', import.meta.url);
-  const refs = JSON.parse(readFileSync(process.argv[first === scene ? 3 : 4] || file));
+  const refs = JSON.parse(readFileSync(process.argv[3 + games.indexOf(scene)] || file));
   const demo = refs.clip ?? refs.demo ?? refs.tour ?? refs.score;
   const world = demo.states[0][0] === new Uint32Array(new Float32Array([1234569]).buffer)[0];
   if (offset) {
@@ -317,11 +317,12 @@ function godot(offset = 0) {
 function native(offset = 0) {
   const scene = state().scene;
   const discovered = scene.startsWith('unity-');
-  const lane = scene === 'bowling' || discovered;
   const rocket = scene === 'rocket';
   const file = new URL(`../../.cache/unity/${scene}/references.json`, import.meta.url);
-  const path = process.argv[scene === first ? 3 : 4] || fileURLToPath(file);
+  const path = process.argv[3 + games.indexOf(scene)] || fileURLToPath(file);
   const refs = JSON.parse(readFileSync(path));
+  const vector = !!refs.neutral;
+  const lane = scene === 'bowling' || (discovered && !vector);
   const rigid = lane && JSON.parse(browser('eval', `([JSON.parse(document.querySelector('#data').textContent)]
     .flat().some(c => c.game === sceneState.scene && !!c.stage.rigid))`));
   if (!offset && !refs.clip && (lane || rocket)) {
@@ -351,13 +352,13 @@ function native(offset = 0) {
     }
     assert.deepEqual(state(), before);
   }
-  const routes = refs.clip ? ['clip'] : rocket ? ['delay-66', 'delay-67'] : lane ? ['straight', 'left', 'right'] : ['wave'];
-  const ticks = refs.clip?.keys.length ?? (discovered ? refs.straight.keys.length : lane && JSON.parse(read('bowling.json')).ticks);
+  const routes = refs.clip ? ['clip'] : vector ? ['neutral'] : rocket ? ['delay-66', 'delay-67'] : lane ? ['straight', 'left', 'right'] : ['wave'];
+  const ticks = refs.clip?.keys.length ?? refs.neutral?.keys.length ?? (discovered ? refs.straight.keys.length : lane && JSON.parse(read('bowling.json')).ticks);
   let steps = 0, handoffs = 0;
   for (const [name, {keys, states}] of Object.entries(refs)) {
     if (offset && !routes.includes(name)) continue;
     if (lane) assert.equal(states.length, ticks, name);
-    const {rows, wakes} = JSON.parse(browser('eval', `(() => {
+    const {rows, wakes, over} = JSON.parse(browser('eval', `(() => {
       const game = openCut(), rows = [], previous = game.wakes.value;
       for (const c of '${keys.slice(offset)}') {
         const frame = game.step(c.charCodeAt(0) - 48);
@@ -365,8 +366,9 @@ function native(offset = 0) {
         rows.push([...new Uint32Array(frame.buffer, frame.byteOffset + 8, frame.length - 2)]);
         if (game.state.over) break;
       }
-      return {rows, wakes:game.wakes.value - previous};
+      return {rows, wakes:game.wakes.value - previous, over:!!game.state.over};
     })()`));
+    if (vector) assert.ok(over, `${name}: expected a clip boundary`);
     assert.equal(rows.length, states.length - offset, name);
     rows.forEach((row, i) => assert.deepEqual(row, states[offset+i], `${name} tick ${offset+i}`));
     assert.ok(wakes > 0, `${name}: worker never ran`);
@@ -375,6 +377,44 @@ function native(offset = 0) {
   }
   assert.ok(steps > 0);
   console.log(`native Unity from ${offset}: ${steps} exact browser steps, ${handoffs} completed worker handoffs`);
+  if (vector) {
+    // The selected actor need not be the first rigid body. Exercise the
+    // physical key handler, then save a neutral prefix for branching.
+    const {stage} = JSON.parse(readFileSync(join(dirname(path), 'cut.json')));
+    const key = stage.button ? ' ' : 'w';
+    const mask = stage.button ? 16 : 4;
+    const render = (input, fresh) => browser('eval', `(() => {
+      const game = openCut(${fresh ? `[JSON.parse(document.querySelector('#data').textContent)].flat().find(c => c.game === sceneState.scene).snapshot` : ''});
+      for (let i = game.state.tick; i < ${offset + 20}; i++) {
+        if (!game.step(i < ${offset} ? 0 : ${input})) throw Error(game.state.over);
+      }
+      return game.render(320,200);
+    })()`);
+    const moving = render(mask);
+    assert.notEqual(moving, render(0), 'Steering must change the rendered scene');
+    if (offset) {
+      assert.equal(moving, render(mask, true), 'Restored branch differs from fresh play');
+      return;
+    }
+    browser('keydown', key);
+    browser('wait', '--fn', 'sceneState.tick >= 12 || sceneState.over');
+    browser('press', 'p');
+    browser('keyup', key);
+    const {position, tick} = state();
+    const row = refs[stage.button ? 'action-neutral' : 'forward'].states[tick-1];
+    const at = stage.player * 12;
+    assert.deepEqual(new Float32Array(Object.values(position)), new Float32Array(new Uint32Array(row.slice(at,at+3)).buffer));
+    browser('click', '#retry');
+    browser('click', '#play');
+    browser('wait', '--fn', 'sceneState.over');
+    browser('eval', `(() => {
+      const slider = document.querySelector('#seek');
+      slider.value = 5;
+      slider.dispatchEvent(new Event('input'));
+    })()`);
+    assert.equal(state().tick, 5);
+    return;
+  }
   if (refs.clip) {
     if (offset) return;
     browser('click', '#watch');
@@ -515,7 +555,7 @@ function runner() {
 
 const save = new URL(`../../.cache/unity/verify-${process.pid}.html`, import.meta.url);
 const pair = new URL(`pair-${process.pid}.html`, save);
-let first, other;
+let first, other, games;
 try {
   browser('open', process.argv[2] ?? new URL('../../.cache/unity/site/index.html', import.meta.url).href);
   browser('set', 'viewport', '1024', '640', '2');
@@ -523,7 +563,8 @@ try {
   first = state().scene;
   const check = {'dont-fall':arena, kapara:runner, native, bowling:native, rocket:native, squash:godot, blaster:godot,
     racing:godot, platformer:godot};
-  for (const game of JSON.parse(browser('eval', `([JSON.parse(document.querySelector('#data').textContent)].flat().map(c => c.game))`))) {
+  games = JSON.parse(browser('eval', `([JSON.parse(document.querySelector('#data').textContent)].flat().map(c => c.game))`));
+  for (const game of games) {
     if (game.startsWith('world-')) check[game] = godot;
     if (game.startsWith('unity-')) check[game] = native;
   }
@@ -531,16 +572,21 @@ try {
   const paused = state();
   assert.equal(paused.running, false);
   assert.equal(paused.atCut, false);
-  if (browser('is', 'visible', '#swap').trim() === 'true') {
-    browser('press', 'F1');
-    assert.notEqual(state().scene, first);
-    check[state().scene]();
-    other = state();
+  if (games.length > 1) {
+    const parked = [paused];
+    for (const game of games.slice(1)) {
+      browser('press', 'F1');
+      assert.equal(state().scene, game);
+      check[game]();
+      parked.push(state());
+    }
+    other = parked[1];
     browser('click', '#swap');
     assert.deepEqual(state(), paused);
-    browser('press', 'F1');
-    assert.deepEqual(state(), other);
-    browser('press', 'F1');
+    for (const expected of [...parked.slice(1), paused]) {
+      browser('press', 'F1');
+      assert.deepEqual(state(), expected);
+    }
   }
   const graphics = browser('is', 'visible', '#look');
   const lifted = check[first] === native || check[first] === godot;

@@ -356,9 +356,53 @@ over the sampled interval, not scores or distances travelled.
 | [Roll-a-Ball](https://github.com/RoseDellenbach/Roll-a-ball/releases/tag/V1.0) | input callback | 0 | left: 21.87 |
 | RocketSlam | action in `RocketSlam.dll` | 1 | held button: 163.34 |
 
-**Offline packaging still requires the keyboard pattern.** For other readers
-the builder saves the desktop report and stops before training. For two
-letter keys read via `Keyboard.current` and `isPressed` in `FixedUpdate`,
+#### Play the five movement cuts
+
+Omit `--scout-only` to compile the 50 Hz frame loop and its worker to
+Wasm. Build each installation as above, with its own digest and output
+directory. Combine the resulting directories in the order you want to play:
+
+```sh
+python3 scripts/scene.py --cut .cache/roll neutral 0 --cut .cache/minis neutral 0 \
+  --cut .cache/lab neutral 0 --cut .cache/fall neutral 0 --cut .cache/slam neutral 0 \
+  -o .cache/five.html
+node scripts/unity/verify-browser.mjs "file://$PWD/.cache/five.html" \
+  .cache/{roll,minis,lab,fall,slam}/references.json
+```
+
+Press **WASD** or the arrow keys to move the marked body. **Space** holds
+the optional action (thrust in RocketSlam). **P** pauses, **R** restarts
+and **F1** cycles through the cuts. **Watch run** plays a captured input
+sequence until you take control. Rewind to any played frame to branch.
+**Save moment** exports one game or the current game and its successor.
+
+The physics view draws collider shapes at the checkpoint and follows live
+rigid-body poses and activation. Boxes and spheres retain their shape;
+other colliders use their bounds. The camera follows the body whose motion
+differs most from neutral under held or mixed inputs. A collision can move
+another body farther than the player, so this is a heuristic. The view
+doesn't reproduce the original art, UI, later spawns or changes to static
+geometry. The game's code still handles contacts, pickups and movement.
+
+These are short clips. Capture starts ten ticks into polling and runs for
+up to 100 ticks (two seconds). A request to destroy the input reader or
+load a numbered scene ends the cut before the transition. For example,
+holding forward in Roll-a-Ball ends at tick 54. At most 76 rigid bodies
+fit in the current exchange page.
+
+The builder warms the real player with the movement controls, then tests
+120 additional input sequences in strict Wasm. It retraces misses. If a
+traced move still fails, Mono may have compiled a new callback after the
+checkpoint. The builder warms those moves on desktop and starts over once.
+It checks the new module against x86 traces, including up to eight held-out
+routes, and compares a mixed-input route with the resumed desktop player.
+New inputs can still reach uncovered paths. The browser verifier compares
+the raw observation words before trying the controls and offline saves.
+
+#### Discover a keyboard steering pair
+
+For two letter keys read via `Keyboard.current` and `isPressed` in `FixedUpdate`,
+the builder uses the GPU and memory binding path described above. First
 it follows direct calls from a `UnityAction` to `LoadScene` if present and
 pulses an optional `Update` key one second in. Capture starts ten ticks into
 the polling interval and includes a second of follow-through after it ends.
@@ -371,7 +415,7 @@ stop the build. The offline player keeps the original letters and arrow
 keys, shows time remaining instead of inferring a score, and synthesizes
 audio from intercepted one-shot cues.
 
-The offline build needs a 50 Hz player loop, at least 105 consecutive ticks
+This steering path needs a 50 Hz player loop, at least 105 consecutive ticks
 of control polling, a moving perspective camera and rigid GPU draws as above.
 On Bowling it found A/D, Space and checkpoint 163. A test copy with
 renamed menu methods, J/L/F

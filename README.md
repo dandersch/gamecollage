@@ -19,6 +19,11 @@ specific Linux players and a subset of Godot 4 packs.
 
 ## Extract a moment from a Unity release
 
+[Build a playable cut without a game recipe](docs/unity.md#discover-a-unity-cut-without-a-recipe).
+Five Linux Mono releases run in the same browser player. Each cut gives you
+up to two seconds of live input in a simplified physics view. Press **F1**
+to cycle through the games, rewind and steer a different way.
+
 [Land RocketSlam from 50 metres](docs/unity.md#land-rocketslam). Coast into
 the pad, rewind and hold **Space** to change the outcome. The compiled
 Unity 6 game controls the descent and judges the landing.

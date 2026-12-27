@@ -16,7 +16,7 @@ function observe(state, frame, stage, sound) {
   for (let id = 0; id < count; id++) {
     const i = rigid ? stage.frame.length + id*7 : 2 + id*stride;
     const q = i + (rigid ? 3 : 6);
-    const body = entities[id] ??= {id, controlled:id === 0, scripts:{}, scale:{x:1}};
+    const body = entities[id] ??= {id, controlled:id === (stage.player ?? 0), scripts:{}, scale:{x:1}};
     if (!rigid) {
       body.radius = frame[i+10];
       body.trigger = frame[i+11];
@@ -34,6 +34,7 @@ function observe(state, frame, stage, sound) {
   for (let i = cues; i < cueEnd && frame[i]; i += 3) {
     sound?.(frame[i] - 1, frame[i+1], frame[i+2]);
   }
+  if (stage.layout) return;
   const eye = entities.camera;
   eye.position = {x:frame[camera], y:frame[camera+1], z:frame[camera+2]};
   const {x,y,z,w} = eye.rotation = {x:frame[camera+3], y:frame[camera+4], z:frame[camera+5], w:frame[camera+6]};
@@ -361,7 +362,7 @@ export async function play(data, load, save) {
     function step(mask) {
       if (state.pending) {
         // A press and release between physics steps still gets one tick.
-        if (stage.actions) mask = (mask | state.pending) >>> 0;
+        if (stage.actions || stage.layout) mask = (mask | state.pending) >>> 0;
         else mask ||= state.pending;
         state.pending = 0;
       }
@@ -402,8 +403,8 @@ export async function play(data, load, save) {
         if (lost(frame)) state.over = state.health <= 0 ? 'Out of health!' : 'You fell off the islands!';
         else if (state.score === stage.enemies) state.over = `All drones down in ${(state.tick * state.dt).toFixed(2)} s!`;
         else if (state.tick === ticks) state.over = `Time up! ${state.score} of ${stage.enemies} drones down.`;
-      } else if (stage.keys) {
-        if (state.tick === ticks) state.over = 'End of clip';
+      } else if (stage.keys || stage.layout) {
+        if (state.tick === ticks || (stage.layout && ended(frame))) state.over = 'End of clip';
       } else if (game === 'bowling') {
         const {down} = state;
         if (state.tick === ticks) state.over = down === 10 ? 'Strike!' : down ? `${down} of 10 pins down` : 'Gutter ball!';

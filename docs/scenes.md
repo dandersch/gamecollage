@@ -290,6 +290,10 @@ as `--cut` and pass `--trust-unity SHA256` once per Unity installation.
 This opts all Unity installations in that command into discovery, even
 when the executable name matches a known recipe. Use a single starting
 frame and trim in the offline player. Prebuilt cuts need no trust flag.
+For discovered movement controls use `neutral` instead of `straight`.
+Repeat `--cut` for more than two games to [cycle through them with
+F1](unity.md#play-the-five-movement-cuts). The browser verifier accepts
+one reference file per cut in the same order.
 
 ## What runs in the Godot cut
 

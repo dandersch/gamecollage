@@ -1,4 +1,4 @@
-"""Compile one or two installed games at selected frames into an offline HTML file."""
+"""Compile installed games at selected frames into an offline HTML file."""
 import argparse
 import json
 from pathlib import Path
@@ -64,15 +64,13 @@ def build(path, window, trusted, trusted_unity):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cut', action='append', required=True, nargs=3, metavar=('GAME', 'ROUTE', 'FRAME'),
-                        help='installation or build, route name or input JSON, FRAME, START:END or marked; repeat to pair')
+                        help='installation or build, route name or input JSON, FRAME, START:END or marked; repeat to cycle through games')
     parser.add_argument('--trust-pck', action='append', default=[], metavar='SHA256',
                         help='allow an unfamiliar Godot pack to run as your user; repeat for each trusted digest')
     parser.add_argument('--trust-unity', action='append', default=[], metavar='SHA256',
                         help='discover controls instead of using Unity recipes; repeat for each trusted installation')
     parser.add_argument('-o', '--output', type=Path, default=CACHE / 'site/index.html')
     args = parser.parse_args()
-    if len(args.cut) > 2:
-        parser.error('Choose one or two games')
     if args.output.suffix != '.html':
         parser.error('Choose an .html output file')
     for item in args.cut:
