@@ -26,7 +26,8 @@ VECTORS = {M.PXOR: 'v128.xor', M.XORPS: 'v128.xor', M.PAND: 'v128.and', M.ANDPS:
            M.PSUBB: 'i8x16.sub', M.PCMPEQB: 'i8x16.eq', M.PCMPEQW: 'i16x8.eq', M.PMINUB: 'i8x16.min_u',
            M.PMINUD: 'i32x4.min_u', M.PMINSD: 'i32x4.min_s', M.PMAXUD: 'i32x4.max_u', M.PMAXSD: 'i32x4.max_s',
            M.PADDB: 'i8x16.add', M.PSUBD: 'i32x4.sub', M.PCMPGTD: 'i32x4.gt_s', M.PCMPGTQ: 'i64x2.gt_s',
-           M.PCMPGTW: 'i16x8.gt_s', M.PCMPEQD: 'i32x4.eq', M.PACKUSWB: 'i8x16.narrow_i16x8_u'}
+           M.PCMPGTW: 'i16x8.gt_s', M.PCMPEQD: 'i32x4.eq', M.PACKUSWB: 'i8x16.narrow_i16x8_u',
+           M.PACKSSDW: 'i16x8.narrow_i32x4_s', M.PACKSSWB: 'i8x16.narrow_i16x8_s'}
 UNPACK = {M.PUNPCKLBW: 1, M.PUNPCKLWD: 2, M.PUNPCKLDQ: 4, M.PUNPCKLQDQ: 8,
           M.UNPCKLPS: 4, M.UNPCKHPS: -4, M.UNPCKLPD: 8, M.UNPCKHPD: -8,
           M.PUNPCKHBW: -1, M.PUNPCKHWD: -2, M.PUNPCKHDQ: -4, M.PUNPCKHQDQ: -8}
