@@ -25,6 +25,7 @@ from sparse import parked_worker, Trace
 import window
 
 TICKS = 350
+LAST_BURN = 66  # Final safe ignition in the pinned RocketSlam descent.
 ROUTES = dict(impact='0'*TICKS, escape='5'*TICKS, reverse='8'*TICKS,
               pickup=':'*68 + '6'*82 + '0'*(TICKS-150), wave='5'*150 + '0'*(TICKS-150),
               giant='5'*150 + '0'*90 + '4'*(TICKS-240),
@@ -42,7 +43,13 @@ def axes(route):
         yield struct.pack('<ff', (k & 1) - (k >> 1 & 1), (k >> 2 & 1) - (k >> 3 & 1))
 
 
-def train(fd, entry, worker, route, words, stop_on_fall=False):
+def finished(game, frame):
+    if game == 'rocket':
+        return struct.unpack_from('<f', frame, 18*4)[0] >= 2  # Success or Failure, not Settling
+    return game == 'native' and struct.unpack_from('<f', frame, 12)[0] < -.1
+
+
+def train(fd, entry, worker, route, words, game):
     trace = Trace(*entry, lambda addr: os.pread(fd, 4096, addr), worker)
     # The island only needs the height during training. Keep the full x86
     # observation for bowling, including frames below the lane in a gutter.
@@ -51,7 +58,7 @@ def train(fd, entry, worker, route, words, stop_on_fall=False):
     for frame in trace.train(data + padding for data in axes(route)):
         if words:
             states.append(struct.unpack_from(f'<{words}I', frame, 8))
-        if (stop_on_fall or not words) and struct.unpack_from('<f', frame, 12)[0] < -.1:
+        if finished(game, frame):
             break
     return trace.pages, trace.reads, trace.sizes, states
 
@@ -89,16 +96,30 @@ def buttons(keys):
     return ''.join(chr(48+k) for k in keys)
 
 
-def lift(out, pid, entry, worker, shots, words, on_demand=False, origin=0, demo=None):
+def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0, demo=None):
     trace = Trace(*entry, None, worker, origin=origin)
     wasm = out / 'step.wasm'
     names = {route: name for name, route in shots.items()}
     references = {}
     if demo:
-        seeds, checks = window.branches('bowling' if shots else 'native', demo)
+        seeds, checks = window.branches(game, demo)
         names = {buttons(route): name for name, route in reversed(seeds.items())}
         routes = list(names)
         approaches = list(map(buttons, checks))
+        holds = ()
+    elif game == 'rocket':
+        routes = list(shots.values())
+        ticks = len(shots['burn'])
+        # Sweep ignition times and interruptions on both sides of the
+        # last viable burn. Test the whole descent, including foot contact.
+        approaches = [('0'*n).ljust(ticks, '4') for n in range(121)]
+        approaches.extend(('4'*n + '0'*gap)[:ticks].ljust(ticks, '4')
+                          for n in [*range(10, 201, 10), *range(225, 651, 25)] for gap in (15, 35, 60, ticks))
+        # A brief restart followed by coasting can reach a different
+        # contact path from holding or repeatedly pulsing the engine.
+        for n in range(500, 650, 5):
+            approaches.append(('4'*n + '0'*40 + '4'*12).ljust(ticks, '0'))
+        random.Random(41).shuffle(approaches)
         holds = ()
     elif shots:
         routes = list(shots.values())
@@ -112,7 +133,7 @@ def lift(out, pid, entry, worker, shots, words, on_demand=False, origin=0, demo=
         approaches = [':'*turn + '6'*(TICKS-turn) for turn in range(60, 81)]
         approaches.extend('5'*turn + '0'*(240-turn) + roll*(TICKS-240)
                           for turn in range(115, 191) for roll in '048')
-    probe = ['node', SRC / 'native-check.mjs', wasm, 'throws' if shots else 'train']
+    probe = ['node', SRC / 'native-check.mjs', wasm, game]
     failures = []
     # Only the parent opens its own stopped child's memory. Forked workers
     # inherit the read-only descriptor and pread individual faulted pages.
@@ -120,12 +141,14 @@ def lift(out, pid, entry, worker, shots, words, on_demand=False, origin=0, demo=
             max_workers=6, mp_context=multiprocessing.get_context('fork')) as pool:
         for _ in range(24):
             traces = pool.map(train, repeat(mem.fileno()), repeat(entry), repeat(worker), routes,
-                              repeat(words), repeat(not shots))
+                              repeat(words), repeat(game))
             for index, (pages, reads, sizes, states) in enumerate(traces):
                 if states:
                     route = routes[index][:len(states)]
                     if names.get(routes[index]) == 'clip' and len(route) != len(demo):
                         raise ValueError(f'Game ended after {len(route)} frames, before the selected end')
+                    if routes[index] in names:
+                        names[route] = names[routes[index]]
                     references[route] = dict(keys=route, states=states)
                     if (index+1) % 12 == 0 or index+1 == len(routes):
                         print(f'Traced {index+1}/{len(routes)} routes', flush=True)
@@ -155,21 +178,23 @@ def lift(out, pid, entry, worker, shots, words, on_demand=False, origin=0, demo=
             # spare workers over the corpus rather than repeatedly picking
             # adjacent tap lengths that exercise the same pointer.
             routes = list(dict(failures).values())
-            batch = 12 if shots else 6
+            batch = 12 if game == 'bowling' else 6
             if len(routes) < batch:
                 others = [route for _, route in failures if route not in routes]
                 routes.extend(random.Random(41).sample(others, min(batch-len(routes), len(others))))
             if any(route in references for route in routes):
-                raise ValueError('Wasm still misses a traced throw')
+                raise ValueError('Wasm still misses a traced route')
             print(f'Retraining {len(routes)} of {len(failures)} failed routes', flush=True)
         else:
             raise ValueError('Coverage did not converge')
         if (shots or demo) and not on_demand:
             # Compare a sample that contributed no code or data.
-            unused = [route for route in approaches if route not in references]
-            sample = random.Random(41).sample(unused, min(len(unused), 8 if demo else 24))
+            # A Unity verdict can truncate a route before its padded end.
+            traced = tuple(references)
+            unused = [route for route in approaches if not route.startswith(traced)]
+            sample = random.Random(41).sample(unused, min(len(unused), 8 if demo or game == 'rocket' else 24))
             traces = pool.map(train, repeat(mem.fileno()), repeat(entry), repeat(worker), sample,
-                              repeat(words), repeat(not shots))
+                              repeat(words), repeat(game))
             for i, (route, (_, _, _, states)) in enumerate(zip(sample, traces)):
                 route = route[:len(states)]
                 names.setdefault(route, f'check-{i}')
@@ -193,10 +218,11 @@ def checkpoint(out, game, source, lead=(), demo=None, record=None):
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         root = Path(tmp)
         player, lib = unpack(spec, source or OUT / ('linux.zip' if game == 'dont-fall' else f'{game}.zip'), root)
-        dll = 'Assembly-CSharp.dll'
+        dll = spec.get('assembly', 'Assembly-CSharp.dll')
         (lib / dll).rename(root / dll)
         run('gcc', '-O2', '-shared', '-fPIC', '-o', root / 'libcheckpoint.so', SRC / 'checkpoint.c')
         run('mcs', '-target:library', '-unsafe', '-nostdlib', '-noconfig',
+            *(['-define:ROCKET', f'-r:{root / dll}', SRC / 'Rocket.cs'] if game == 'rocket' else []),
             *(f'-r:{lib}/{name}.dll' for name in ['mscorlib', 'System', 'UnityEngine.CoreModule',
                                                   'UnityEngine.PhysicsModule', 'UnityEngine.JSONSerializeModule',
                                                   'UnityEngine.AudioModule', 'UnityEngine.ImageConversionModule', 'netstandard']),
@@ -209,14 +235,20 @@ def checkpoint(out, game, source, lead=(), demo=None, record=None):
         # Select libc's SSE paths instead of machine-dependent AVX memcpy.
         env = dict(HOME=root, XDG_RUNTIME_DIR=root, PATH='/usr/bin:/bin', LD_LIBRARY_PATH=root, CUT_SEED=str(spec['seed']),
                    GLIBC_TUNABLES='glibc.cpu.hwcaps=-AVX512F,-AVX512VL,-AVX2,-AVX,-ERMS,-SSSE3,-AVX_Fast_Unaligned_Load')
-        if game == 'bowling':
+        if game in ('bowling', 'rocket'):
             # Unity 6 still initializes X11 input under -nographics.
-            env.update(DISPLAY=os.environ['DISPLAY'], CUT_SPACE=str(spec['space']), CUT_FRAME=str(spec['frame']),
-                       CUT_RESTART=spec['menu'][1])
+            env.update(DISPLAY=os.environ['DISPLAY'], CUT_FRAME=str(spec['frame']))
             if 'XAUTHORITY' in os.environ:
                 env['XAUTHORITY'] = os.environ['XAUTHORITY']
             env['GLIBC_TUNABLES'] += ',-SSE4_2'
-            warmup = ','.join(key * spec['warmup'] for key in '01')
+            if game == 'rocket':
+                # Keep Unity's allocator from committing pages mid-flight.
+                cmd.extend(['-level', '1', '-memorysetup-main-allocator-mimalloc-enabled', '0',
+                            '-memorysetup-main-allocator-block-size', '67108864'])
+                warmup = '0'*150 + ',' + '4'*spec['ticks'] + ',' + '0'*58 + '4'*700
+            else:
+                env.update(CUT_SPACE=str(spec['space']), CUT_RESTART=spec['menu'][1])
+                warmup = ','.join(key * spec['warmup'] for key in '01')
         else:
             warmup = ROUTES['powered'] + ',' + ROUTES['giant']
             with tempfile.TemporaryDirectory(dir=root) as home:
@@ -235,7 +267,7 @@ def checkpoint(out, game, source, lead=(), demo=None, record=None):
             live['CUT_RECORD'] = '1'
         with subprocess.Popen(cmd, cwd=root, env=live, stdin=record, stdout=subprocess.DEVNULL) as p:
             try:
-                deadline = time.monotonic() + 12
+                deadline = time.monotonic() + 25
                 while time.monotonic() < deadline:
                     pid, status = os.waitpid(p.pid, os.WNOHANG | os.WUNTRACED)
                     if os.WIFSTOPPED(status):
@@ -252,7 +284,7 @@ def checkpoint(out, game, source, lead=(), demo=None, record=None):
                     stage['demo'] = demo
                 if lead:
                     for i, page in enumerate(window.preroll(root, len(lead))):
-                        if game != 'bowling' and struct.unpack_from('<f', page, 12)[0] < -.1:
+                        if finished('native' if game == 'dont-fall' else game, page):
                             raise ValueError(f'Game ended before the cut at frame {i+1}')
                     stage['frame'] = struct.unpack_from(f'<{words+2}f', page)
                 (out / 'stage.json').write_text(json.dumps(stage))
@@ -265,7 +297,14 @@ def checkpoint(out, game, source, lead=(), demo=None, record=None):
 def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, source=None, interval=None):
     spec = json.loads((SRC / f'{game}.json').read_text())
     shots = {}
-    if game == 'bowling':
+    name = 'native' if game == 'dont-fall' else game
+    if game == 'rocket':
+        ticks = spec['ticks']
+        shots = dict(burn='4'*ticks, coast='0'*ticks)
+        # Include both sides of the one-tick success/failure boundary.
+        for delay in (20, 32, 42, 50, 58, 62, LAST_BURN, LAST_BURN+1, 70, 75):
+            shots[f'delay-{delay}'] = ('0'*delay).ljust(ticks, '4')
+    elif game == 'bowling':
         ticks = spec['ticks']
         shots['straight'] = '0'*ticks
         for key, opposite, side in [('1', '2', 'right'), ('2', '1', 'left')]:
@@ -277,15 +316,25 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
     lead, demo, observations = [], None, None
     if interval:
         routes = {k: [ord(c)-48 for c in v] for k, v in (shots or ROUTES).items()}
-        lead, demo, observations = window.select(interval, 'bowling' if shots else 'native', routes)
+        lead, demo, observations = window.select(interval, name, routes)
         if len(lead) + len(demo) > spec.get('ticks', TICKS):
             raise ValueError('Selection exceeds the warmed Unity run')
     log = out / 'unity.log'
     with checkpoint(out, game, source, lead, demo) as (p, root, cmd, env, words):
         entry = [int(v, 16) for v in (root / 'entry').read_text().split()]
         worker = parked_worker(p.pid, 'Job.worker 0')
-        trace, references = lift(out, p.pid, entry, worker, shots, words if shots or port or demo else 0,
+        trace, references = lift(out, p.pid, entry, worker, name, shots, words if shots or port or demo else 0,
                                  on_demand, len(lead), demo)
+        if game == 'rocket' and not demo:
+            # A long hold can finish before the cut's time limit. Only
+            # offer takeovers up to the actual landing in the demo.
+            stage = json.loads((out / 'stage.json').read_text())
+            stage['demo'] = [int(k) for k in references['burn']['keys']]
+            for delay, verdict in [(LAST_BURN, 2), (LAST_BURN+1, 3)]:
+                state = references[f'delay-{delay}']['states'][-1]
+                if struct.pack('<I', state[16]) != struct.pack('<f', verdict):
+                    raise ValueError(f'Expected the last safe ignition after {LAST_BURN} frames of coasting')
+            (out / 'stage.json').write_text(json.dumps(stage))
         if port:
             from trainer import serve
             bundle(out, game, pair)
@@ -293,17 +342,17 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
             ticks = len(demo) if demo else spec.get('ticks', TICKS)
             with open(f'/proc/{p.pid}/mem', 'rb') as mem:
                 def expand(prefix):
-                    command = ['node', check, out / 'step.wasm', 'throws' if shots else 'train']
+                    command = ['node', check, out / 'step.wasm', name]
                     if not json.loads(subprocess.check_output(command, input=json.dumps([prefix]).encode())):
                         return None
                     route = prefix.ljust(ticks, '0')
-                    pages, reads, sizes, states = train(mem.fileno(), entry, worker, route, words, not shots)
+                    pages, reads, sizes, states = train(mem.fileno(), entry, worker, route, words, name)
                     return pages, reads, sizes, dict(keys=route[:len(states)], states=states)
 
-                serve(port, out, 'bowling' if shots else 'native', ticks, bytes(range(48, 52 if shots else 64)),
-                      trace, references, check, expand)
+                keys = b'04' if game == 'rocket' else bytes(range(48, 52 if shots else 64))
+                serve(port, out, name, ticks, keys, trace, references, check, expand)
         if shots or demo:
-            control = references['clip' if demo else 'right-counter']
+            control = references['clip' if demo else 'delay-32' if game == 'rocket' else 'right-counter']
             (root / 'axes.bin').write_bytes(b''.join(axes(control['keys'])))
         p.send_signal(signal.SIGCONT)
         if p.wait(timeout=10):
@@ -338,12 +387,14 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
 
 def cut(out, game):
     stage = json.loads((out / 'stage.json').read_text())
-    if game == 'bowling':
-        spec = json.loads((SRC / 'bowling.json').read_text())
-        if len(stage['bodies']) != 11:
+    if game in ('bowling', 'rocket'):
+        spec = json.loads((SRC / f'{game}.json').read_text())
+        if game == 'bowling' and len(stage['bodies']) != 11:
             raise ValueError('Expected the ball and ten pins')
         data = dict(game=game, ticks=spec['ticks'], stage=stage, demo=[0]*spec['ticks'],
                     snapshot=dict(tick=0, inputs=[], dt=.02))
+        if game == 'rocket':
+            data['extra'] = dict(tick=LAST_BURN, inputs=[0]*LAST_BURN)
     else:
         lighting, *surfaces = map(json.loads, (out / 'lighting.jsonl').read_text().splitlines())
         lighting['surfaces'] = surfaces
@@ -351,8 +402,9 @@ def cut(out, game):
         data = dict(game='native', ticks=TICKS, lighting=lighting, stage=stage, demo=demo,
                     extra=dict(tick=240, inputs=demo[:240]),
                     snapshot=dict(tick=0, inputs=[], dt=.02))
-    if 'origin' in stage:
+    if 'demo' in stage:
         data['demo'] = stage.pop('demo')
+    if 'origin' in stage:
         data['ticks'] = len(data['demo'])
         data.pop('extra', None)
     return data
@@ -375,8 +427,7 @@ def desktop(stack, source, prefix, game):
         page = channel.recv(4096)
         if len(page) != 4096 or struct.unpack_from('<4f', page, (words-2)*4) != (index+1,)*4:
             raise ValueError(f'Incomplete Unity frame {index+1}')
-        fallen = game != 'bowling' and struct.unpack_from('<f', page, 12)[0] < -.1
-        return page[:(words+2)*4], fallen
+        return page[:(words+2)*4], finished(data['game'], page)
 
     return data, advance
 
@@ -388,7 +439,7 @@ def bundle(out, game='dont-fall', pair=False):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--game', choices=['dont-fall', 'bowling'], default='dont-fall')
+    parser.add_argument('--game', choices=['dont-fall', 'bowling', 'rocket'], default='dont-fall')
     parser.add_argument('--source', type=Path, help='installed player directory or original release archive')
     parser.add_argument('--out', type=Path, help='private build directory')
     parser.add_argument('--window', nargs=3, metavar=('ROUTE', 'START', 'END'), help='trace just this interval')

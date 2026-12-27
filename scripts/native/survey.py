@@ -58,8 +58,8 @@ if __name__ == '__main__':
         parser.error('Cannot export a desktop recording without the original lead-in')
     if args.test_optimism:
         if stage.get('origin') or cut['snapshot']['tick'] or game == 'bowling' or game.startswith('world-'):
-            parser.error('Use an opening cut of a pinned Godot pack or Don’t Fall')
-        if game == 'native':
+            parser.error('Use an opening cut of a pinned Godot pack, RocketSlam or Don’t Fall')
+        if game in ('native', 'rocket'):
             if not (args.test_optimism / 'UnityPlayer.so').is_file():
                 parser.error('Supply the installed Unity game directory')
         elif not args.test_optimism.is_file():
@@ -68,7 +68,7 @@ if __name__ == '__main__':
     pointer = game == 'blaster' or stage.get('firstPerson')
     jump = godot and stage['actions'][4]
     sprint = godot and len(stage['actions']) > 5 and stage['actions'][5]
-    directions = (0, 1, 2) if game == 'bowling' else (1, 2, 4, 5, 6, 8, 9, 10, 0, 4, 4)
+    directions = {'bowling': (0, 1, 2), 'rocket': (0, 4)}.get(game, (1, 2, 4, 5, 6, 8, 9, 10, 0, 4, 4))
     rng = random.Random(args.seed)
     routes, openings = [], []
     for i in range(args.samples):

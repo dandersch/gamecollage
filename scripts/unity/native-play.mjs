@@ -1,5 +1,5 @@
 import {mount} from './play.mjs';
-import {cameraWords, fallen, start, stride} from './native-step.mjs';
+import {cameraWords, ended as unityEnded, fallen, start, stride} from './native-step.mjs';
 import {finished, lost, renderable, start as godot, observe as actors} from '../godot/step.mjs';
 import {checkpoint, CoverageMiss, freeze, machine, restore, thaw} from '../native/sparse.mjs';
 import {desktopFrames, digest} from '../native/desktop.mjs';
@@ -46,6 +46,12 @@ function observe(state, frame, stage, sound) {
 // observation, including the camera and live colliders at the cut.
 export function initialize(cut) {
   const {fov, rim, frame, actions} = cut.stage;
+  if (cut.game === 'rocket') {
+    const flight = (state, frame) => { state.flight = frame; };
+    cut.snapshot.entities = {};
+    flight(cut.snapshot, frame);
+    return flight;
+  }
   const update = actions ? actors : observe;
   if (cut.game === 'bowling') cut.snapshot.down = 0;
   if (!actions) cut.snapshot.entities = {camera:{fov, rim, parent:'focus', scripts:{}}, focus:{scripts:{}}};
@@ -70,7 +76,7 @@ export async function play(data, load, save) {
     const state = structuredClone(source.initial);
     state.tick = snapshot.tick;
     const prepare = source.saves.get(snapshot.delta);
-    const connection = sound && desktop && {token:desktop.content, track:source.track, stage,
+    const connection = sound && desktop && {token:desktop.content, track:source.track, stage, game,
       session:crypto.getRandomValues(new Uint32Array(1))[0]};
     const lead = connection && [];
     function open(history) {
@@ -165,7 +171,7 @@ export async function play(data, load, save) {
         state.recovery = {tick:state.tick, paused:true, message:'Desktop unavailable · Resume to reconnect or save your inputs'};
       }
     }
-    const ended = frame => stage.actions ? finished(frame) : game !== 'bowling' && fallen(frame);
+    const ended = frame => stage.actions ? finished(frame) : unityEnded(game, frame);
     function estimate(next, key) {
       // Grant permission for one tick only. A checkpoint must never turn
       // on guesses for strict playback, even on the same module.
@@ -386,6 +392,13 @@ export async function play(data, load, save) {
       } else if (game === 'bowling') {
         const {down} = state;
         if (state.tick === ticks) state.over = down === 10 ? 'Strike!' : down ? `${down} of 10 pins down` : 'Gutter ball!';
+      } else if (game === 'rocket') {
+        // Only the game's LandingEvaluator can declare a result. A soft
+        // first contact can still tip over during the settling interval.
+        if (frame[18] === 2) state.over = `Landed at ${frame[21].toFixed(2)} m/s!`;
+        else if (frame[18] === 3) state.over = [null, `Hard impact at ${frame[21].toFixed(1)} m/s`,
+          'Tipped over', 'Legs not deployed', 'Missed the pad', 'Out of fuel', 'Too much tilt'][frame[19]] || 'Landing failed';
+        else if (state.tick === ticks) state.over = 'End of clip';
       } else if (fallen(frame)) state.over = 'Over the edge! Turn and roll together.';
       else if (state.tick === ticks) state.over = 'You stayed on!';
       if (frames) {

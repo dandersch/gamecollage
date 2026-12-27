@@ -2,14 +2,14 @@
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {start as godot, finished} from '../godot/step.mjs';
-import {start as unity, fallen} from '../unity/native-step.mjs';
+import {start as unity, ended as unityEnded} from '../unity/native-step.mjs';
 import {checkpoint, CoverageMiss, machine, restore} from './sparse.mjs';
 
 const [, , build, root] = process.argv;
-const {stage, demo} = JSON.parse(readFileSync(join(build, 'cut.json')));
+const {game, stage, demo} = JSON.parse(readFileSync(join(build, 'cut.json')));
 const module = new WebAssembly.Module(readFileSync(join(root, 'experiment.wasm')));
 const start = stage.actions ? godot : (m, prepare, tick) => unity(m, stage.frame.length, prepare, tick);
-const ended = stage.actions ? finished : fallen;
+const ended = stage.actions ? finished : frame => unityEnded(game, frame);
 const bytes = f => Buffer.from(f.buffer, f.byteOffset, f.byteLength);
 const cases = JSON.parse(readFileSync(0)).map(([message, tick, keys], index) => {
   let offset = 0;

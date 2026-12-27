@@ -1,6 +1,6 @@
 import {readFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
-import {fallen, start} from './native-step.mjs';
+import {ended, start} from './native-step.mjs';
 import {probe} from '../native/survey.mjs';
 import {verify} from '../native/verify.mjs';
 
@@ -9,8 +9,8 @@ const module = new WebAssembly.Module(readFileSync(file));
 if (mode === 'probe') {
   const {game, stage} = JSON.parse(readFileSync(join(dirname(file), 'cut.json')));
   probe(module, (m, prepare, offset) => start(m, stage.frame.length, prepare, offset),
-    frame => game !== 'bowling' && fallen(frame));
-} else if (mode === 'train' || mode === 'throws') {
+    frame => ended(game, frame));
+} else if (['native', 'bowling', 'rocket'].includes(mode)) {
   const {frame} = JSON.parse(readFileSync(join(dirname(file), 'stage.json')));
   let seed = Number(seedArg);
   const rand = n => ((seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) >>> 8) % n;
@@ -26,7 +26,7 @@ if (mode === 'probe') {
       for (const key of route) {
         const frame = advance(key.charCodeAt(0) - 48);
         if (!frame.every(Number.isFinite)) throw Error('Invalid pose');
-        if (mode === 'train' && fallen(frame)) break;
+        if (ended(mode, frame)) break;
       }
     } catch (e) {
       if (!(e instanceof RangeError)) throw e;

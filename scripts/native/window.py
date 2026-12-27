@@ -26,7 +26,7 @@ def select(window, game, routes):
 
 
 def validate(game, keys):
-    allowed = {'blaster': 0xffffff7f, 'native': 15, 'bowling': 3}.get(game, 31)
+    allowed = {'blaster': 0xffffff7f, 'native': 15, 'bowling': 3, 'rocket': 4}.get(game, 31)
     if game.startswith('world-'):
         allowed = 0xffffff3f
     if any(type(key) is not int or key & ~allowed for key in keys):
@@ -44,9 +44,8 @@ def preroll(root, count):
 def branches(game, demo, quick=False):
     # Probe from the new checkpoint, including switches partway through
     # the clip. Do not carry over opening-only probes or training states.
-    directions = [0, 1, 2] if game == 'bowling' else [0, 1, 2, 4, 5, 6, 8, 9, 10]
-    buttons = directions.copy()
-    if game not in ('native', 'bowling'):
+    buttons = {'bowling': [0, 1, 2], 'rocket': [0, 4]}.get(game, [0, 1, 2, 4, 5, 6, 8, 9, 10])
+    if game not in ('native', 'bowling', 'rocket'):
         buttons.extend([16, 17, 18, 20, 24])
     if game == 'blaster':
         buttons.extend([32, 36, 48, 64, 96])

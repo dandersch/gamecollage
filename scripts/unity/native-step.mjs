@@ -26,6 +26,7 @@ export function start(module, length, prepare, tick = 0) {
 }
 
 export const fallen = frame => frame[3] < -.1;
+export const ended = (game, frame) => game === 'rocket' ? frame[18] >= 2 : game === 'native' && fallen(frame);
 
 export function compare(module, references) {
   let playable = 0, wakes = 0;

@@ -22,14 +22,14 @@ def compiler(path, trusted):
             for digest in trusted:
                 command.extend(['--trust-pck', digest])
     elif (path / 'UnityPlayer.so').is_file():
-        for game in ('dont-fall', 'bowling'):
+        for game in ('dont-fall', 'bowling', 'rocket'):
             spec = json.loads((SRC / f'unity/{game}.json').read_text())
             if (path / Path(spec['player']).name).is_file():
                 break
         else:
             raise ValueError(f'No supported Unity executable in {path}')
         command = [sys.executable, '-Bu', SRC / 'unity/native.py', '--game', game]
-        if game == 'bowling':
+        if game in ('bowling', 'rocket'):
             command = ['xvfb-run', '-a', *command]
     else:
         raise ValueError(f'Expected a supported Unity installation, Godot PCK or built cut: {path}')
@@ -86,7 +86,7 @@ def main():
         root = build(Path(source).resolve(), window, args.trust_pck)
         cut = json.loads((root / 'cut.json').read_text())
         game = cut['game']
-        if game in modules or (game not in ('squash', 'blaster', 'racing', 'platformer', 'bowling', 'native')
+        if game in modules or (game not in ('squash', 'blaster', 'racing', 'platformer', 'bowling', 'rocket', 'native')
                                and not re.fullmatch('world-[0-9a-f]{64}', game)):
             parser.error('Choose distinct supported native games')
         if window:

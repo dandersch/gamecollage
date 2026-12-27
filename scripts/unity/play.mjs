@@ -5,13 +5,14 @@ import {capturedView} from './graphics.mjs';
 import {gpuView} from './gpu.mjs';
 import {litView} from './lighting.mjs';
 import {bowling} from './bowling.mjs';
+import {landing} from './rocket.mjs';
 import {arena} from '../godot/arena.mjs';
 import {worldView} from '../godot/world.mjs';
 import {playBuffer} from '../native/openal.mjs';
 
 function title(cut) {
   return cut.stage?.title?.replace(/^Starter Kit /, '') ??
-    ({blaster:'Sky Raid', squash:'Sky Stomp', bowling:'Bowling 3D', kapara:'Kapara'})[cut.game] ?? "Don't Fall";
+    ({blaster:'Sky Raid', squash:'Sky Stomp', bowling:'Bowling 3D', rocket:'RocketSlam', kapara:'Kapara'})[cut.game] ?? "Don't Fall";
 }
 
 // The release clips have no separate redistribution grants. Excite a few
@@ -54,7 +55,7 @@ export async function mount(data, save, restore) {
       slot.cut.gpu ? await gpuView(slot.cut) : await capturedView(renderer, slot.cut);
     slot.draw = slot.original;
   }
-  let slot, cut, game, start, racing, lane, squash, fps, godot, world, mouse, running = false, then, elapsed, audio, steps;
+  let slot, cut, game, start, racing, lane, rocket, squash, fps, godot, world, mouse, running = false, then, elapsed, audio, steps;
   for (const slot of slots) if (slot.cut.stage?.mesh) {
     slot.remix = await worldView(renderer, slot.cut.stage);
     if (window.OfflineAudioContext) {
@@ -147,6 +148,19 @@ export async function mount(data, save, restore) {
       const seconds = Math.ceil((cut.ticks - state.tick) * state.dt);
       $('#number').textContent = `${state.score} · ${seconds}s`;
       hint = state.over || (start === cut.extra ? 'Jump now to land on the incoming bot.' : 'Jump on the red bots. Survive 30 seconds.');
+    } else if (rocket) {
+      const f = state.flight;
+      info.wakes = game.wakes.value;
+      info.altitude = Math.max(0, f[12]);
+      info.speed = f[18] ? f[21] : -f[6];
+      info.landing = f[18];
+      $('#number').textContent = `${info.altitude.toFixed(1)} m`;
+      $('#speed').textContent = `${info.speed.toFixed(1)} m/s`;
+      $('#fuel').textContent = `${Math.round(f[13]*100)}%`;
+      $('#phase').textContent = f[18] === 3 ? 'Failed' : f[18] === 2 ? 'Landed' : f[18] === 1 ?
+        `Settling · ${f[20].toFixed(1)}s` : f[16] === 2 ? 'Brake now' : f[14] ? 'Burning' : 'Coasting';
+      hint = state.over || (start === cut.extra ? 'Hold thrust now. One frame later is too late.' :
+        `Hold thrust to land below ${cut.stage.speedLimit} m/s.`);
     } else if (lane) {
       info.wakes = game.wakes.value;
       info.down = state.down ?? 0;
@@ -254,7 +268,7 @@ export async function mount(data, save, restore) {
           const paired = slots.length > 1;
           const finish = !game.compile ? 'save inputs' : !paired ? 'build a playable clip' :
             slots.some(s => s !== slot && s.game?.trim) ? 'build both games' : 'repeat in the other game';
-          $('p').textContent = game.loadError ?? `Record a run. Press ${godot ? 'P' : 'Space'} to pause, then trim and ${finish}.`;
+          $('p').textContent = game.loadError ?? `Record a run. Press ${godot || rocket ? 'P' : 'Space'} to pause, then trim and ${finish}.`;
         }
       }
     }
@@ -292,7 +306,7 @@ export async function mount(data, save, restore) {
   }
   function showView(original) {
     if (!original) slot.remix ??= squash ? arena(renderer, cut.stage) : lane ? bowling(renderer, cut.stage) :
-      (racing ? runner : view)(renderer, cut.snapshot);
+      rocket ? landing(renderer, cut.stage) : (racing ? runner : view)(renderer, cut.snapshot);
     slot.draw = original ? slot.original : slot.remix;
     const next = slot.draw.canvas ?? renderer.domElement;
     if (next !== canvas) {
@@ -312,44 +326,49 @@ export async function mount(data, save, restore) {
     ({cut, game, start} = slot);
     racing = cut.game === 'kapara';
     lane = cut.game === 'bowling';
+    rocket = cut.game === 'rocket';
     squash = cut.game === 'squash';
     fps = cut.game === 'blaster';
     godot = !!cut.stage?.actions;
     world = cut.stage?.slots !== undefined;
     mouse = fps || !!cut.stage?.firstPerson;
     showView(!!slot.original && slot.draw === slot.original);
-    $('main').classList.toggle('runner', racing || lane);
+    $('main').classList.toggle('runner', racing || lane || rocket);
+    $('main').classList.toggle('rocket', rocket);
+    $('#flight').hidden = !rocket;
     $('main').classList.toggle('bowling', lane);
     $('main').classList.toggle('squash', godot);
     $('main').classList.toggle('blaster', fps);
     $('main').classList.toggle('world', world);
     $('main').classList.toggle('mouse', mouse);
-    const name = title(cut), split = racing ? 3 : name.lastIndexOf(' ') + 1;
+    const name = title(cut), split = rocket ? 6 : racing ? 3 : name.lastIndexOf(' ') + 1;
     const accent = document.createElement('em');
     accent.textContent = name.slice(split);
     $('h1').replaceChildren(name.slice(0, split), accent);
     document.title = $('h1').textContent + ' · Game collage';
-    canvas.setAttribute('aria-label', world ? name : fps ? 'Floating islands. Drag to aim, tap to fire.' : squash ? 'Rooftop arena' : lane ? 'Bowling alley' : racing ? 'Obstacle course' : 'Three-dimensional arena');
-    $('.wave span').textContent = world ? (cut.stage.counter ? 'SCORE · TIME' : 'TIME LEFT') : fps ? 'DRONES' : squash ? 'STOMPS · TIME' : lane ? 'PINS DOWN' : racing ? 'SCORE' : cut.game === 'native' ? 'SECONDS LEFT' : 'WAVE';
-    $('output').hidden = racing || lane || godot;
+    canvas.setAttribute('aria-label', rocket ? 'Rocket descending toward the pad' : world ? name : fps ? 'Floating islands. Drag to aim, tap to fire.' : squash ? 'Rooftop arena' : lane ? 'Bowling alley' : racing ? 'Obstacle course' : 'Three-dimensional arena');
+    $('.wave span').textContent = rocket ? 'ALTITUDE' : world ? (cut.stage.counter ? 'SCORE · TIME' : 'TIME LEFT') : fps ? 'DRONES' : squash ? 'STOMPS · TIME' : lane ? 'PINS DOWN' : racing ? 'SCORE' : cut.game === 'native' ? 'SECONDS LEFT' : 'WAVE';
+    $('output').hidden = racing || lane || rocket || godot;
     $('output').replaceChildren();
     $('#swap').hidden = slots.length === 1;
     const other = slots.find(s => s !== slot);
     $('#swap span').textContent = other ? title(other.cut) : '';
     $('#swap').setAttribute('aria-label', $('#swap span').textContent);
-    $('#pause').title = godot ? 'Pause (P)' : 'Pause (Space)';
+    $('#pause').title = godot || rocket ? 'Pause (P)' : 'Pause (Space)';
     masks.KeyA = masks.ArrowLeft = squash ? 1 : 2;
     masks.KeyD = masks.ArrowRight = squash ? 2 : 1;
-    masks.Space = godot && (!world || cut.stage.actions[4].length) ? 16 : 0;
+    masks.Space = rocket ? 4 : godot && (!world || cut.stage.actions[4].length) ? 16 : 0;
+    $('#jump button').dataset.bit = rocket ? 4 : 16;
+    $('.keys div').hidden = rocket;
     masks.ShiftLeft = masks.ShiftRight = world && cut.stage.actions[5]?.length ? 32 : 0;
     masks.KeyF = fps ? 32 : 0;
     masks.KeyQ = fps ? 64 : 0;
     keys[0].dataset.bit = masks.KeyA;
     keys[1].dataset.bit = masks.KeyD;
     $('.keys span').textContent = godot ? 'Move' : lane ? 'Curve' : racing ? 'Steer' : 'Turn';
-    $('#vertical').hidden = racing || lane;
+    $('#vertical').hidden = racing || lane || rocket;
     $('#vertical span').hidden = godot;
-    for (const [id, action] of [['jump', world ? cut.stage.actions[4][0] : godot && 'jump'],
+    for (const [id, action] of [['jump', rocket ? 'thrust' : world ? cut.stage.actions[4][0] : godot && 'jump'],
                                  ['shift', world && cut.stage.actions[5]?.[0]]]) {
       const group = $('#' + id);
       group.hidden = !action;
@@ -368,8 +387,8 @@ export async function mount(data, save, restore) {
     $('#cuts').replaceChildren();
     const clipped = cut.snapshot.delta || cut.stage?.origin !== undefined;
     $('#cuts').hidden = !save || ((lane || clipped) && !cut.saved) || !!window.Clip;
-    for (const [name, label] of [['snapshot', clipped ? 'Clip start' : godot ? 'Opening' : lane ? 'Release' : racing ? 'First gates' : cut.game === 'native' ? 'Native · Second hit' : 'First clash'],
-      ['extra', world ? 'Halfway' : fps ? 'Under fire' : squash ? 'Surrounded' : racing ? 'Slalom' : cut.game === 'native' ? 'Wave 2' : 'Power play'], ['saved', 'Saved']]) {
+    for (const [name, label] of [['snapshot', clipped ? 'Clip start' : rocket ? 'Approach' : godot ? 'Opening' : lane ? 'Release' : racing ? 'First gates' : cut.game === 'native' ? 'Native · Second hit' : 'First clash'],
+      ['extra', rocket ? 'Last chance' : world ? 'Halfway' : fps ? 'Under fire' : squash ? 'Surrounded' : racing ? 'Slalom' : cut.game === 'native' ? 'Wave 2' : 'Power play'], ['saved', 'Saved']]) {
       if (!cut[name]) continue;
       const button = document.createElement('button');
       button.textContent = label; button.dataset.start = name;
@@ -456,7 +475,7 @@ export async function mount(data, save, restore) {
       game.watching = false;
       resume();
       held.set(id, bit);
-      if (lane || (squash && bit === 16)) game.state.pending = bit;
+      if (lane || rocket || (squash && bit === 16)) game.state.pending = bit;
       if (fps || world) game.state.pending |= bit;
     } else held.delete(id);
     mask();
@@ -635,9 +654,9 @@ export async function mount(data, save, restore) {
     if (event.target === $('#seek') && code.startsWith('Arrow')) return;
     if (code === 'Comma' && !$('#timeline').hidden) $('#prev').click();
     else if (code === 'Period' && !$('#timeline').hidden) $('#next').click();
-    else if (bit && (!(racing || lane) || bit <= 2)) input(code, bit);
+    else if (bit && (rocket ? bit === 4 : !(racing || lane) || bit <= 2)) input(code, bit);
     else if (code === 'F1' && slots.length > 1) $('#swap').click();
-    else if (code === 'Space' || (godot && code === 'KeyP')) running ? pause() : resume();
+    else if (code === 'Space' || ((godot || rocket) && code === 'KeyP')) running ? pause() : resume();
     else if (code === 'KeyR') select(start);
     else if (code === 'KeyM') download(false);
     else return;

@@ -15,6 +15,13 @@ class Instrument {
                 foreach (var op in method.Body.Instructions.ToArray()) {
                     var call = op.Operand as MethodReference;
                     if (call == null) continue;
+                    // Action maps expose a held button through its InputAction field.
+                    if (call.FullName == "System.Boolean UnityEngine.InputSystem.InputAction::IsPressed()" &&
+                        op.Previous?.Operand is FieldReference field && hooks.ContainsKey("Pressed_" + field.Name)) {
+                        op.OpCode = OpCodes.Call;
+                        op.Operand = hooks["Pressed_" + field.Name];
+                        continue;
+                    }
                     // Keep the game's clip selection and volume calculation.
                     // Forward both overloads without starting a mixer thread.
                     if (call.DeclaringType.FullName == "UnityEngine.AudioSource" && call.Name == "PlayOneShot") {

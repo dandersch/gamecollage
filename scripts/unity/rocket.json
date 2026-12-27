@@ -1,0 +1,12 @@
+{
+  "url": "https://github.com/hhvitek/hhvitek-rocket-slam/releases/download/v1.0.0/RocketSlam-1.0.0-linux.zip",
+  "sha256": "f2edc69a815f8ed86286dd597b7b4c030cdedfd79d8d078ab1d8eeebb53b9f30",
+  "treeSha256": "b0e193d4ac34f2198e5e95c6d2e71e8815d3706c18e93c7db00c3a983c727a4d",
+  "player": "RocketSlam-1.0.0-linux/RocketSlam.x86_64",
+  "assembly": "RocketSlam.dll",
+  "menu": ["RocketSlam.Gameplay.LandingSession", "Restart"],
+  "begin": "RocketSlam.Gameplay.LandingSession",
+  "seed": 41,
+  "frame": 895,
+  "ticks": 825
+}

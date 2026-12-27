@@ -19,6 +19,10 @@ specific Linux players and a subset of Godot 4 packs.
 
 ## Extract a moment from a Unity release
 
+[Land RocketSlam from 50 metres](docs/unity.md#land-rocketslam). Coast into
+the pad, rewind and hold **Space** to change the outcome. The compiled
+Unity 6 game controls the descent and judges the landing.
+
 [Pair Bowling 3D with Don't Fall](docs/unity.md#pair-two-native-unity-versions).
 Steer at any point in a throw, press **F1** to switch from Unity 6 to Unity
 2022, then return to the same throw. Both Linux games run their own lifted

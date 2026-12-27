@@ -2,7 +2,7 @@
 // pixels. The offline player and the recorder share drawing and controls.
 import {mount} from './unity/play.mjs';
 import {initialize} from './unity/native-play.mjs';
-import {fallen} from './unity/native-step.mjs';
+import {ended} from './unity/native-step.mjs';
 import {lost} from './godot/step.mjs';
 import {desktopFrames, digest} from './native/desktop.mjs';
 
@@ -57,7 +57,7 @@ export async function play(data) {
       state.tick = tick;
       const frame = frames[tick];
       observers[track](state, frame, stage, audio);
-      const done = stage.actions ? lost(frame) || state.score === stage.enemies : game === 'native' && fallen(frame);
+      const done = stage.actions ? lost(frame) || state.score === stage.enemies : ended(game, frame);
       state.over = done || tick === ticks ? 'End of take' : null;
     }
     show(0);
@@ -73,7 +73,7 @@ export async function play(data) {
       }
     }
     async function send(keys, audio) {
-      const batch = await desktopFrames({token:data.token, session, track, stage}, state.tick, keys);
+      const batch = await desktopFrames({token:data.token, session, track, stage, game}, state.tick, keys);
       if (disposed) return;
       for (const [i, frame] of batch.entries()) {
         tape.length = state.tick;

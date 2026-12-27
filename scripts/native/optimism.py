@@ -52,10 +52,10 @@ def instrument(wasm, output):
 def compare(build, source, game, misses):
     scripts = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(scripts))
-    if game == 'native':
+    if game in ('native', 'rocket'):
         sys.path.insert(0, str(scripts / 'unity'))
         from unity.native import desktop
-        option = 'dont-fall'
+        option = 'dont-fall' if game == 'native' else game
     else:
         from godot.record import desktop
         option = ()  # Only packs already recognized by the recorder.

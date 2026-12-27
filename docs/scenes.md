@@ -14,6 +14,7 @@ runs the game and its worker, WebGL 2 draws it and Web Audio plays sounds.
 | [3D Platformer](https://github.com/KenneyNL/Starter-Kit-3D-Platformer), Godot | `demo 8` | Jump toward the first coin. |
 | [Don't Fall v1.1](https://github.com/MohammadGhaderi0/Don-t-fall/releases/tag/v1.1), Unity 2022 | `wave 240` | Two new rivals have spawned. Roll forward to grow. |
 | [Bowling 3D v1.0.0](https://github.com/for5en/unity-bowling-3d/releases/tag/v1.0.0), Unity 6 | `straight 40` | The ball is moving. Tap left or right to curve it. |
+| [RocketSlam v1.0.0](unity.md#land-rocketslam), Unity 6 | `coast 66` | Hold thrust immediately to land. |
 
 These examples use pinned builds. Use the
 directory containing the Linux executable and `UnityPlayer.so` for Unity.
@@ -56,8 +57,8 @@ Open `http://127.0.0.1:8080/` in one tab. Use a private connection. This
 is a single-author tool: other tabs can replace your recording, start
 expensive builds and download the last result.
 
-1. Choose **Record**, play, then pause with **P** in Godot or **Space**
-   in Unity. Scrub to a frame and resume to replace everything after it.
+1. Choose **Record**, play, then pause with **P** in Godot and RocketSlam
+   or **Space** in Don't Fall. Scrub to a frame and resume to replace everything after it.
 2. Select **Trim**. The playhead sets the start, or the entire take if at
    the end. Scrub and choose **Set in** and **Set out** to adjust it.
 3. Choose **Trim next game**, record and trim again, then **Build both**.
@@ -70,6 +71,10 @@ For one game, omit the second `--source`. To include a previously built
 second game, pass its build directory with `--pair` instead. Bowling is
 available this way but cannot yet be recorded: its pins settle differently
 on fresh launches. Without `--compile` the recorder only saves input files.
+
+For RocketSlam, run the studio under `xvfb-run -a`. Its Unity 6 player
+needs a display even in headless mode. Choose an interval before touchdown
+for repeatable desktop recordings. [Landing contacts can vary](unity.md#land-rocketslam).
 
 Use `--quick` only to preview a recording. It tries fewer alternate Godot
 inputs. A short rebuild can play the exact move that stopped an earlier
@@ -144,6 +149,7 @@ and the solver state without replaying the inputs that led there.
   **P** pauses all Godot cuts. Racing and Platformer use **WASD** or arrows.
 - In **Don't Fall**, turn with **A/D** and roll with **W/S**. In **Bowling
   3D**, use **A/D** to steer. **Space** pauses or resumes either Unity game.
+- In **RocketSlam**, hold **Space** to brake. **P** pauses and resumes.
 
 Select an opening and choose **Watch run** to feed the live engine a
 sample sequence of inputs. Steer or click **Take control** to branch.

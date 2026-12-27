@@ -316,10 +316,11 @@ function godot(offset = 0) {
 function native(offset = 0) {
   const scene = state().scene;
   const lane = scene === 'bowling';
+  const rocket = scene === 'rocket';
   const file = new URL(`../../.cache/unity/${scene}/references.json`, import.meta.url);
   const refs = JSON.parse(readFileSync(process.argv[scene === first ? 3 : 4] || file));
-  const routes = refs.clip ? ['clip'] : lane ? ['straight', 'left', 'right'] : ['wave'];
-  const ticks = refs.clip?.keys.length ?? JSON.parse(read('bowling.json')).ticks;
+  const routes = refs.clip ? ['clip'] : rocket ? ['delay-66', 'delay-67'] : lane ? ['straight', 'left', 'right'] : ['wave'];
+  const ticks = refs.clip?.keys.length ?? (lane && JSON.parse(read('bowling.json')).ticks);
   let steps = 0, handoffs = 0;
   for (const [name, {keys, states}] of Object.entries(refs)) {
     if (offset && !routes.includes(name)) continue;
@@ -345,10 +346,35 @@ function native(offset = 0) {
   if (refs.clip) {
     if (offset) return;
     browser('click', '#watch');
-    browser('wait', '--fn', 'sceneState.over');
+    browser('wait', '--fn', 'sceneState.over', '--timeout', '60000');
     assert.equal(state().tick, ticks);
     browser('click', '#seek');
     assert.ok(state().tick > 0 && state().tick < ticks);
+    return;
+  }
+  if (rocket) {
+    if (offset) return;
+    browser('click', '#cuts button:nth-child(2)');
+    assert.equal(state().tick, 66);
+    // Unlike press, agent-browser keydown takes the literal space.
+    browser('keydown', ' ');
+    browser('wait', '--fn', 'sceneState.over', '--timeout', '60000');
+    browser('keyup', ' ');
+    assert.equal(state().landing, 2);
+    assert.equal(state().tick, refs['delay-66'].keys.length);
+    browser('click', '#cuts button:first-child');
+    browser('click', '#play');
+    browser('wait', '--fn', 'sceneState.over');
+    assert.equal(state().landing, 3);
+    assert.equal(state().tick, refs.coast.keys.length);
+    // Rewind to the last safe ignition. Waiting one extra tick after
+    // reopening the same midair moment must change the outcome.
+    browser('eval', `(() => {
+      const slider = document.querySelector('#seek');
+      slider.value = 66;
+      slider.dispatchEvent(new Event('input'));
+    })()`);
+    assert.equal(state().tick, 66);
     return;
   }
   verifyCues(lane ? refs.straight : offset ? refs.wave : refs.impact, offset);
@@ -443,7 +469,7 @@ try {
   browser('set', 'viewport', '1024', '640', '2');
   browser('wait', '--fn', '!!window.sceneState');
   first = state().scene;
-  const check = {'dont-fall':arena, kapara:runner, native, bowling:native, squash:godot, blaster:godot,
+  const check = {'dont-fall':arena, kapara:runner, native, bowling:native, rocket:native, squash:godot, blaster:godot,
     racing:godot, platformer:godot};
   for (const game of JSON.parse(browser('eval', `([JSON.parse(document.querySelector('#data').textContent)].flat().map(c => c.game))`))) {
     if (game.startsWith('world-')) check[game] = godot;

@@ -150,6 +150,43 @@ Don't Fall uses the legacy input API and eight collider slots. This cut
 ends at a fall or 350 ticks. New JIT compilation and unobserved branches
 can still stop the cut or read data the training runs missed.
 
+## Land RocketSlam
+
+[RocketSlam v1.0.0](https://github.com/hhvitek/hhvitek-rocket-slam/releases/tag/v1.0.0)
+starts here on level 1, descending at 17.3 m/s with about 50 metres to go.
+Hold **Space** or the thrust button to brake. **P** pauses, **R** resets.
+Try **Play** without thrust first. After the crash, choose **Last chance**
+to rewind to frame 66 and hold **Space**. Compare with frame 67 by
+dragging the timeline on a fresh coast.
+That 20 ms delay changes a 1.66 m/s landing into a 3.19 m/s hard impact.
+The game allows 2.5 m/s and checks stability for another three seconds.
+
+Use the [native setup](#lift-the-native-simulation) above, then run:
+
+```sh
+xvfb-run -a uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/unity/native.py --game rocket
+node scripts/unity/verify-browser.mjs "file://$PWD/.cache/unity/rocket/site/index.html"
+python3 scripts/native/survey.py .cache/unity/rocket
+```
+
+Open `.cache/unity/rocket/site/index.html` or [pair the build](scenes.md#build-and-recut)
+using `--cut .cache/unity/rocket coast 66`. The [recipe](../scripts/unity/rocket.json)
+pins the Linux Unity 6000.6.9f1 Mono release. It uses a named assembly and
+an Input System action instead of the older keyboard or axis readers.
+The [probe](../scripts/unity/Rocket.cs) supplies the held thrust button and
+reads the pose, fuel, thrust, guidance and landing evaluator. Unity runs
+the upper descent before capture. The translated frame loop, job worker,
+PhysX and assisted flight logic run in the browser for up to 825 ticks.
+
+This is a one-button landing cut with an original [WebGL offshore range](../scripts/unity/rocket.mjs).
+It omits the game's scenery, audio, menus, score tracking and other levels.
+The builder warms both landing outcomes, checks delayed and interrupted
+burns, and resumes the same stopped player on the CPU to verify one run.
+Fresh Unity processes can settle slightly differently after contact even
+with the same input. A desktop recording that crosses touchdown may therefore
+fail the studio's exact replay check. Rewind and save from the offline file
+to keep the same physics state.
+
 ## Pair two native Unity versions
 
 [Bowling 3D v1.0.0](https://github.com/for5en/unity-bowling-3d/releases/tag/v1.0.0)

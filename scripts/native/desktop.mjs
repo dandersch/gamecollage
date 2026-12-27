@@ -1,5 +1,5 @@
 import {finished, stride} from '../godot/step.mjs';
-import {fallen} from '../unity/native-step.mjs';
+import {ended} from '../unity/native-step.mjs';
 
 export async function digest(frames) {
   const bytes = await new Blob(frames).arrayBuffer();
@@ -8,7 +8,7 @@ export async function digest(frames) {
 
 // Both the recorder and a connected player receive observations, not
 // pixels or machine state. Validate a whole batch before displaying it.
-export async function desktopFrames({token, session, track, stage}, offset, keys, prefix) {
+export async function desktopFrames({token, session, track, stage, game}, offset, keys, prefix) {
   const response = await fetch(prefix ? '/resume' : '/step', {
     method:'POST', mode:'same-origin', headers:{'X-Recorder':token},
     body:new Uint32Array([session, track, offset, ...keys]), signal:AbortSignal.timeout(30000),
@@ -26,7 +26,7 @@ export async function desktopFrames({token, session, track, stage}, offset, keys
     const frame = words.subarray(cursor, cursor+n);
     frames.push(frame);
     cursor += n;
-    if (stage.actions ? finished(frame) : fallen(frame)) break;
+    if (stage.actions ? finished(frame) : ended(game, frame)) break;
   }
   if (cursor !== words.length) throw Error('Unexpected desktop frames');
   return frames;

@@ -25,6 +25,7 @@ public static partial class Probe {
     static readonly float[] cues = new float[32 * 3];
     static int used;
 
+#if !ROCKET
     [Serializable] class Stage {
         public float fov = eye.fieldOfView;
         public float ortho = eye.orthographic ? eye.orthographicSize : 0;
@@ -35,6 +36,7 @@ public static partial class Probe {
         public float[] durations = Array.ConvertAll(clips, c => c.length);
         public float[] frame = new float[Words];
     }
+#endif
 
     public static void Begin() {
         Time.captureFramerate = Mathf.RoundToInt(1 / Time.fixedDeltaTime);
@@ -44,6 +46,9 @@ public static partial class Probe {
         used = 0;
         reader = null;
         frame = 0;
+#if ROCKET
+        Flight();
+#endif
         new GameObject().AddComponent<Cut>();
     }
 
@@ -78,6 +83,11 @@ public static partial class Probe {
         if (shapes != null) Track(obj.GetComponent<Collider>());
     }
 
+    public static unsafe void SetAxes(float* io) {
+        h = io[0]; v = io[1];
+    }
+
+#if !ROCKET
     static void Discover() {
         eye = Camera.main;
         var controlled = reader.GetComponent<Collider>();
@@ -102,10 +112,6 @@ public static partial class Probe {
         shapes = new Collider[capacity];
         count = 0;
         foreach (var shape in all) Track(shape);
-    }
-
-    public static unsafe void SetAxes(float* io) {
-        h = io[0]; v = io[1];
     }
 
     static unsafe void Sample(Collider shape, float* p) {
@@ -137,6 +143,7 @@ public static partial class Probe {
         camera[7] = Time.frameCount - origin;
         camera[8] = fixedSteps; camera[9] = updates; camera[10] = lateSteps;
     }
+#endif
 
     // Prune leaves only. Keep Unity's ordering, repeated phases and the
     // native loopConditionFunction on the FixedUpdate group.
