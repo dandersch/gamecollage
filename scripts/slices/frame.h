@@ -98,6 +98,8 @@ static void check_pack(void) {
         integer(GL_PACK_ALIGNMENT) > 4 || integer(GL_PACK_SWAP_BYTES)) fail("unsupported pixel pack layout");
 }
 
+static void frame_target(GLenum target);
+
 static void frame_end(int x, int y, int w, int h) {
     if (capturing) {
         check_pack();
@@ -108,6 +110,9 @@ static void frame_end(int x, int y, int w, int h) {
             if (view[0] || view[1] || integer(GL_READ_FRAMEBUFFER_BINDING)) fail("expected full window viewport");
         }
         if (x || y) fail("expected full frame readback");
+        // A player can attach the finished texture to another FBO just
+        // for readback. Record that alias, never the comparison pixels.
+        if (integer(GL_READ_FRAMEBUFFER_BINDING)) frame_target(GL_READ_FRAMEBUFFER);
         size_t size = image_size(w, h, 1, 4);
         void *pixels = allocate(size);
         REAL(glReadPixels)(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
@@ -204,6 +209,14 @@ static void frame_texture(int unit, GLenum key) {
                 break;
             }
             int hdr = level(first, mip, GL_TEXTURE_RED_TYPE) == GL_FLOAT;
+            // glGetTexImage returns encoded bytes for sRGB storage. Keep
+            // the decode on the sampler side, including compressed inputs.
+            GLint encoding = GL_LINEAR;
+            GLint format = level(first, mip, GL_TEXTURE_INTERNAL_FORMAT);
+            if (version >= 43)
+                glGetInternalformativ(target, format, GL_COLOR_ENCODING, 1, &encoding);
+            else if (format == GL_SRGB8 || format == GL_SRGB8_ALPHA8)
+                encoding = GL_SRGB;
             int lum = (integer(GL_CONTEXT_PROFILE_MASK) & GL_CONTEXT_COMPATIBILITY_PROFILE_BIT) &&
                       level(first, mip, GL_TEXTURE_LUMINANCE_SIZE);
             if (level(first, mip, GL_TEXTURE_DEPTH_SIZE)) fail("depth input has no producing pass");
@@ -228,7 +241,7 @@ static void frame_texture(int unit, GLenum key) {
                     for (int c = 0; c < 4; c++) pixels[i+c] = rgba[swizzle[c]];
                 }
             }
-            fprintf(frames, "%s[%d,%d,%d,%d,", mip ? "," : "", w, h, d, hdr);
+            fprintf(frames, "%s[%d,%d,%d,%d,", mip ? "," : "", w, h, d, encoding == GL_SRGB ? 2 : hdr);
             blob(pixels, total);
             free(pixels);
             fputc(']', frames);
@@ -238,17 +251,19 @@ static void frame_texture(int unit, GLenum key) {
     fputs("]]\n", frames);
 }
 
-static void frame_target(void) {
-    GLint fbo = integer(GL_DRAW_FRAMEBUFFER_BINDING);
+static void frame_target(GLenum target) {
+    int read = target == GL_READ_FRAMEBUFFER;
+    GLint fbo = integer(read ? GL_READ_FRAMEBUFFER_BINDING : GL_DRAW_FRAMEBUFFER_BINDING);
     fprintf(frames, "[\"target\",%d", fbo);
     if (fbo) {
         GLenum points[] = {GL_COLOR_ATTACHMENT0, GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT};
-        if (integer(GL_DRAW_BUFFER1)) fail("multiple color outputs");
+        if (read && integer(GL_READ_BUFFER) != GL_COLOR_ATTACHMENT0) fail("unsupported read attachment");
+        if (!read && integer(GL_DRAW_BUFFER1)) fail("multiple color outputs");
         for (int i = 0; i < 3; i++) {
             GLint kind, name, w, h, format, samples = 0;
-            glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, points[i], GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &kind);
+            glGetFramebufferAttachmentParameteriv(target, points[i], GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &kind);
             if (kind == GL_NONE) continue;
-            glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, points[i], GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
+            glGetFramebufferAttachmentParameteriv(target, points[i], GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
             if (kind == GL_TEXTURE) {
                 int saved = integer(GL_TEXTURE_BINDING_2D);
                 glBindTexture(GL_TEXTURE_2D, name);
@@ -273,7 +288,7 @@ static void frame_target(void) {
 }
 
 static void frame_state(void) {
-    frame_target();
+    frame_target(GL_DRAW_FRAMEBUFFER);
     fputs("[\"state\"", frames);
     field(GL_VIEWPORT, 4); field(GL_SCISSOR_BOX, 4); field(GL_COLOR_WRITEMASK, 4);
     field(GL_DEPTH_RANGE, 2);

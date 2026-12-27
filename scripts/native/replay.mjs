@@ -2,6 +2,7 @@
 // are resolved in order: the same desktop name can acquire new contents.
 export function replay(gl, frame, blobs, linkProgram, batches = new Map()) {
   gl.getExtension('EXT_color_buffer_float');
+  const snorm = gl.getExtension('EXT_render_snorm');
   const ops = [], draws = [], cleanup = [];
   const textures = new Map(), samplers = new Map(), buffers = new Map(), programs = new Map();
   const attachments = new Map(), targets = new Map([[0, { id: 0, fbo: null }]]);
@@ -25,8 +26,9 @@ export function replay(gl, frame, blobs, linkProgram, batches = new Map()) {
   }
   // Large transforms can push both ends of a triangle far outside the
   // frustum. Only consider feedback for those draws, not every mesh.
+  const oversized = values => Object.values(values).some(v => v.length === 16 && v.some(x => Math.abs(x) >= 32768));
   const large = new Set(frame.commands.filter(c => c[0] === 'draw' && c[1] && c[2] === gl.TRIANGLES &&
-    c[4] === 1 && Object.values(c[7]).some(v => v.length === 16 && v.some(x => Math.abs(x) >= 32768))));
+    c[4] === 1 && oversized(c[7])));
   function shader(stages, inputs, feedback) {
     const handle = own('Program', linkProgram(gl, stages, inputs, feedback));
     const uniforms = [];
@@ -47,7 +49,10 @@ export function replay(gl, frame, blobs, linkProgram, batches = new Map()) {
   function program(id, sources, inputs) {
     const stages = sources?.map(([type, index]) => {
       const source = new TextDecoder().decode(blobs[index])
-        .replace(/^\s*#version (?:150|330)(?: core)?\s*$/m, '')
+        .replace(/^\s*#version (?:150|330|450)(?: core)?\s*$/m, '')
+        // Select the generated std140 path without explicit uniform
+        // locations. WebGL assigns them and the block bindings at link.
+        .replace(/^#define UNITY_SUPPORTS_UNIFORM_LOCATION 1$/m, '#define UNITY_SUPPORTS_UNIFORM_LOCATION 0')
         .replace(/^\s*#extension GL_ARB_(?:explicit_attrib_location|shader_bit_encoding)\s*:.*$/gm, '');
       return [type, `precision highp sampler3D;\nprecision highp sampler2DShadow;\n${source}`];
     });
@@ -78,9 +83,11 @@ export function replay(gl, frame, blobs, linkProgram, batches = new Map()) {
       textures.set(id, image);
       gl.bindTexture(target, image);
       gl.texParameteri(target, gl.TEXTURE_MAX_LEVEL, levels.length - 1);
-      levels.forEach(([w, h, d, hdr, index], mip) => {
+      levels.forEach(([w, h, d, storage, index], mip) => {
+        const hdr = storage === 1;
         const pixels = hdr ? new Uint16Array(blobs[index].buffer) : blobs[index];
-        const format = hdr ? gl.RGBA16F : gl.RGBA8, type = hdr ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
+        const format = hdr ? gl.RGBA16F : storage === 2 ? gl.SRGB8_ALPHA8 : gl.RGBA8;
+        const type = hdr ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
         if (target === gl.TEXTURE_3D) gl.texImage3D(target, mip, format, w, h, d, 0, gl.RGBA, type, pixels);
         else if (target === gl.TEXTURE_CUBE_MAP) {
           for (let i = 0; i < 6; i++) gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + i, mip, format,
@@ -106,6 +113,9 @@ export function replay(gl, frame, blobs, linkProgram, batches = new Map()) {
   function surface(format, w, h) {
     const image = own('Texture');
     gl.bindTexture(tex, image);
+    // Keep negative components in signed normal buffers, even where
+    // signed normalized textures are sampleable but not renderable.
+    if (format === gl.RGBA8_SNORM && !snorm) format = gl.RGBA16F;
     gl.texStorage2D(tex, 1, format, w, h);
     gl.texParameteri(tex, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(tex, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -282,7 +292,9 @@ export function replay(gl, frame, blobs, linkProgram, batches = new Map()) {
         else gl.vertexAttrib4f(i, 0, 0, 0, 1);
       }
       for (const [i, v] of constants) gl.vertexAttrib4fv(i, v);
-      if (needsClip && p.layout && (batch || clipped === undefined)) clipped = clip(p, indices, count, scratch);
+      if (needsClip && p.layout && (batch || clipped === undefined)) {
+        clipped = (!batch || oversized(values)) && clip(p, indices, count, scratch);
+      }
       if (clipped) {
         bind(p.relay, values);
         gl.bindVertexArray(clipped.vao);
@@ -340,13 +352,19 @@ export function replay(gl, frame, blobs, linkProgram, batches = new Map()) {
     }
     preview ??= own('Program', linkProgram(gl, [[gl.VERTEX_SHADER, `out vec2 uv;
       void main(){ uv = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(uv*2.-1.,0.,1.); }`],
-    [gl.FRAGMENT_SHADER, `in vec2 uv; uniform highp sampler2D image; uniform bool depth; out vec4 result;
-      void main(){ vec4 c = texture(image, uv); result = depth ? vec4(vec3(pow(1.-c.r,0.25)),1.) : c; }`]]));
+    [gl.FRAGMENT_SHADER, `in vec2 uv; uniform highp sampler2D image; uniform bool depth, srgb; out vec4 result;
+      void main(){
+        vec4 c = texture(image, uv);
+        if (srgb) c.rgb = mix(1.055 * pow(c.rgb, vec3(1./2.4)) - .055, 12.92 * c.rgb,
+                              lessThanEqual(c.rgb, vec3(.0031308)));
+        result = depth ? vec4(vec3(pow(1.-c.r,0.25)),1.) : c;
+      }`]]));
     gl.bindVertexArray(null);
     gl.useProgram(preview);
     gl.bindSampler(0, null);
     gl.bindTexture(tex, pass.image);
     gl.uniform1i(gl.getUniformLocation(preview, 'depth'), depth);
+    gl.uniform1i(gl.getUniformLocation(preview, 'srgb'), format === gl.SRGB8_ALPHA8);
     gl.viewport(0, 0, width, height);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     // An ANGLE-only sampler defaults to unit zero. Leaving the preview
