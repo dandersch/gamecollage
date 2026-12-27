@@ -709,6 +709,8 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
             if 'layout' in stage:
                 shots = movement_seeds(ticks, stage['button'])
             else:
+                if port:
+                    raise ValueError('Live repair requires movement controls, not fixed memory bindings')
                 shots = steering_seeds(ticks, ticks//3, ticks//20, list(product((0, ticks//6, ticks//2), (1, 3, 6))))
         entry = [int(v, 16) for v in (root / 'entry').read_text().split()]
         worker = parked_worker(p.pid, 'Job.worker 0')
@@ -726,20 +728,17 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
             (out / 'stage.json').write_text(json.dumps(stage))
         if port:
             from trainer import serve
+            # A discovered player uses the seed responses to identify its
+            # controlled body while bundling the first playable version.
+            (out / 'references.json').write_text(json.dumps(references))
             bundle(out, game, pair, gpu)
-            check = SRC / 'native-check.mjs'
-            ticks = len(demo) if demo else spec.get('ticks', TICKS)
             with open(f'/proc/{p.pid}/mem', 'rb') as mem:
-                def expand(prefix):
-                    command = ['node', check, out / 'step.wasm', name]
-                    if not json.loads(subprocess.check_output(command, input=json.dumps([prefix]).encode())):
-                        return None
-                    route = prefix.ljust(ticks, '0')
+                def expand(keys):
+                    route = buttons(keys)
                     pages, reads, sizes, states, _ = train(mem.fileno(), entry, worker, route, words, name)
                     return pages, reads, sizes, dict(keys=route[:len(states)], states=states)
 
-                keys = b'04' if game == 'rocket' else bytes(range(48, 52 if shots else 64))
-                serve(port, out, name, ticks, keys, trace, references, check, expand)
+                serve(port, out, trace, references, SRC / 'native-check.mjs', expand)
         if shots or demo:
             control = references['clip' if demo else 'delay-32' if game == 'rocket' else 'turn' if 'turn' in shots else 'right-counter']
             (root / 'axes.bin').write_bytes(b''.join(axes(control['keys'])))
@@ -943,8 +942,8 @@ if __name__ == '__main__':
     if args.discover is not None:
         if not re.fullmatch('[0-9a-f]{64}', args.discover) or not args.source or not args.source.is_dir():
             parser.error('--discover requires the trusted installation SHA256 and --source DIRECTORY')
-        if args.pair or args.gpu == 'memory' or args.serve:
-            parser.error('--discover needs an offline cut; pair it with scripts/scene.py')
+        if args.pair or args.gpu == 'memory':
+            parser.error('--discover chooses its own pose mode; pair it with scripts/scene.py')
         game = 'unity-' + args.discover
     elif args.gpu and (game != 'bowling' or args.gpu == 'measure'):
         parser.error('--gpu requires Bowling or discovery; --measure requires discovery; --memory-poses requires Bowling')

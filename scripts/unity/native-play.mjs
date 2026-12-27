@@ -333,8 +333,7 @@ export async function play(data, load, save) {
         const history = snapshot.inputs.concat(frames.slice(1).map(f => f.mask));
         const response = await fetch('/repair', {
           method:'POST', mode:'same-origin', headers:{'X-Checkpoint':trainer.content},
-          body:game === 'blaster' || game.startsWith('world-') ? new Uint32Array(history.concat(mask)) :
-            history.concat(mask).map(k => String.fromCharCode(48+k)).join(''),
+          body:new Uint32Array(history.concat(mask)),
           signal:AbortSignal.timeout(120000),
         });
         if (!response.ok) throw Error(`Trainer returned ${response.status}`);

@@ -5,30 +5,31 @@ import {execFileSync} from 'node:child_process';
 import {readFileSync, rmSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {start as unity} from '../unity/native-step.mjs';
-import {start as godot, lost} from '../godot/step.mjs';
+import {start as unity, ended} from '../unity/native-step.mjs';
+import {start as godot, finished} from '../godot/step.mjs';
 
 const dir = process.argv[3] ? resolve(process.argv[3]) : fileURLToPath(new URL('../../.cache/unity/bowling-live/', import.meta.url));
 const saved = join(dir, `verify-${process.pid}.html`);
 const read = name => JSON.parse(readFileSync(join(dir, name)));
 const module = new WebAssembly.Module(readFileSync(join(dir, 'step.wasm')));
 const {game, stage, ticks, snapshot} = read('cut.json');
-const arena = game === 'squash';
-const pause = arena ? 'KeyP' : 'Space';
+const pause = stage.actions || stage.layout || game === 'rocket' ? 'KeyP' : 'Space';
+const codes = game === 'squash' ? ['KeyA','KeyD'] : ['KeyD','KeyA','KeyW','KeyS','Space'];
+const turns = stage.layout || stage.slots !== undefined ? [5,6,4,stage.button ? 25 : 9,8,0] : [1,2];
 const browser = (...args) => execFileSync('agent-browser', ['--session', `repair-${process.pid}`, ...args],
   {encoding:'utf8', timeout:130000, maxBuffer:4 << 20});
 const evaluate = code => JSON.parse(browser('eval', code));
 
 function findMiss() {
   for (let tap = 1; tap < Math.min(100, ticks); tap++) {
-    const keys = Array.from({length:ticks}, (_, i) => arena ?
-      (Math.floor(i/tap) % 2 ? 1 : 2) : +(i === tap));
-    const advance = arena ? godot(module) : unity(module, stage.frame.length);
+    const keys = Array.from({length:ticks}, (_, i) => game === 'rocket' ? (i < tap ? 0 : 4) :
+      stage.actions || stage.layout ? turns[Math.floor(i/tap) % turns.length] : +(i === tap));
+    const advance = stage.actions ? godot(module) : unity(module, stage.frame.length);
     let tick = 0;
     try {
       for (const key of keys) {
         const frame = advance(key);
-        if (arena && lost(frame)) break;
+        if (stage.actions ? finished(frame) : ended(game, frame)) break;
         tick++;
       }
     } catch (error) {
@@ -49,8 +50,9 @@ try {
     const send = async (body, id = token) => (await fetch('/repair', {
       method:'POST', headers:{'X-Checkpoint':id}, body,
     })).status;
-    return [await send('0','stale'), await send('${arena ? 'P' : '4'}'), await send('0'.repeat(${ticks+1}))];
-  })()`), [403,400,400]);
+    return [await send('0','stale'), await send('0'), await send(new Uint32Array([128])),
+      await send(new Uint32Array(${ticks+1}))];
+  })()`), [403,400,400,400]);
   // Drive the actual key handler and pause while the failed tick is in flight.
   const before = evaluate(`(() => {
     const event = (type, code) => window.dispatchEvent(new KeyboardEvent(type, {code}));
@@ -59,10 +61,11 @@ try {
     try {
       event('keydown','${pause}');
       for (const [i, key] of ${JSON.stringify(keys)}.entries()) {
-        const code = key === 2 ? 'KeyD' : '${arena ? 'KeyA' : 'KeyD'}';
-        if (key) event('keydown',code);
+        const pressed = ${JSON.stringify(codes)}.filter((_, bit) => key & (1 << bit));
+        for (const code of pressed) event('keydown',code);
         time = (i+1)*${1000*snapshot.dt} + .1;
-        event('keyup',code);
+        if (!pressed.length) event('keyup','KeyD');
+        for (const code of pressed) event('keyup',code);
       }
       event('keydown','${pause}');
       return [sceneState.tick, sceneState.repairing, document.querySelector('#save').disabled];
@@ -74,7 +77,8 @@ try {
   assert.equal(after.tick, tick+1);
   assert.equal(after.running, false);
   const ref = Object.values(read('references.json')).at(-1);
-  assert.deepEqual(ref.keys.slice(0, keys.length), arena ? keys : keys.join(''));
+  const masks = stage.actions ? ref.keys : Array.from(ref.keys, k => k.charCodeAt(0)-48);
+  assert.deepEqual(masks.slice(0, keys.length), keys);
   // A missing collision path can be the terminal frame. Back up so the
   // offline copy has to execute the new code, not just restore its result.
   const offset = Math.max(0, tick - 30);
@@ -96,8 +100,8 @@ try {
   assert.equal(evaluate('!!document.querySelector("meta[name=trainer]")'), false);
   const rows = evaluate(`(() => {
     const game = openCut(), rows = [];
-    for (const key of ${JSON.stringify(ref.keys.slice(offset))}) {
-      const f = game.step(+key).subarray(${arena ? 0 : 2});
+    for (const key of ${JSON.stringify(masks.slice(offset))}) {
+      const f = game.step(key).subarray(${stage.actions ? 0 : 2});
       rows.push([...new Uint32Array(f.buffer, f.byteOffset, f.length)]);
     }
     return rows;

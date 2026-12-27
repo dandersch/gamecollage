@@ -10,9 +10,13 @@ import time
 import traceback
 
 from player import pack_native
+from survey import probe
+import window
 
 
-def serve(port, out, name, ticks, buttons, trace, references, check, expand):
+def serve(port, out, trace, references, check, expand):
+    cut = json.loads((out / 'cut.json').read_bytes())
+    name, ticks = cut['game'], cut['ticks']
     token = secrets.token_urlsafe(24)
     tag = f'<meta name="trainer" content="{token}" data-game="{name}">'
     lock = Lock()
@@ -28,10 +32,11 @@ def serve(port, out, name, ticks, buttons, trace, references, check, expand):
         # Another tab may have repaired this path already. Never take an
         # address, instruction, memory patch or filesystem path from a page.
         start = time.monotonic()
-        result = expand(prefix)
-        if result is None:
+        if not probe(check, [prefix], wasm=wasm)[2]:
             return packed
-        pages, reads, sizes, reference = result
+        # Include immediate successors without tracing a whole recording
+        # in response to a single missed turn.
+        pages, reads, sizes, reference = expand((prefix + [0]*90)[:ticks])
         if len(reference['states']) < len(prefix):
             raise ValueError('Trace terminated before the requested input')
         # Decode into new dictionaries. A compiler failure or a different
@@ -78,25 +83,23 @@ def serve(port, out, name, ticks, buttons, trace, references, check, expand):
         def do_POST(self):
             if self.path != '/repair' or self.headers.get('X-Checkpoint') != token:
                 return self.send_error(403)
-            # Pointer cuts send seven buttons and two signed 12-bit
-            # deltas per tick. No field addresses guest memory directly.
-            width = 4 if buttons is None else 1
+            # The studio and trainer accept the same bounded input words.
+            # No field addresses guest memory directly.
             length = self.headers.get('Content-Length', '')
             if self.headers.get('Transfer-Encoding') or not length.isascii() or not length.isdigit() or \
-                    len(length) > 4 or not 0 < int(length) <= ticks*width or int(length) % width:
+                    len(length) > 5 or not 0 < int(length) <= ticks*4 or int(length) % 4:
                 return self.send_error(400)
             self.connection.settimeout(10)
             prefix = self.rfile.read(int(length))
             if len(prefix) != int(length):
                 return self.send_error(400)
-            if width == 4:
-                if any(b & 128 for b in prefix[::4]):
-                    return self.send_error(400)
-                keys = list(struct.unpack(f'<{len(prefix)//4}I', prefix))
-            else:
-                if prefix.translate(None, buttons):
-                    return self.send_error(400)
-                keys = prefix.decode()
+            keys = list(struct.unpack(f'<{len(prefix)//4}I', prefix))
+            try:
+                window.validate(name, keys)
+            except ValueError:
+                return self.send_error(400)
+            if cut['stage'].get('button') is False and any(k & 16 for k in keys):
+                return self.send_error(400)
             if not lock.acquire(blocking=False):
                 return self.send_error(409)
             try:

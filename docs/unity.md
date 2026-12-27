@@ -584,11 +584,17 @@ browser through that tick, saves and checks the remaining frames offline.
 Omit `--game bowling` to train Don't Fall. With `--pair` only the selected
 game has a live checkpoint. Use one trainer per game, on a trusted machine.
 
+For a discovered movement game, add `--serve 8080 --on-demand` to the
+`--discover` command, including `--window` and `--gpu` or `--measure` if
+desired. Pass the build directory as the second argument to
+`verify-repair.mjs`. It searches for an uncovered combination of movement
+and action inputs, then checks the repaired frames in an offline download.
+
 On a missing address the browser freezes the simulation and sends **only
 the button history through the failed tick** to the same origin. The
 [trainer](../scripts/native/trainer.py) checks the checkpoint token, input
 alphabet and length, reproduces the trap, then traces those inputs followed
-by coasting. It checks the replacement Wasm against the x86 observations
+by up to 90 neutral ticks. It checks the replacement Wasm against the x86 observations
 for the new route and every earlier reference before publishing. The page
 rebuilds both stacks from the start, including the interrupted tick, and
 continues without advancing the clock for the wait. Pausing or switching

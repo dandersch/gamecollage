@@ -214,20 +214,13 @@ def compile_cut(out, args):
         if args.serve:
             from trainer import serve
 
-            def expand(prefix):
-                keys = prefix if fps or generic else [ord(c)-48 for c in prefix]
-                if not probe(CHECK, [keys], wasm=wasm)[2]:
-                    return None
-                # Include the immediate successors of the missed branch,
-                # without charging a short input for a 30-second x86 run.
-                route = (keys + [0]*90)[:len(demo)]
+            def expand(route):
                 at, mark = window.fork(bookmarks, demo, route)
                 pages, reads, sizes, frames, _ = run(route, at, mark)
                 return pages, reads, sizes, reference(route, frames, references[control]['states'][:at])
 
             bundle(out, args.pair, demo)
-            serve(args.serve, out, stage['game'], len(demo), None if fps or generic else bytes(range(48, 80)),
-                  trace, references, CHECK, expand)
+            serve(args.serve, out, trace, references, CHECK, expand)
         else:
             fixtures = out / 'references.json'
             fixtures.write_text(json.dumps(references, separators=(',', ':')))
