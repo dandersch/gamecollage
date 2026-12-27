@@ -28,10 +28,9 @@ from lift import PAGE
 STACK, IO, STOP = 0x10000, 0x110000, 0x111000
 BLOCK_LIMIT = 5_000_000
 SYS_FUTEX, WAIT_PRIVATE, WAKE_PRIVATE = 202, 128, 129
-# Full four-term register dot products. Unicorn 2.1.4 sums the four
-# products left to right. SSE4.1 (and the generated Wasm) adds two pairs.
-# Even a one-ulp difference here changes subsequent rigid body contacts.
-DOT = re.compile(rb'\x66[\x40-\x4f]?\x0f\x3a\x40[\xc0-\xff][\xf0-\xff]')
+# Register forms where Unicorn 2.1.4 differs from the desktop CPU: it
+# reduces dot products left to right and uses exact division for RCPPS.
+SIMD = re.compile(rb'\x66[\x40-\x4f]?\x0f\x3a\x40[\xc0-\xff][\xf0-\xff]|[\x40-\x4f]?\x0f\x53[\xc0-\xff]')
 # Both threads suspend inside the same libc syscall() wrapper. It compares
 # RAX and returns; the caller only expects the System V nonvolatile state.
 SAVED = dict(r3=UC_X86_REG_RBX, r4=UC_X86_REG_RSP, r5=UC_X86_REG_RBP, r12=UC_X86_REG_R12,
@@ -83,17 +82,38 @@ def coverage():
         return ctypes.CDLL(str(lib))
 
 
-def dot(cpu, addr, size, decoded):
+def reciprocal(bits):
+    # Intel RCPPS indexes the top 11 fraction bits. At the center of
+    # bin i the normalized input is (4097 + 2*i)/4096. Round its inverse
+    # to units of 1/8192 before rescaling. Rounding via float32 first
+    # gives the wrong answer for e.g. 0x3ffc0000.
+    sign, exp = bits & 0x80000000, (bits >> 23) & 255
+    if not exp:
+        return sign | 0x7f800000
+    if exp == 255 and bits & 0x7fffff:
+        return bits | 0x400000
+    if exp >= 253:
+        return sign
+    divisor = 4097 + 2*((bits >> 12) & 2047)
+    rounded = ((1 << 25) + divisor//2) // divisor
+    return sign | (((252-exp) << 23) + (rounded << 11))
+
+
+def simd(cpu, addr, size, decoded):
     # A byte match in data or inside another instruction isn't enough.
     insn, original = decoded
     if size != insn.len or cpu.mem_read(addr, size) != original:
         return
     a, b = (UC_X86_REG_XMM0 + r - amd64.R.XMM0 for r in (insn.op0_register, insn.op1_register))
-    left, right = (struct.unpack('<4f', cpu.reg_read(r).to_bytes(16, 'little')) for r in (a, b))
-    f32 = ctypes.c_float
-    x, y, z, w = (f32(u*v).value for u, v in zip(left, right))
-    total = f32(f32(x+y).value + f32(z+w).value).value
-    result = struct.pack('<4f', *(total if insn.immediate8 & 1 << i else 0 for i in range(4)))
+    if insn.mnemonic == Mnemonic.RCPPS:
+        lanes = struct.unpack('<4I', cpu.reg_read(b).to_bytes(16, 'little'))
+        result = struct.pack('<4I', *map(reciprocal, lanes))
+    else:
+        left, right = (struct.unpack('<4f', cpu.reg_read(r).to_bytes(16, 'little')) for r in (a, b))
+        f32 = ctypes.c_float
+        x, y, z, w = (f32(u*v).value for u, v in zip(left, right))
+        total = f32(f32(x+y).value + f32(z+w).value).value
+        result = struct.pack('<4f', *(total if insn.immediate8 & 1 << i else 0 for i in range(4)))
     cpu.reg_write(a, int.from_bytes(result, 'little'))
     cpu.reg_write(UC_X86_REG_RIP, addr + size)
 
@@ -144,10 +164,10 @@ class Trace:
             # Decode and slice against the original checkpoint, even when
             # this branch starts with a page modified by the common prefix.
             cpu.mem_write(page, zlib.decompress(changes[page]) if page in changes else self.pages[page])
-            for match in DOT.finditer(self.pages[page]):
+            for match in SIMD.finditer(self.pages[page]):
                 pc = page + match.start()
                 insn = Decoder(64, match.group(), ip=pc).decode()
-                cpu.hook_add(unicorn.UC_HOOK_CODE, dot, (insn, match.group()), pc, pc)
+                cpu.hook_add(unicorn.UC_HOOK_CODE, simd, (insn, match.group()), pc, pc)
             return True
 
         records = {}

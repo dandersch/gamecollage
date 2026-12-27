@@ -164,6 +164,20 @@ def prelude(program, used, sparse=None):
           (br_if 0 (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
         (global.set $r0 (local.get $q)) (global.set $r2 (local.get $r)))'''
     if sparse:
+        # Match the Intel bin midpoint and integer rounding used by the
+        # tracer in sparse.reciprocal, including flush-to-zero and NaNs.
+        yield '''(func $rcp (param $x i32) (result i32) (local $sign i32) (local $exp i32) (local $d i32)
+            (local.set $sign (i32.and (local.get $x) (i32.const 0x80000000)))
+            (local.set $exp (i32.and (i32.shr_u (local.get $x) (i32.const 23)) (i32.const 255)))
+            (if (i32.eqz (local.get $exp)) (then (return (i32.or (local.get $sign) (i32.const 0x7f800000)))))
+            (if (i32.gt_u (i32.xor (local.get $x) (local.get $sign)) (i32.const 0x7f800000))
+              (then (return (i32.or (local.get $x) (i32.const 0x400000)))))
+            (if (i32.ge_u (local.get $exp) (i32.const 253)) (then (return (local.get $sign))))
+            (local.set $d (i32.or (i32.const 4097) (i32.and (i32.shr_u (local.get $x) (i32.const 11)) (i32.const 4094))))
+            (i32.or (local.get $sign) (i32.add
+              (i32.shl (i32.sub (i32.const 252) (local.get $exp)) (i32.const 23))
+              (i32.shl (i32.div_u (i32.add (i32.const 33554432) (i32.shr_u (local.get $d) (i32.const 1)))
+                (local.get $d)) (i32.const 11)))))'''
         # Truncating x/y and multiplying back can round away the remainder.
         # Reduce by binary multiples of the divisor, then restore the sign.
         yield '''(func $remainder (param $x f64) (param $y f64) (result f64) (local $r f64) (local $d f64)
@@ -584,6 +598,10 @@ def vector(p, i):
         result = f'(f64x2.sqrt {b})'
     elif op == M.ROUNDPD:
         result = round_sse(p, i, 'f64x2', b)
+    elif op == M.RCPPS and hasattr(p, 'mxcsr') and i.op1_kind == Kind.REGISTER:
+        result = ZERO
+        for lane in range(4):
+            result = f'(i32x4.replace_lane {lane} {result} (call $rcp (i32x4.extract_lane {lane} {b})))'
     elif op in (M.SQRTPS, M.RSQRTPS, M.RCPPS):
         result = b if op == M.RCPPS else f'(f32x4.sqrt {b})'
         if op != M.SQRTPS:

@@ -387,7 +387,8 @@ class CodeSliceTest(unittest.TestCase):
                 + bytes.fromhex('0f 80 21 7e 43 02 00 81 04 ff 17 90 77 08 0c 0d')
                 + struct.pack('<4f', float('nan'), 2**31, -2**32, float('inf'))
                 + struct.pack('<dI4x', -2.75, 0x5f80)
-                + struct.pack('<4f', 2**26, 1, -2**26, 1))
+                + struct.pack('<4f', 2**26, 1, -2**26, 1)
+                + struct.pack('<4I', 0x3f800000, 0xbffc0000, 0x80000001, 0x7e800000))
         cases = [
             'pinsrq $1, %rax, %xmm1', 'pinsrd $2, 20(%rdi), %xmm1',
             'pextrq $1, %xmm2, %rax; movq %rax, %xmm1', 'pextrd $2, %xmm2, %eax; movq %rax, %xmm1',
@@ -437,6 +438,7 @@ class CodeSliceTest(unittest.TestCase):
         # cancels to +0. Unicorn 2.1.4 instead reduces left-to-right to 1.
         asm += ('movaps 80(%rdi), %xmm9; movaps %xmm9, %xmm1; shufps $0x55, %xmm1, %xmm1; '
                 'dpps $0xff, %xmm9, %xmm1; movaps %xmm1, 80(%rdi)\n')
+        asm += 'movaps 96(%rdi), %xmm6; rcpps %xmm6, %xmm10; movaps %xmm10, 96(%rdi)\n'
         for n, case in enumerate(cases):
             asm += f'movaps (%rdi), %xmm1; mov 16(%rdi), %rax; {case}; movaps %xmm1, {len(data)+16*n}(%rdi)\n'
         with TemporaryDirectory() as folder:
@@ -456,6 +458,10 @@ class CodeSliceTest(unittest.TestCase):
             ''')
         self.assertEqual(expected[80:96], bytes(16))
         self.assertEqual(actual[80:96], bytes(16))
+        # Intel hardware: approximate 1, midpoint rounding, signed
+        # subnormal input and a reciprocal flushed to zero.
+        for output in (expected, actual):
+            self.assertEqual(struct.unpack_from('<4I', output, 96), (0x3f7ff000, 0xbf020000, 0xff800000, 0))
         for n, case in enumerate(cases):
             with self.subTest(case=case):
                 at = len(data) + 16*n
