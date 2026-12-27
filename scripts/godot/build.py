@@ -89,12 +89,6 @@ def compile_cut(out, args):
     references = {}
     bookmarks = {}
 
-    def fork(route):
-        # The bookmark contains both x86 stacks and dirty pages. Never
-        # reuse it past even a single input that differs from the demo.
-        at = max((n for n in bookmarks if len(route) >= n and route[:n] == demo[:n]), default=0)
-        return at, bookmarks.get(at)
-
     game = identify(args.source.read_bytes(), args.trust_pck) if args.source else 'squash'
     generic = game.startswith('world-')
     lead = []
@@ -147,7 +141,7 @@ def compile_cut(out, args):
             for iteration in range(16):
                 jobs = {}
                 for name, route in pending.items():
-                    at, mark = fork(route)
+                    at, mark = window.fork(bookmarks, demo, route)
                     save = range(90, len(demo), 90) if name == control else ()
                     jobs[pool.submit(run, route, at, mark, save)] = name, at
                 for job in as_completed(jobs):
@@ -224,7 +218,7 @@ def compile_cut(out, args):
                 # Include the immediate successors of the missed branch,
                 # without charging a short input for a 30-second x86 run.
                 route = (keys + [0]*90)[:len(demo)]
-                at, mark = fork(route)
+                at, mark = window.fork(bookmarks, demo, route)
                 pages, reads, sizes, frames, _ = run(route, at, mark)
                 return pages, reads, sizes, reference(route, frames, references[control]['states'][:at])
 

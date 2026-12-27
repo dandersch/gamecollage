@@ -41,12 +41,22 @@ def preroll(root, count):
         yield data[at:at+4096]
 
 
-def branches(game, demo, quick=False):
+def fork(bookmarks, demo, route):
+    # The bookmark includes both x86 stacks and dirty pages. Never reuse
+    # it past even a single input that differs from the demonstrated run.
+    at = max((n for n in bookmarks if len(route) >= n and route[:n] == demo[:n]), default=0)
+    return at, bookmarks.get(at)
+
+
+def branches(game, demo, quick=False, *, action=True):
     # Probe from the new checkpoint, including switches partway through
     # the clip. Do not carry over opening-only probes or training states.
     buttons = {'bowling': [0, 1, 2], 'rocket': [0, 4]}.get(game, [0, 1, 2, 4, 5, 6, 8, 9, 10])
-    if game not in ('native', 'bowling', 'rocket'):
-        buttons.extend([16, 17, 18, 20, 24])
+    if action and game not in ('native', 'bowling', 'rocket'):
+        if game.startswith('unity-'):
+            buttons += [k | 16 for k in buttons]
+        else:
+            buttons.extend([16, 17, 18, 20, 24])
     if game == 'blaster':
         buttons.extend([32, 36, 48, 64, 96])
     elif game.startswith('world-'):
@@ -57,13 +67,16 @@ def branches(game, demo, quick=False):
         seeds[f'hold-{key}'] = [key] * min(90, ticks)
     checks = []
     for at in range(0, ticks, 90 if quick else 30):
+        # A change can matter long after releasing the key. Include the
+        # end of short clips even when taking over from the very start.
+        span = min(120 if quick else 300, ticks-at)
         for key in buttons:
-            checks.append(demo[:at] + [key] * min(120, ticks-at))
-            checks.append(demo[:at] + [key] + demo[at+1:at+121])
+            checks.append(demo[:at] + [key] * span)
+            checks.append(demo[:at] + [key] + demo[at+1:at+span])
     rng = random.Random(135)
     for i in range(24 if quick else 192):
         keys = demo[:rng.randrange(ticks)] if i % 2 else []
-        end = min(ticks, len(keys) + 180)
+        end = min(ticks, len(keys) + (180 if quick else 300))
         while len(keys) < end:
             key = rng.choice(buttons)
             if (game == 'blaster' or game.startswith('world-')) and i % 3:

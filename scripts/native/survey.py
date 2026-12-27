@@ -9,7 +9,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 
-def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None):
+def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=()):
     # Keep even the instrumented build away from the site directory. Only
     # the authoring checks see full pages, never a browser or a download.
     with TemporaryDirectory() as tmp:
@@ -23,7 +23,7 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None):
         count = min(len(routes), workers)
 
         def run(i):
-            command = ['node', check, wasm, 'probe']
+            command = ['node', check, wasm, 'probe', *setup]
             if trace is not None:
                 command.extend([root / 'image', root / str(i)])
             cases = routes[i::count]
@@ -86,9 +86,11 @@ if __name__ == '__main__':
                 key |= (rng.randint(-28, 28) & 4095) << 8 | (rng.randint(-13, 13) & 4095) << 20
             if jump and rng.random() < .35:
                 key |= 16
+            if stage.get('button') and rng.random() < .5:
+                key |= 16
             # Movement, aim and fire can be held. Jump and swap are taps.
             keys.append(key)
-            keys.extend([key & ~(16 | 64)] * rng.randint(4, 40))
+            keys.extend([key if stage.get('button') else key & ~(16 | 64)] * rng.randint(4, 40))
         if not at:
             openings.append(len(routes))
         routes.append(keys[:end])
