@@ -56,6 +56,40 @@ export function replay(gl, frame, blobs, linkProgram, batches = new Map()) {
         .replace(/^\s*#extension GL_ARB_(?:explicit_attrib_location|shader_bit_encoding)\s*:.*$/gm, '');
       return [type, `precision highp sampler3D;\nprecision highp sampler2DShadow;\n${source}`];
     });
+    // WebGL has no geometry stage. For a straight-line triangle ->
+    // triangle strip with one position input, give each invocation all
+    // three corners and return at the corresponding EmitVertex. Both
+    // shaders still run on live uniforms, including the camera.
+    const geometry = stages?.find(([type]) => type === 0x8dd9);
+    if (geometry) {
+      const vertex = stages.find(([type]) => type === gl.VERTEX_SHADER);
+      const fragment = stages.find(([type]) => type === gl.FRAGMENT_SHADER);
+      const [input] = Object.keys(inputs);
+      const varying = vertex[1].match(/layout\s*\(location\s*=\s*0\)\s*out\s+vec4\s+(\w+);/)?.[1];
+      const gs = geometry[1];
+      if (Object.keys(inputs).length !== 1 || !varying || !gs.includes('layout(triangles) in;') ||
+          /\bgl_(?:VertexID|InstanceID|PrimitiveIDIn)\b/.test(vertex[1] + gs) ||
+          !gs.includes('layout(triangle_strip) out;') || !gs.includes('layout(max_vertices = 3) out;') ||
+          /\b(?:if|for|while|EndPrimitive)\s*\(/.test(gs) || gs.match(/EmitVertex\(\);/g)?.length !== 3)
+        throw Error('Unsupported geometry shader topology');
+      const vs = vertex[1].replace(/\bin\s+vec4\s+\w+;/, '')
+        .replace(/layout\s*\(location\s*=\s*0\)\s*out\s+vec4\s+\w+;/, '')
+        .replace(/\bgl_Position\b/g, 'gcPosition').replace(/\bu_xlat/g, 'gcTmp')
+        .replace('void main()', `void gcVertex(vec4 ${input}, out vec4 gcPosition, out vec4 ${varying})`);
+      const corners = ['gcA', 'gcB', 'gcC'];
+      const location = /layout\s*\(location\s*=\s*\d+\)\s*/g;
+      let index = 0;
+      vertex[1] = `${vs}\nin vec4 ${corners.join(', ')};\nin float gcCorner;\nvec4 gcClip[3];\n` + gs
+        .replace(/^layout\((?:triangles|triangle_strip|max_vertices = 3)\) (?:in|out);$/gm, '')
+        .replace(location, '').replace(/\bin\s+vec4\s+(\w+)\s*\[3\];/, 'vec4 $1[3];')
+        .replace(/gl_in\[(\d)\]\.gl_Position/g, 'gcClip[$1]')
+        .replace(/void main\(\)\s*\{/, 'void main(){\n' + corners.map((v,i) =>
+          `gcVertex(${v}, gcClip[${i}], ${varying}[${i}]);`).join('\n'))
+        .replace(/EmitVertex\(\);/g, () => `if (int(gcCorner) == ${index++}) return;`);
+      fragment[1] = fragment[1].replace(location, '');
+      stages.splice(stages.indexOf(geometry), 1);
+      inputs = {gcA:0, gcB:1, gcC:2, gcCorner:3};
+    }
     let layout;
     if (id && [...large].some(c => c[1] === id)) {
       const vertex = stages.find(([type]) => type === gl.VERTEX_SHADER)[1];
@@ -75,7 +109,7 @@ export function replay(gl, frame, blobs, linkProgram, batches = new Map()) {
       const uint = type === gl.UNSIGNED_INT || (type >= gl.UNSIGNED_INT_VEC2 && type <= gl.UNSIGNED_INT_VEC4);
       defaults.push([gl.getAttribLocation(p.handle, name), uint]);
     }
-    programs.set(id, { ...p, stages, layout, defaults });
+    programs.set(id, { ...p, stages, layout, defaults, geometry });
   }
   function texture(unit, id, target, params, levels) {
     if (levels.length) {
@@ -241,12 +275,41 @@ export function replay(gl, frame, blobs, linkProgram, batches = new Map()) {
     return { vao, count: output.length / stride };
   }
   function draw(command) {
-    const [, id, mode, count, instances, indices, attributes, captured, blocks = []] = command;
+    let [, id, mode, count, instances, indices, attributes, captured, blocks = []] = command;
     const batch = batches.get(command), needsClip = large.has(command);
     if (!id && !programs.has(0)) program(0);
     const p = programs.get(id);
     const vao = own('VertexArray'), constants = [];
     gl.bindVertexArray(vao);
+    if (p.geometry) {
+      const [[, size, type, , divisor, index]] = attributes;
+      if (mode !== gl.TRIANGLES || instances !== 1 || count % 3 || attributes.length !== 1 || type !== gl.FLOAT || divisor)
+        throw Error('Expected triangle positions for geometry shader');
+      const ids = indices === null ? null : new Uint32Array(blobs[indices].buffer);
+      const positions = new Float32Array(blobs[index].buffer);
+      // One instance per face. WebGL requires a non-instanced attribute,
+      // so use the three vertex numbers to select which corner to emit.
+      const expanded = new Float32Array(count * size);
+      for (let i = 0; i < count; ++i) {
+        const start = (ids ? ids[i] : i)*size;
+        expanded.set(positions.subarray(start, start+size), i*size);
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, own('Buffer'));
+      gl.bufferData(gl.ARRAY_BUFFER, expanded, gl.STATIC_DRAW);
+      for (let j = 0; j < 3; ++j) {
+        gl.enableVertexAttribArray(j);
+        gl.vertexAttribPointer(j, size, gl.FLOAT, false, 12*size, 4*j*size);
+        gl.vertexAttribDivisor(j, 1);
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, own('Buffer'));
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0,1,2]), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(3);
+      gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 0, 0);
+      instances = count / 3;
+      count = 3;
+      indices = null;
+      attributes = [];
+    }
     for (const [i, size, type, normalized, divisor, index, integral] of attributes) {
       if (Array.isArray(size)) constants.push([i, size]);
       else {
