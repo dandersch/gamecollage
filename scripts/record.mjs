@@ -21,12 +21,15 @@ export async function play(data) {
       job.hidden = !id;
       if (!id) return;
       const prefix = 'Frames ' + data.cuts.map((_, i) => `${ranges[2*i]}–${ranges[2*i+1]}`).join(' + ');
-      const download = job.querySelector('button');
+      const download = job.querySelector('#download');
+      const preview = job.querySelector('#preview');
+      preview.hidden = phase !== 'ready' || !data.train;
       download.hidden = phase !== 'ready';
       build.disabled = phase !== 'ready' && phase !== 'failed';
       const label = job.querySelector('span');
       if (phase === 'ready') {
         label.textContent = prefix + (data.paired || data.cuts.length > 1 ? ' · Both games' : ' · Playable clip');
+        preview.onclick = () => window.open('/preview/' + id, '_blank', 'noopener');
         download.onclick = async () => {
           const res = await fetch('/result/' + id, {mode:'same-origin', headers});
           if (!res.ok) return progress();
@@ -111,7 +114,7 @@ export async function play(data) {
           await progress();
         } catch {
           job.hidden = false;
-          job.querySelector('button').hidden = true;
+          for (const button of job.querySelectorAll('button')) button.hidden = true;
           job.querySelector('span').textContent = 'Could not start this build. Check the desktop recorder.';
           build.disabled = false;
         }

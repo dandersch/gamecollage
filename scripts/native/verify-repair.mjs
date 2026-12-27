@@ -45,13 +45,15 @@ const {tick, keys} = findMiss();
 try {
   browser('open', process.argv[2]);
   browser('set', 'viewport', '1024', '640', '2');
+  browser('wait', '--fn', '!!window.sceneState');
+  if (evaluate('sceneState.scene') !== game) browser('press', 'F1');
   browser('wait', '--fn', `window.sceneState?.scene === "${game}"`);
   assert.deepEqual(evaluate(`(async () => {
-    const token = document.querySelector('meta[name=trainer]').content;
+    const token = document.querySelector('meta[name=trainer][data-game="${game}"]').content;
     const send = async (body, id = token) => (await fetch('/repair', {
       method:'POST', headers:{'X-Checkpoint':id}, body,
     })).status;
-    return [await send('0','stale'), await send('0'), await send(new Uint32Array([128])),
+    return [await send(new Uint32Array([0]),'stale'), await send('0'), await send(new Uint32Array([128])),
       await send(new Uint32Array(${ticks+1}))];
   })()`), [403,400,400,400]);
   // Drive the actual key handler and pause while the failed tick is in flight.

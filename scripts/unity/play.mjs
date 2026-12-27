@@ -467,7 +467,7 @@ export async function mount(data, save, restore) {
       elapsed -= game.state.dt;
       if (result instanceof Promise) {
         const pending = game;
-        pending.repairing = document.querySelector('meta[name=trainer]')?.dataset.game === cut.game ? 'Rebuilding' : 'Recovering';
+        pending.repairing = document.querySelector(`meta[name=trainer][data-game="${cut.game}"]`) ? 'Rebuilding' : 'Recovering';
         pending.seconds = 0;
         const timer = setInterval(() => {
           ++pending.seconds;

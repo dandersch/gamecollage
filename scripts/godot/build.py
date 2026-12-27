@@ -224,7 +224,7 @@ def compile_cut(out, args):
 
             bundle(out, args, trace)
             serve(args.serve, out, trace, references, CHECK, expand)
-        if player is None:
+        if player is None or args.serve == 'studio':
             return  # Compared with the studio's live CPU recording above.
         cpu = reference(demo, desktop(player, demo))
         if cpu != references[control]:
@@ -276,6 +276,7 @@ if __name__ == '__main__':
     graphics.add_argument('--memory-poses', dest='gpu', action='store_const', const='memory',
                           help='bind GPU draws, visibility and a perspective camera to stripped simulation memory')
     parser.add_argument('--serve', type=int, metavar='PORT', help='keep the checkpoint for live repair on localhost')
+    parser.add_argument('--studio-trainer', dest='serve', action='store_const', const='studio', help=argparse.SUPPRESS)
     parser.add_argument('--on-demand', action='store_true', help='with --serve, start after the seed routes')
     args = parser.parse_args()
     if args.gpu and not args.source:

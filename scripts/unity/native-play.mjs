@@ -73,7 +73,6 @@ export function initialize(cut) {
 
 export async function play(data, load, save) {
   const modules = new Map();
-  const trainer = document.querySelector('meta[name=trainer]');
   const desktop = document.querySelector('meta[name=desktop]');
   for (const cut of [data].flat()) {
     const update = initialize(cut);
@@ -86,6 +85,7 @@ export async function play(data, load, save) {
   }
   await mount(data, save, ({game, stage, snapshot, ticks}, sound) => {
     const source = modules.get(game);
+    const trainer = document.querySelector(`meta[name=trainer][data-game="${game}"]`);
     const state = structuredClone(source.initial);
     state.tick = snapshot.tick;
     const prepare = source.saves.get(snapshot.delta);
@@ -381,7 +381,7 @@ export async function play(data, load, save) {
         if (frames) {
           // The pose may be a view into the failed guest's live memory.
           source.update(state, frames.at(-1).frame, stage);
-          return trainer?.dataset.game === game && snapshot.inputs ? repair(mask) : fallback(mask);
+          return trainer && snapshot.inputs ? repair(mask) : fallback(mask);
         }
         // Independent correctness checks must never adjust their input.
         state.over = 'This move reached an uncaptured path.';

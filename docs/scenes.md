@@ -73,6 +73,20 @@ second game, pass its build directory with `--pair` instead. Run under
 `xvfb-run -a` for Bowling 3D and RocketSlam. Their Unity 6 players need
 a display even in headless mode.
 
+Add `--train` to `--compile` to keep the last build open for playtesting.
+Choose **Play & train** and try alternate moves in either game. On a
+missing path, play pauses while the compiler resumes x86 at the last
+completed tick, traces your move and checks the new module against the
+old runs and the new branch. This can take tens of seconds. Failed
+repairs leave the previous module intact and use ordinary recovery.
+
+Return to the recorder and **Download HTML** to keep successful repairs
+from both games. The file works offline and contains no connection to the
+trainer. Only games built in this job can learn, not a `--pair` guest.
+Keep the studio running until you download: the next build or shutdown
+releases both compilers and their desktop snapshots. `--train --quick`
+skips the broad alternate-input sweep and starts with just the seed runs.
+
 Add `--gpu` to `studio.py --compile` or `scene.py` to bind intercepted
 graphics for both games. For example, with `libgl-dev` and `libegl-dev`
 installed, pair a Godot world with a [trusted Linux Mono game](unity.md#discover-a-unity-cut-without-a-recipe):

@@ -22,10 +22,61 @@ from godot import record as godot
 from native import window
 
 
-def compile_takes(takes, pair, progress, leases):
+def compiler_reply(build, progress=None):
+    for line in build.stdout:
+        if line.startswith('studio:'):
+            return line[7:].strip()
+        print(line, end='', flush=True)
+        if progress is None:
+            continue
+        if 'matched the original recording' in line or line.startswith('Checking '):
+            progress['phase'] = 'Checking alternate inputs'
+        elif 'routes need x86 expansion' in line or line.startswith('Retraining '):
+            progress['phase'] = 'Expanding coverage' if ', 0/' not in line else 'Verifying playback'
+        elif 'matched the resumed desktop' in line or 'Desktop continuation matched' in line:
+            progress['phase'] = 'Verifying playback'
+    if build.wait():
+        raise RuntimeError('Compilation failed')
+
+
+class Preview:
+    """Keep only the latest build's compilers and desktop images alive."""
+    def __init__(self):
+        self.resources = ExitStack()
+        self.workers = {}
+        self.page = None
+
+    def close(self):
+        self.workers.clear()
+        self.page = None
+        self.resources.close()
+
+    def play(self):
+        tags = ''.join(f'<meta name="trainer" content="{key}" data-game="{game}">'
+                       for key, (game, _) in self.workers.items())
+        return self.page.replace(b'<title>', tags.encode() + b'<title>', 1)
+
+    def repair(self, key, body):
+        game, build = self.workers[key]
+        build.stdin.write(body.hex() + '\n')
+        build.stdin.flush()
+        reply = compiler_reply(build)
+        if not reply or reply in ('400', '422'):
+            return int(reply or 502), None
+        # Publish one module without replacing the other game's repairs.
+        at = self.page.index(f'<script id="wasm-{game}"'.encode())
+        start = self.page.index(b'>', at) + 1
+        end = self.page.index(b'<', start)
+        packed = reply.encode()
+        self.page = self.page[:start] + packed + self.page[end:]
+        return 200, packed
+
+
+def compile_takes(takes, pair, progress, leases, preview=None):
     # The browser selects indices into this server's own recording. It
     # cannot supply a filename, package, command line or even a new input.
-    with leases, TemporaryDirectory(dir=CACHE) as tmp:
+    with leases:
+        tmp = leases.enter_context(TemporaryDirectory(dir=CACHE))
         roots = []
         for index, (command, take, image) in enumerate(takes):
             root = Path(tmp) / str(index)
@@ -38,28 +89,33 @@ def compile_takes(takes, pair, progress, leases):
                 private = root.with_suffix('.image')
                 private.write_text(json.dumps(image))
                 cmd.extend(['--studio-image', private])
-            with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, pass_fds=(image['fd'],) if image else ()) as build:
-                for line in build.stdout:
-                    print(line, end='', flush=True)
-                    if 'matched the original recording' in line or line.startswith('Checking '):
-                        progress['phase'] = 'Checking alternate inputs'
-                    elif 'routes need x86 expansion' in line or line.startswith('Retraining '):
-                        progress['phase'] = 'Expanding coverage' if ', 0/' not in line else 'Verifying playback'
-                    elif 'matched the resumed desktop' in line or 'Desktop continuation matched' in line:
-                        progress['phase'] = 'Verifying playback'
-                if build.wait():
-                    raise RuntimeError('Compilation failed')
+            if preview:
+                cmd.append('--studio-trainer')
+                if '--quick' in command:
+                    cmd.append('--on-demand')
+            build = leases.enter_context(subprocess.Popen(cmd, stdin=subprocess.PIPE if preview else None,
+                stdout=subprocess.PIPE, text=True, pass_fds=(image['fd'],) if image else ()))
+            reply = compiler_reply(build, progress)
+            if preview:
+                if reply != 'ready':
+                    raise RuntimeError('Trainer stopped before verification')
+                preview.workers[secrets.token_urlsafe(24)] = take['game'], build
         if pair:
             roots.append(pair)
-        if len(roots) == 1:
-            return (roots[0] / 'site/index.html').read_bytes()
-        progress['phase'] = 'Packing offline HTML'
-        cuts = [json.loads((root / 'cut.json').read_text()) for root in roots]
-        modules = {cut['game']: root / 'step.wasm' for cut, root in zip(cuts, roots)}
-        if len(modules) != len(cuts):
-            raise ValueError('Choose two distinct games')
-        package(Path(tmp), json.dumps(cuts), 'native-play.mjs', modules)
-        return (Path(tmp) / 'site/index.html').read_bytes()
+        root = roots[0]
+        if len(roots) > 1:
+            progress['phase'] = 'Packing offline HTML'
+            cuts = [json.loads((root / 'cut.json').read_text()) for root in roots]
+            modules = {cut['game']: root / 'step.wasm' for cut, root in zip(cuts, roots)}
+            if len(modules) != len(cuts):
+                raise ValueError('Choose two distinct games')
+            root = Path(tmp)
+            package(root, json.dumps(cuts), 'native-play.mjs', modules)
+        page = (root / 'site/index.html').read_bytes()
+        if preview:
+            preview.resources = leases.pop_all()
+            preview.page = page
+        return page
 
 
 def track(stack, source, args, index):
@@ -157,6 +213,9 @@ def record(stack, args, pool):
     lock = Lock()
     job = None
     progress = {}
+    preview = Preview() if args.train else None
+    if preview:
+        stack.callback(preview.close)
     with TemporaryDirectory(dir=CACHE) as tmp:
         if args.play:
             builds = [json.loads((root / 'cut.json').read_bytes()) for root in args.play]
@@ -169,7 +228,7 @@ def record(stack, args, pool):
             modules = {cut['game']: root / 'step.wasm' for cut, root in zip(cuts, args.play)}
             package(Path(tmp), json.dumps(builds), 'native-play.mjs', modules)
         else:
-            data = dict(cuts=cuts, token=token, compiler=args.compile, paired=bool(args.pair))
+            data = dict(cuts=cuts, token=token, compiler=args.compile, paired=bool(args.pair), train=args.train)
             package(Path(tmp), json.dumps(data), '../record.mjs', {})
         html = (Path(tmp) / 'site/index.html').read_bytes()
         if args.play:
@@ -194,6 +253,12 @@ def record(stack, args, pool):
         def do_GET(self):
             if self.path.split('?')[0] in ('/', '/index.html'):
                 return self.send('text/html; charset=utf-8', html)
+            if preview and self.path.startswith('/preview/'):
+                with lock:
+                    if not preview.page or self.path != '/preview/' + progress['id']:
+                        return self.send_error(404)
+                    body = preview.play()
+                return self.send('text/html; charset=utf-8', body)
             if not args.compile or self.headers.get('X-Recorder') != token:
                 return self.send_error(404)
             with lock:
@@ -205,7 +270,7 @@ def record(stack, args, pool):
                             report['phase'] = 'failed' if job.exception() else 'ready'
                     return self.send('application/json', json.dumps(report).encode())
                 if job and self.path == '/result/' + progress['id'] and job.done() and not job.exception():
-                    body = job.result()
+                    body = preview.page if preview else job.result()
                 else:
                     return self.send_error(404)
             self.send('application/octet-stream', body)
@@ -221,24 +286,41 @@ def record(stack, args, pool):
                     takes = [take(leases, session, *ranges[i*2:i*2+2]) for i, (_, _, take) in enumerate(tracks)]
                 except ValueError:
                     return self.send_error(409)
+                if preview:
+                    preview.close()
                 progress.update(id=secrets.token_hex(8), ranges=ranges, started=time.monotonic(),
                                 current=1, phase='Tracing desktop code')
-                job = pool.submit(compile_takes, takes, args.pair, progress, leases.pop_all())
+                job = pool.submit(compile_takes, takes, args.pair, progress, leases.pop_all(), preview)
             self.send('text/plain', b'Building')
 
         def do_POST(self):
-            if self.headers.get('X-Recorder') != token:
+            repair = self.path == '/repair' and preview is not None
+            if not repair and self.headers.get('X-Recorder') != token:
                 return self.send_error(403)
             resume = self.path == '/resume' and bool(args.play)
             length = self.headers.get('Content-Length', '')
-            limit = max(c['ticks'] for c in cuts) if resume else 12
+            limit = max(c['ticks'] for c in cuts) if resume or repair else 12
+            lower, upper = (4, 4*limit) if repair else (12, 12 + 4*limit)
             if (self.headers.get('Transfer-Encoding') or not length.isascii() or not length.isdigit() or
-                    len(length) > 5 or not 12 <= int(length) <= 12 + 4*limit or int(length) % 4):
+                    len(length) > 5 or not lower <= int(length) <= upper or int(length) % 4):
                 return self.send_error(400)
             self.connection.settimeout(10)
             body = self.rfile.read(int(length))
             if len(body) != int(length):
                 return self.send_error(400)
+            if repair:
+                key = self.headers.get('X-Checkpoint')
+                with lock:
+                    if not preview.page or key not in preview.workers:
+                        return self.send_error(403)
+                    try:
+                        status, packed = preview.repair(key, body)
+                    except (OSError, RuntimeError):
+                        traceback.print_exc()
+                        return self.send_error(502)
+                if status != 200:
+                    return self.send_error(status)
+                return self.send('text/plain', packed)
             session, index, offset, *keys = struct.unpack(f'<{len(body)//4}I', body)
             if self.path == '/compile' and args.compile:
                 return self.build(session, [index, offset, *keys])
@@ -289,6 +371,7 @@ def main():
     parser.add_argument('--play', action='append', type=Path, metavar='BUILD',
                         help='play an existing cut with desktop fallback; one build per source, in order')
     parser.add_argument('--compile', action='store_true', help='allow a local author to compile a recorded range')
+    parser.add_argument('--train', action='store_true', help='keep the latest build open for live repairs before download')
     parser.add_argument('--pair', type=Path, help='include this previously built cut in each download')
     parser.add_argument('--quick', action='store_true', help='use a smaller coverage corpus for development')
     args = parser.parse_args()
@@ -296,15 +379,15 @@ def main():
         args.source = [path.resolve() for path in args.source]
         if len(args.source) + bool(args.pair) > 2:
             parser.error('Choose at most two games, including --pair')
-    if (args.quick or args.pair) and not args.compile:
-        parser.error('--quick and --pair require --compile')
+    if (args.quick or args.pair or args.train) and not args.compile:
+        parser.error('--quick, --pair and --train require --compile')
     if args.gpu and not (args.compile and args.source):
         parser.error('--gpu requires --source and --compile')
     if args.unity_graphics and not (args.trust_unity and args.compile):
         parser.error('--unity-graphics requires --trust-unity and --compile')
     if args.play and (args.compile or len(args.play) != len(args.source or [None])):
         parser.error('Use one --play per source, without --compile')
-    with ThreadPoolExecutor(max_workers=1) as pool, ExitStack() as stack:
+    with ExitStack() as stack, ThreadPoolExecutor(max_workers=1) as pool:
         record(stack, args, pool)
 
 

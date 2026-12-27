@@ -5,6 +5,7 @@ import json
 import secrets
 import struct
 import subprocess
+import sys
 from threading import Lock
 import time
 import traceback
@@ -70,6 +71,32 @@ def serve(port, out, trace, references, check, expand):
         trace, packed = candidate, new
         return new
 
+    def inputs(prefix):
+        if not 0 < len(prefix) <= ticks * 4 or len(prefix) % 4:
+            raise ValueError('Invalid input length')
+        keys = list(struct.unpack(f'<{len(prefix)//4}I', prefix))
+        window.validate(name, keys)
+        if cut['stage'].get('button') is False and any(k & 16 for k in keys):
+            raise ValueError('No action button')
+        return keys
+
+    if port == 'studio':
+        # The studio owns the HTTP endpoint. Each compiler keeps its own
+        # stopped process and accepts only button words on a private pipe.
+        print('studio:ready', flush=True)
+        for line in sys.stdin:
+            try:
+                keys = inputs(bytes.fromhex(line))
+            except ValueError:
+                print('studio:400', flush=True)
+                continue
+            try:
+                print('studio:' + repair(keys), flush=True)
+            except Exception:
+                traceback.print_exc()
+                print('studio:422', flush=True)
+        return
+
     class Handler(BaseHTTPRequestHandler):
         def send(self, mime, body):
             self.send_response(200)
@@ -98,12 +125,9 @@ def serve(port, out, trace, references, check, expand):
             prefix = self.rfile.read(int(length))
             if len(prefix) != int(length):
                 return self.send_error(400)
-            keys = list(struct.unpack(f'<{len(prefix)//4}I', prefix))
             try:
-                window.validate(name, keys)
+                keys = inputs(prefix)
             except ValueError:
-                return self.send_error(400)
-            if cut['stage'].get('button') is False and any(k & 16 for k in keys):
                 return self.send_error(400)
             if not lock.acquire(blocking=False):
                 return self.send_error(409)

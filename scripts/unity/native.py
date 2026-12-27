@@ -218,7 +218,7 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
     failures = []
     # Only the parent opens its own stopped child's memory. Forked workers
     # inherit the read-only descriptor and pread individual faulted pages.
-    with open(fd if fd is not None else f'/proc/{pid}/mem', 'rb') as mem, ProcessPoolExecutor(
+    with open(fd if fd is not None else f'/proc/{pid}/mem', 'rb', closefd=fd is None) as mem, ProcessPoolExecutor(
             max_workers=6, mp_context=multiprocessing.get_context('fork')) as pool:
         run = partial(train, mem.fileno(), entry, worker, initial=initial)
         for _ in range(24):
@@ -677,6 +677,19 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
         lead, demo, observations = window.select(interval, name, routes)
         if not discover and len(lead) + len(demo) > spec.get('ticks', TICKS):
             raise ValueError('Selection exceeds the warmed Unity run')
+
+    def serve_cut(fd, initial=None):
+        from trainer import serve
+
+        def expand(keys, prefix, mark):
+            route = buttons(keys)
+            pages, reads, sizes, states, _ = train(fd, entry, worker, route, words, name, len(prefix), mark, initial=initial)
+            states = [row[2:] for row in prefix] + states
+            return pages, reads, sizes, dict(keys=route[:len(states)], states=states)
+
+        bundle(out, game, pair, gpu, trace)
+        serve(port, out, trace, references, SRC / 'native-check.mjs', expand)
+
     if frozen:
         stage = frozen['stage']
         words = len(stage['frame']) - 2
@@ -694,12 +707,14 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
             stage.update(lead=lead, ticks=len(demo))
             shots = movement_seeds(len(demo), stage['button'])
         (out / 'stage.json').write_text(json.dumps(stage))
-        _, references = lift(out, frozen['pid'], entry, worker, name, shots, words, origin=len(lead),
-                             demo=demo, quick=quick, fd=frozen['fd'], initial=initial, observations=observations)
+        trace, references = lift(out, frozen['pid'], entry, worker, name, shots, words, on_demand, len(lead),
+                                 demo, quick, fd=frozen['fd'], initial=initial, observations=observations)
         verify(out, references)
         if gpu or not discover:
             with prepared(out, game, source, gpu, lead=lead, demo=demo):
                 pass
+        if port:
+            serve_cut(frozen['fd'], initial)
         return
     log = out / 'unity.log'
     with checkpoint(out, game, source, lead, demo, gpu=gpu, extra_warmups=extra_warmups) as (p, root, cmd, env, words):
@@ -725,19 +740,13 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
                     raise ValueError(f'Expected the last safe ignition after {LAST_BURN} frames of coasting')
             (out / 'stage.json').write_text(json.dumps(stage))
         if port:
-            from trainer import serve
             # A discovered player uses the seed responses to identify its
             # controlled body while bundling the first playable version.
             verify(out, references)
-            bundle(out, game, pair, gpu, trace)
             with open(f'/proc/{p.pid}/mem', 'rb') as mem:
-                def expand(keys, prefix, mark):
-                    route = buttons(keys)
-                    pages, reads, sizes, states, _ = train(mem.fileno(), entry, worker, route, words, name, len(prefix), mark)
-                    states = [row[2:] for row in prefix] + states
-                    return pages, reads, sizes, dict(keys=route[:len(states)], states=states)
-
-                serve(port, out, trace, references, SRC / 'native-check.mjs', expand)
+                serve_cut(mem.fileno())
+            if port == 'studio':
+                return  # The selected observations were verified before training.
         if shots or demo:
             control = references['clip' if demo else 'delay-32' if game == 'rocket' else 'turn' if 'turn' in shots else 'right-counter']
             (root / 'axes.bin').write_bytes(b''.join(axes(control['keys'])))
@@ -932,6 +941,7 @@ if __name__ == '__main__':
     graphics.add_argument('--memory-poses', dest='gpu', action='store_const', const='memory',
                           help='bind Bowling draws directly to Wasm without observing bodies or the camera')
     parser.add_argument('--serve', type=int, metavar='PORT', help='keep the checkpoint for live repair on localhost')
+    parser.add_argument('--studio-trainer', dest='serve', action='store_const', const='studio', help=argparse.SUPPRESS)
     parser.add_argument('--on-demand', action='store_true', help='with --serve, start after the seed routes')
     args = parser.parse_args()
     if args.scout_only and args.discover is None:
