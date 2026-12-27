@@ -112,7 +112,7 @@ def compile_cut(out, args):
     with checkpoint(args.source, lead, args.trust_pck, gpu=args.gpu) as (player, fd, entry, worker, stage):
         if stage['game'] != game:
             raise ValueError('Pack changed during capture')
-        if args.gpu and stage.get('firstPerson'):
+        if args.gpu == 'scene' and stage.get('firstPerson'):
             raise ValueError('GPU binding requires a translating follow camera')
         fps = game == 'blaster'
         if game == 'squash' and stage['actions'] != ['move_left', 'move_right', 'move_forward', 'move_back', 'jump']:
@@ -280,7 +280,7 @@ if __name__ == '__main__':
     graphics = parser.add_mutually_exclusive_group()
     graphics.add_argument('--gpu', dest='gpu', action='store_const', const='scene', help='capture original GL passes for a world with a translating camera')
     graphics.add_argument('--memory-poses', dest='gpu', action='store_const', const='memory',
-                          help='discover moving draws and a translating camera in GPU data and stripped simulation memory')
+                          help='bind GPU draws, visibility and a perspective camera to stripped simulation memory')
     parser.add_argument('--serve', type=int, metavar='PORT', help='keep the checkpoint for live repair on localhost')
     parser.add_argument('--on-demand', action='store_true', help='with --serve, start after the seed routes')
     args = parser.parse_args()

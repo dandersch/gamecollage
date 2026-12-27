@@ -11,6 +11,7 @@ func _initialize():
 	seed(41)
 	var home = OS.get_environment("HOME")
 	if FileAccess.file_exists(home.path_join("tape.json")):
+		physics_interpolation = false
 		tape = JSON.parse_string(FileAccess.get_file_as_string(home.path_join("tape.json")))
 	else:
 		pose = FileAccess.get_file_as_bytes(home.path_join("pose.bin")).to_vector3_array()
@@ -22,12 +23,19 @@ func _physics_process(_dt):
 	physics += 1
 	var index = physics - 36
 	if tape and index >= 0 and index < tape.keys.size():
+		OS.set_environment("CUT_GRAPHICS_TICK", str(index+1))
+		var keys = int(tape.keys[index])
 		for i in tape.actions.size():
 			for action in tape.actions[i]:
-				if int(tape.keys[index]) & (1 << i):
+				if keys & (1 << i):
 					Input.action_press(action)
 				else:
 					Input.action_release(action)
+		if keys >> 8:
+			var event = InputEventMouseMotion.new()
+			event.relative = Vector2((((keys >> 8) + 2048) & 4095) - 2048, (((keys >> 20) + 2048) & 4095) - 2048)
+			event.screen_relative = event.relative
+			root.push_input(event, true)
 	return false
 
 func transform_at(i):

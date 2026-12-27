@@ -36,31 +36,36 @@ def combined(uniforms):
                 yield (*x, 0, *y, 0, *(-a for a in w), 0, *v[:3], 1), (sx, sy)
 
 
-def separate(block, origins):
+def perspective(block):
     # std140 matrices can start at any vec4 boundary. Look for a
     # perspective projection and a mutually inverse pair of rigid poses.
-    matrices = {struct.unpack_from('<16f', block, i) for i in range(0, len(block)-63, 16)}
+    matrices = {struct.unpack_from('<16f', block, i): i for i in range(0, len(block)-63, 16)}
     projections = [m for m in matrices if m[11] in (-1, 1) and m[14] and all(map(math.isfinite, m))
                    and not any(m[i] for i in (1, 2, 3, 4, 6, 7, 8, 9, 12, 13, 15)) and axes(m)]
     if not projections:
         return
     rigid = [m for m in matrices if m[3::4] == (0, 0, 0, 1) and all(map(math.isfinite, m)) and
              all(abs(dot(m[i:i+3], m[j:j+3]) - (i == j)) < 1e-5 for i in (0, 4, 8) for j in (0, 4, 8))]
+    pairs = [(view, world) for view in rigid for world in rigid
+             if all(abs(dot(view[i::4], world[j:j+4]) - (i == j//4)) < 1e-4
+                    for j in (0, 4, 8, 12) for i in range(3))]
     for p in projections:
+        if pairs:
+            yield p, matrices[p], pairs
+
+
+def separate(block, origins):
+    for p, _, pairs in perspective(block):
         views = []
-        for view in rigid:
-            for world in rigid:
-                if not all(abs(dot(view[i::4], world[j:j+4]) - (i == j//4)) < 1e-4
-                           for j in (0, 4, 8, 12) for i in range(3)):
-                    continue
-                # Resolve the direction of the inverse pair using distinct
-                # model centers in the actual draw set, not matrix order.
-                count = 0
-                for origin in origins:
-                    x, y, z = (dot(view[i::4], origin) for i in range(3))
-                    if max(abs(x*p[0]), abs(y*p[5])) < z*p[11]:
-                        count += 1
-                views.append((count, world))
+        for view, world in pairs:
+            # Resolve the direction of the inverse pair using distinct
+            # model centers in the actual draw set, not matrix order.
+            count = 0
+            for origin in origins:
+                x, y, z = (dot(view[i::4], origin) for i in range(3))
+                if max(abs(x*p[0]), abs(y*p[5])) < z*p[11]:
+                    count += 1
+            views.append((count, world))
         views.sort(reverse=True)
         if views and views[0][0] >= 2 and (len(views) == 1 or views[0][0] > views[1][0]):
             yield views[0][1], (abs(p[0]), abs(p[5]))

@@ -3,13 +3,17 @@
 import * as T from 'three';
 import {openFrame} from '../native/gl.mjs';
 
-function place(object, data, i = 0) {
-  object.matrixAutoUpdate = false;
-  object.matrix.set(
+function transform(matrix, data, i) {
+  return matrix.set(
     data[i], data[i+3], data[i+6], data[i+9],
     data[i+1], data[i+4], data[i+7], data[i+10],
     data[i+2], data[i+5], data[i+8], data[i+11],
     0, 0, 0, 1);
+}
+
+function place(object, data, i = 0) {
+  object.matrixAutoUpdate = false;
+  transform(object.matrix, data, i);
   object.matrixWorldNeedsUpdate = true;
   object.visible = !!(data[i] || data[i+1] || data[i+2]);
 }
@@ -30,27 +34,37 @@ function geometry(buffers) {
   return mesh;
 }
 
-// Translate the entire scene opposite the camera. This keeps the captured
-// view-space lights and shadow cascades valid, including for static batches.
+// Keep the opening view in the captured passes. Express each model in its
+// coordinate system so even static batches follow a turning camera.
 async function intercepted(stage) {
-  const {canvas, frame, bindings, compile, eyeSlot = 18, eye = stage.frame.slice(18,21)} = await openFrame(stage.gpu);
+  const {canvas, frame, bindings, compile, eyeSlot = 18, eye, camera:initial, zoom,
+    viewBlock, directions = []} = await openFrame(stage.gpu);
   const batches = new Map();
-  let pose, i = 0;
+  // The exported interval may start after the graphics capture.
+  const opening = initial ? new T.Matrix4().fromArray(initial) :
+    transform(new T.Matrix4(), stage.frame, eyeSlot-9).setPosition(...eye);
+  const shift = new T.Matrix4();
+  const camera = new T.Matrix4(), relative = new T.Matrix4(), model = new T.Matrix4();
+  let pose, i = 0, ratio = 1;
   for (const cmd of frame.commands) {
     if (cmd[0] !== 'draw') continue;
     const binding = bindings[i++];
     if (!binding) continue;
-    const [name, slot] = binding;
-    const original = cmd[7][name], model = original.slice();
-    const uniforms = {...cmd[7], [name]:model};
+    const [name, slot, scale] = binding;
+    const uniforms = {...cmd[7], [name]:model.elements};
+    const space = viewBlock === undefined || cmd[8]?.some(([, id]) => id === viewBlock) ? relative : shift;
+    if (scale) uniforms[scale] = cmd[7][scale].slice();
     batches.set(cmd, submit => {
-      if (slot !== null) {
-        if (!(pose[slot] || pose[slot+1] || pose[slot+2])) return;
-        for (let c = 0; c < 3; c++) for (let r = 0; r < 3; r++) model[4*c+r] = pose[slot+3*c+r];
-      }
-      for (let j = 0; j < 3; j++) {
-        const x = slot === null ? original[12+j] : pose[slot+9+j];
-        model[12+j] = x + eye[j] - pose[eyeSlot+j];
+      if (slot === 'sky') {
+        model.copy(camera).setPosition(0, 0, 0);
+        if (scale) for (const j of [1,3]) uniforms[scale][j] = cmd[7][scale][j] * ratio;
+      } else {
+        if (slot === null) model.fromArray(cmd[7][name]);
+        else {
+          if (!(pose[slot] || pose[slot+1] || pose[slot+2])) return;
+          transform(model, pose, slot);
+        }
+        model.premultiply(space);
       }
       submit(uniforms);
     });
@@ -58,6 +72,22 @@ async function intercepted(stage) {
   const player = compile(batches);
   function draw(state) {
     pose = state.pose;
+    transform(camera, pose, eyeSlot-9);
+    relative.copy(camera).invert().premultiply(opening);
+    // The shadow atlas stays aligned with the world. Rotate its sampling
+    // axes and the directional lights into the new camera's coordinates.
+    shift.makeTranslation(...[0,1,2].map(j => opening.elements[12+j] - pose[eyeSlot+j]));
+    for (const [block, offset, stride, [x,y,z]] of directions) for (let j = 0; j < 3; j++) {
+      const a = eyeSlot - 9 + 3*j;
+      player.uniformFloat(block, offset+j*stride, x*pose[a] + y*pose[a+1] + z*pose[a+2]);
+    }
+    if (zoom) {
+      ratio = 1 / (Math.abs(zoom.scale[1]) * Math.tan(pose[zoom.slot] * Math.PI/360));
+      zoom.scale.forEach((scale, j) => {
+        player.uniformFloat(zoom.block, zoom.offset + 20*j, scale * ratio);
+        for (const offset of zoom.inverse) player.uniformFloat(zoom.block, offset + 20*j, 1 / (scale * ratio));
+      });
+    }
     player.render();
   }
   draw.canvas = canvas;

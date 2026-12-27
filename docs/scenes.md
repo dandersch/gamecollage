@@ -229,41 +229,47 @@ Vulkan or Direct3D.
 
 ### Drive draws from memory instead of mesh observations
 
-For a rigid scene with persistent objects, try `--memory-poses` instead
-of `--gpu`. Use a fresh directory: the simulation no longer reads camera
-or mesh transforms into its observation page. For example:
+Use `--memory-poses` instead of `--gpu` to discover which parts of the
+running simulation control a rigid scene. Start in a fresh directory:
+the simulation omits camera and mesh transforms from its observation page.
 
 ```sh
 xvfb-run -a uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/godot/build.py \
   --quick --memory-poses --source .cache/godot4/racing.pck --out .cache/racing-memory
 ```
 
-The graphics launch receives the controls, not object or camera positions. The
-[OpenGL matcher](slicing.md#find-moving-transforms-without-scene-names)
-predicts later draws and the [camera](slicing.md#find-the-perspective-camera)
-from memory. A [second search](../scripts/native/poses.mjs)
-replays those inputs in the stripped Wasm guest and looks for the same
-matrices at stable offsets. It rejects missing initial bytes, mismatched
-samples and copies with different opening poses. The browser gets the
-opening GPU submission and float offsets, not a tape of poses or the
-graphics process's addresses. Rewind and save use the same guest memory.
+The graphics launch and the stripped Wasm simulation play the same controls
+on the same clock. The [binder](../scripts/slices/bindings.py) groups GPU
+draws by geometry, finds a [perspective camera](slicing.md#find-the-perspective-camera)
+and compares their transforms with [live Wasm memory](../scripts/native/poses.mjs).
+It checks sets of poses across ticks because the renderer can reorder draws.
+For disappearing objects it looks for a byte at the same offset relative to
+each instance's transform that predicts visibility throughout the samples.
+This is a heuristic: memory reuse or a different route can fool it.
 
-In Racing this bound the camera and six moving parts across 18 draws.
-All 6,217 camera and 37,302 object transforms on 25 shared routes matched
-a separate build with the scene observer, bit for bit. Across seven
-samples the mean absolute RGB error against desktop GL stayed below
-1.56 out of 255. Effects that appear after the opening, such as tire
-streaks, can be missing.
+The browser gets one opening GPU submission and the memory offsets. Each
+step reads the current transforms and visibility from the guest, including
+after a rewind or a change of input. A turning camera also updates the sky,
+light directions and shadow axes. A changing field of view updates the
+projection and its inverse. No sequence of recorded poses is needed.
 
-Discovery needs motion during sampling, matching simulation and graphics
-ticks, and full float transforms in the stripped guest. The follow camera
-can translate only. The builder rejects rotation or zoom in the GPU samples
-but can miss changes between samples or on other routes. Start at the
-opening and trim after capture. Use `--gpu` for disappearing pickups or
-visibility changes.
-Godot still supplies input, player status, audio and culling setup.
-The cross-engine tracer can find a Unity draw without those Godot hooks;
-that alone doesn't connect it to a playable Unity guest.
+| Game | Discovered bindings | Worst frame-mean RGB error / 255, 11 samples each |
+| --- | --- | ---: |
+| Racing | Follow camera and six moving car parts | 1.61 |
+| 3D Platformer | Follow camera, 28 objects including pickups, 15 visibility tests | 2.56 |
+| First Person Starter | Turning camera and variable field of view, no moving models | 3.55 |
+
+On separate inputs, all 597 visible object transforms checked against
+desktop GL matched exactly. A build with the scene observer agreed on all
+126,840 Platformer visibility checks across 4,530 ticks.
+
+Start at the opening and trim after capture. The binder needs a moving
+camera, a single perspective uniform block and full float transforms in
+the stripped guest. Motion and pickups absent from the sample route can
+go undetected. New spawns, particles, skid marks and skeletal animation
+are outside the rigid opening draw set. Godot still supplies controls,
+player status, audio and culling setup. The standalone tracer can find
+Unity poses, but playable automatic binding has only been tested on Godot.
 
 ## What runs in the Godot cut
 

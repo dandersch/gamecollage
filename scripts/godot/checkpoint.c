@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <xmmintrin.h>
 #include "../native/preroll.h"
+#include "clock.h"
 
 // Adapt the engine's one pool condition to the wait/wake rendezvous used
 // by the sparse compiler. Other conditions (e.g. audio) stay with libc.
@@ -71,20 +72,10 @@ int pthread_mutex_unlock(pthread_mutex_t *m) {
 
 static void (*iteration)(void);
 static int *depth;
-static _Atomic uint64_t nanos;
 static _Thread_local int armed;
 static unsigned char *io;
 static char keys[9] = "00000000";
 static _Atomic(FILE *) exchange;
-
-// Godot's RandomPCG::randomize uses both Unix seconds and elapsed usec.
-// Independent generators don't inherit the main GDScript seed.
-int gettimeofday(struct timeval *tv, void *tz) {
-    uint64_t t = nanos;
-    tv->tv_sec = 1700000000 + t / 1000000000;
-    tv->tv_usec = t % 1000000000 / 1000;
-    return 0;
-}
 
 // The pinned dummy audio driver sleeps between 4096-sample mixes. The
 // translated game has no device thread: only the main loop issues sound
@@ -176,7 +167,7 @@ static void frame(void *page) {
     uint32_t input;
     memcpy(&input, page, sizeof input);
     for (int i = 7; i >= 0; --i, input >>= 4) keys[i] = "0123456789abcdef"[input & 15];
-    atomic_store_explicit(&nanos, nanos + 16666667, memory_order_release);
+    atomic_store_explicit(&nanos, nanos + tick_ns, memory_order_release);
     iteration();
 }
 

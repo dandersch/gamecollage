@@ -74,7 +74,7 @@ export async function play(data, load, save) {
     for (const save of [cut.snapshot, cut.saved]) if (save?.delta) saves.set(save.delta, await thaw(save));
     modules.set(cut.game, {module:await WebAssembly.compile(await load(cut.game)), initial:cut.snapshot,
       saves, update, track:modules.size,
-      create:(module, prepare, tick) => cut.stage.actions ? godot(module, prepare, tick, cut.stage.poseWords) :
+      create:(module, prepare, tick) => cut.stage.actions ? godot(module, prepare, tick, cut.stage) :
         start(module, cut.stage.frame.length, prepare, tick)});
   }
   await mount(data, save, ({game, stage, snapshot, ticks}, sound) => {

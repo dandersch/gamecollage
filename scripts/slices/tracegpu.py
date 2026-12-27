@@ -161,7 +161,7 @@ def pack(folder, output, selected):
                 current['commands'].append(intern(cmd))
     if [f['number'] for f in frames] != selected:
         raise ValueError(f'Expected intervals {selected}, captured {[f["number"] for f in frames]}')
-    payload = dict(frames=frames, blobs=[base64.b64encode(b).decode() for b in blobs])
+    payload = dict(frames=frames, openingBlobs=opening_blobs, blobs=[base64.b64encode(b).decode() for b in blobs])
     data = gzip.compress(json.dumps(payload, separators=(',', ':')).encode(), compresslevel=6, mtime=0)
     (output / 'draws.json.gz').write_bytes(data)
     print(f'tracegpu: {len(frames)} frames, {len(blobs)} unique buffers/images/stages, {len(data)} bytes', file=sys.stderr)

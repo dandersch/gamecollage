@@ -97,9 +97,9 @@ class CodeSliceTest(unittest.TestCase):
         columns = [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14]
         rows = [0, 4, 8, 1, 5, 9, 2, 6, 10, 12, 13, 14]
         inputs = [struct.pack('<f', x) for x in (8, 11)]
-        request = dict(keys=[int.from_bytes(x, 'little') for x in inputs], ticks=[1, 2],
-                       layouts=dict(columns3=columns, rows=rows),
-                       tracks=[dict(formats=['rows'], samples=[matrix[:12]+[x, 6, 7, 1] for x in (8, 11)])])
+        poses = [[matrix[:12]+[x, 6, 7, 1]] for x in (5, 8, 11)]
+        request = dict(keys=[int.from_bytes(x, 'little') for x in inputs], ticks=[0, 1, 2],
+                       layouts=dict(columns3=columns, rows=rows), views=poses, fov=[60]*3, groups=[poses])
         with TemporaryDirectory() as tmp:
             wasm = Path(tmp) / 'step.wasm'
             for skip in (0, 4):
@@ -113,10 +113,49 @@ class CodeSliceTest(unittest.TestCase):
                                         input=json.dumps(request), text=True, capture_output=True, timeout=10)
                 if skip:
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertIn('No persistent stripped transform', result.stderr)
+                    self.assertIn('No matching camera', result.stderr)
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(json.loads(result.stdout)[0]['pose'], [matrix[i] for i in columns])
+                    binding = json.loads(result.stdout)
+                    words = binding['models'][0]['words']
+                    self.assertEqual(binding['words'], words)
+                    self.assertEqual([w-min(words) for w in words], [rows.index(i) for i in columns])
+
+    @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
+    def test_reordered_instances_and_hidden_intact_pose(self):
+        from sparse import Trace
+        entry, data = 0x400000, 0x500000
+        columns = [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14]
+
+        def pose(x):
+            return [1,0,0,0, 0,1,0,0, 0,0,1,0, x,3,4,1]
+
+        # Two transforms with a byte 64 bytes after each. The first moves
+        # with the camera. Clear the second byte at X=12, leaving its pose.
+        code = b'\x48\xb8' + struct.pack('<Q', data) + bytes.fromhex(
+            '0f1000 0f104810 0f105020 8a5040 8b0f 894824 480580000000 '
+            '0f1000 0f104810 0f105020 8a5040 81f900004041 7504 c6404000 c3')
+        pages = {entry: code, data: b''.join(struct.pack('<12f16xB63x', *(pose(x)[i] for i in columns), 7)
+                                            for x in (2, 20))}
+        inputs = [struct.pack('<f', x) for x in (6, 9, 12)]
+        trace = Trace(entry, 0, 0x1f80, lambda a: pages[a].ljust(PAGE, b'\0'))
+        list(trace.train(inputs))
+        samples = [[pose(2), pose(20)], [pose(20), pose(6)], [pose(9), pose(20)], [pose(12)]]
+        request = dict(keys=[int.from_bytes(x, 'little') for x in inputs], ticks=list(range(4)),
+                       layouts=dict(columns3=columns), views=[[pose(x)] for x in (2, 6, 9, 12)],
+                       fov=[60]*4, groups=[samples])
+        with TemporaryDirectory() as tmp:
+            wasm = Path(tmp) / 'step.wasm'
+            trace.lift(wasm)
+            command = ['node', Path(__file__).with_name('poses.mjs'), wasm]
+            result = json.loads(subprocess.check_output(command, input=json.dumps(request).encode()))
+            for model in result['models']:
+                self.assertEqual(model['flag'], [model['words'][0]*4 + 64, 7])
+            # An unexplained move must not be interpreted as a despawn.
+            samples[-1].append(pose(18))
+            failed = subprocess.run(command, input=json.dumps(request), capture_output=True, text=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn('Unbound draw', failed.stderr)
 
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
     def test_optimistic_survey_separates_branch_directions_and_missing_data(self):

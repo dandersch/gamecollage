@@ -71,7 +71,7 @@ export function observe(state, frame, stage, sound) {
   state.spawned = frame[4];
 }
 
-export function start(module, prepare, offset = 0, poseWords) {
+export function start(module, prepare, offset = 0, {poseWords, poseFlags = []} = {}) {
   const guest = machine(module, prepare);
   const {memory, io, step, wakes} = guest;
   offset += guest.origin?.value ?? 0;
@@ -79,6 +79,7 @@ export function start(module, prepare, offset = 0, poseWords) {
   const state = new Float32Array(memory.buffer, io.value + 4, 1023);
   const length = () => state[0] === 1234567 ? 6 + state[3]*stride : state[2];
   const floats = poseWords && new Float32Array(memory.buffer);
+  const bytes = poseWords && new Uint8Array(memory.buffer);
   function frame() {
     const raw = state.subarray(0, length());
     if (!poseWords) return raw;
@@ -87,6 +88,9 @@ export function start(module, prepare, offset = 0, poseWords) {
     const result = new Float32Array(raw.length + poseWords.length);
     result.set(raw);
     for (let i = 0; i < poseWords.length; i++) result[raw.length+i] = floats[poseWords[i]];
+    for (const [slot, address, live] of poseFlags) {
+      if (bytes[address] !== live) result.fill(0, slot, slot+12);
+    }
     return result;
   }
   function advance(keys) {

@@ -389,7 +389,13 @@ export function replay(gl, frame, blobs, linkProgram, batches = new Map()) {
       const kind = target.depth ? 'Depth' : target.format === gl.RGBA16F ? 'HDR' : 'Color';
       passes.push({ label: i + 1 === draws.length ? 'Final draw' : `${kind} ${target.id}`, draw: i + 1 });
     });
-    return { render, dispose, passes, draws, programs, textures };
+    const scalar = new Float32Array(1);
+    function uniformFloat(index, offset, value) {
+      buffer(gl.UNIFORM_BUFFER, index);
+      scalar[0] = value;
+      gl.bufferSubData(gl.UNIFORM_BUFFER, offset, scalar);
+    }
+    return { render, dispose, passes, draws, programs, textures, uniformFloat };
   } catch (e) {
     dispose();
     throw e;
