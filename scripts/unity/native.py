@@ -11,6 +11,7 @@ import multiprocessing
 import os
 from pathlib import Path
 import random
+import re
 import signal
 import socket
 import struct
@@ -69,10 +70,22 @@ def train(fd, entry, worker, route, words, game):
     return trace.pages, trace.reads, trace.sizes, states
 
 
-def throws(ticks):
-    # Keep every throw from the old five-beat player as a regression case.
-    for choices in product('012', repeat=5):
-        yield ('0'*17 + ('0'*15).join(key*2 for key in choices)).ljust(ticks, '0')
+def steering_seeds(ticks, tap, pause, pulses):
+    shots = {'straight': '0'*ticks}
+    for key, opposite, side in [('1', '2', 'right'), ('2', '1', 'left')]:
+        shots[side] = ('0'*tap + key).ljust(ticks, '0')
+        shots[side+'-hold'] = key*ticks
+        shots[side+'-counter'] = (key*3 + '0'*pause + opposite*4).ljust(ticks, '0')
+        for start, duration in pulses:
+            shots[f'{side}-{start}-{duration}'] = ('0'*start + key*duration).ljust(ticks, '0')
+    return shots
+
+
+def steering(ticks, legacy):
+    if legacy:
+        # Keep every throw from the old five-beat player as a regression case.
+        for choices in product('012', repeat=5):
+            yield ('0'*17 + ('0'*15).join(key*2 for key in choices)).ljust(ticks, '0')
     # Vary when the ball starts turning, how long it turns, and whether
     # the player corrects it. Short taps reach more pin contacts than
     # uniformly random holds, which often go straight into the gutter.
@@ -137,7 +150,7 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
         holds = ()
     elif shots:
         routes = list(shots.values())
-        approaches = list(dict.fromkeys(throws(len(shots['straight']))))
+        approaches = list(dict.fromkeys(steering(len(shots['straight']), game == 'bowling')))
         holds = ()
     else:
         routes = [key*TICKS for key in '01245689:'] + [
@@ -192,7 +205,7 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
             # spare workers over the corpus rather than repeatedly picking
             # adjacent tap lengths that exercise the same pointer.
             routes = list(dict(failures).values())
-            batch = 12 if game == 'bowling' else 6
+            batch = 12 if game == 'bowling' or game.startswith('unity-') else 6
             if len(routes) < batch:
                 others = [route for _, route in failures if route not in routes]
                 routes.extend(random.Random(41).sample(others, min(batch-len(routes), len(others))))
@@ -227,7 +240,15 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
 
 @contextmanager
 def prepared(out, game, source, gpu=False):
-    spec = json.loads((SRC / f'{game}.json').read_text())
+    discover = game.startswith('unity-')
+    controls = {}
+    if discover:
+        players = [p for p in source.glob('*.x86_64') if (source / (p.stem + '_Data/Managed/Assembly-CSharp.dll')).is_file()]
+        if len(players) != 1 or not (source / 'UnityPlayer.so').is_file():
+            raise ValueError('Expected one Linux Mono player with Assembly-CSharp.dll')
+        spec = dict(player='player/' + players[0].name, treeSha256=game[6:], seed=41)
+    else:
+        spec = json.loads((SRC / f'{game}.json').read_text())
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         root = Path(tmp)
@@ -237,8 +258,9 @@ def prepared(out, game, source, gpu=False):
         run('gcc', '-O2', '-shared', '-fPIC', '-o', root / 'libcheckpoint.so', SRC / 'checkpoint.c')
         run('mcs', '-target:library', '-unsafe', '-nostdlib', '-noconfig',
             *(['-define:MEMORY_POSES'] if gpu == 'memory' else []),
+            *(['-define:DISCOVER'] if discover else []),
             *(['-define:WORLD', f'-r:{lib}/UnityEngine.TerrainModule.dll', SRC / 'World.cs']
-              if game in ('bowling', 'rocket') else []),
+              if discover or game in ('bowling', 'rocket') else []),
             *(['-define:ROCKET', f'-r:{root / dll}', SRC / 'Rocket.cs'] if game == 'rocket' else []),
             *(f'-r:{lib}/{name}.dll' for name in ['mscorlib', 'System', 'UnityEngine.CoreModule',
                                                   'UnityEngine.PhysicsModule', 'UnityEngine.JSONSerializeModule',
@@ -246,19 +268,38 @@ def prepared(out, game, source, gpu=False):
             f'-out:{lib}/Probe.dll', SRC / 'Native.cs', SRC / 'Support.cs', SRC / 'Lighting.cs')
         run('mcs', f'-r:{CECIL}', f'-out:{root}/instrument.exe', SRC / 'Instrument.cs')
         run('mono', root / 'instrument.exe', root / dll, lib / 'Probe.dll',
-            *spec['menu'], spec['begin'])
+            *([] if discover else [*spec['menu'], spec['begin']]), cwd=root)
         log = out / 'unity.log'
         cmd = [player, '-batchmode', '-nographics', '-job-worker-count', '1', '-logFile', log]
         # Select libc's SSE paths instead of machine-dependent AVX memcpy.
         env = dict(HOME=root, XDG_RUNTIME_DIR=root, PATH='/usr/bin:/bin', LD_LIBRARY_PATH=root, CUT_SEED=str(spec['seed']),
                    GLIBC_TUNABLES='glibc.cpu.hwcaps=-AVX512F,-AVX512VL,-AVX2,-AVX,-ERMS,-SSSE3,-AVX_Fast_Unaligned_Load')
-        if game in ('bowling', 'rocket'):
+        if discover or game in ('bowling', 'rocket'):
             # Unity 6 still initializes X11 input under -nographics.
-            env.update(DISPLAY=os.environ['DISPLAY'], CUT_FRAME=str(spec['frame']))
+            env.update(DISPLAY=os.environ['DISPLAY'])
             if 'XAUTHORITY' in os.environ:
                 env['XAUTHORITY'] = os.environ['XAUTHORITY']
             env['GLIBC_TUNABLES'] += ',-SSE4_2'
-            if game == 'rocket':
+            if discover:
+                keys = (root / 'keys').read_text().splitlines()
+                with tempfile.TemporaryDirectory(dir=root) as home:
+                    run(*cmd, cwd=root, env=dict(env, HOME=home, CUT_SCOUT='1'), timeout=25, stdout=subprocess.DEVNULL)
+                first, last, hz = map(int, (root / 'polls').read_text().split())
+                if hz != 50:
+                    raise ValueError('The lifted Unity clock requires a 50 Hz simulation')
+                # Let the input phase settle before freezing the loop. Warm
+                # through its end and keep a second of follow-through.
+                start = first + hz // 5
+                ticks = last - start + 1 + hz
+                if ticks <= max(POSE_TICKS):
+                    raise ValueError('Too few consecutive control frames for pose calibration')
+                spec['frame'] = start
+                warmup = ','.join(key * (((last + hz-1)//hz)*hz - start + 1) for key in '01')
+                print(f'Found {keys}: polled at {first}..{last}; checkpoint {start-1}, {ticks} ticks', flush=True)
+                info = lib.parent / 'app.info'
+                title = info.read_text().strip().split('\n')[-1] if info.exists() else player.stem
+                controls = dict(title=title, keys=keys[:2], ticks=ticks)
+            elif game == 'rocket':
                 # Keep Unity's allocator from committing pages mid-flight.
                 cmd.extend(['-level', '1', '-memorysetup-main-allocator-mimalloc-enabled', '0',
                             '-memorysetup-main-allocator-block-size', '67108864'])
@@ -266,6 +307,7 @@ def prepared(out, game, source, gpu=False):
             else:
                 env.update(CUT_SPACE=str(spec['space']), CUT_RESTART=spec['menu'][1])
                 warmup = ','.join(key * spec['warmup'] for key in '01')
+            env['CUT_FRAME'] = str(spec['frame'])
             # Keep the full presentation loop in a disposable player. Never
             # import its graphics driver or render workers into the CPU cut.
             with tempfile.TemporaryDirectory(dir=root) as home:
@@ -299,12 +341,12 @@ def prepared(out, game, source, gpu=False):
                     raise ValueError(log)
                 (out / 'lighting.jsonl').write_bytes((Path(home) / 'lighting.jsonl').read_bytes())
                 (root / 'reference.bin').unlink()
-        yield root, cmd, env, warmup
+        yield root, cmd, env, warmup, controls
 
 
 @contextmanager
 def checkpoint(out, game, source, lead=(), demo=None, record=None, gpu=False):
-    with prepared(out, game, source, gpu) as (root, cmd, env, warmup):
+    with prepared(out, game, source, gpu) as (root, cmd, env, warmup, controls):
         log = out / 'unity.log'
         if lead:
             (root / 'prefix.bin').write_bytes(b''.join(axes(buttons(lead))))
@@ -324,6 +366,7 @@ def checkpoint(out, game, source, lead=(), demo=None, record=None, gpu=False):
                 else:
                     raise TimeoutError(log)
                 stage = json.loads((root / 'stage.json').read_text())
+                stage.update(controls)
                 words = len(stage['frame']) - 2
                 if demo:
                     stage['origin'] = len(lead)
@@ -343,7 +386,8 @@ def checkpoint(out, game, source, lead=(), demo=None, record=None, gpu=False):
 
 
 def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, source=None, interval=None, gpu=False):
-    spec = json.loads((SRC / f'{game}.json').read_text())
+    discover = game.startswith('unity-')
+    spec = {} if discover else json.loads((SRC / f'{game}.json').read_text())
     shots = {}
     name = 'native' if game == 'dont-fall' else game
     if game == 'rocket':
@@ -357,14 +401,7 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
         for delay, duration in ((60, 140), (65, 110), (LAST_BURN, 90)):
             shots[f'flare-{delay}'] = ('0'*delay + '4'*duration).ljust(ticks, '0')
     elif game == 'bowling':
-        ticks = spec['ticks']
-        shots['straight'] = '0'*ticks
-        for key, opposite, side in [('1', '2', 'right'), ('2', '1', 'left')]:
-            shots[side] = ('0'*62 + key).ljust(ticks, '0')
-            shots[side+'-hold'] = key*ticks
-            shots[side+'-counter'] = (key*3 + '0'*8 + opposite*4).ljust(ticks, '0')
-            for start, duration in [(0, 1), (0, 3), (0, 5), (17, 2), (55, 4), (70, 10), (90, 20)]:
-                shots[f'{side}-{start}-{duration}'] = ('0'*start + key*duration).ljust(ticks, '0')
+        shots = steering_seeds(spec['ticks'], 62, 8, [(0, 1), (0, 3), (0, 5), (17, 2), (55, 4), (70, 10), (90, 20)])
     lead, demo, observations = [], None, None
     if interval:
         routes = {k: [ord(c)-48 for c in v] for k, v in (shots or ROUTES).items()}
@@ -373,6 +410,9 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
             raise ValueError('Selection exceeds the warmed Unity run')
     log = out / 'unity.log'
     with checkpoint(out, game, source, lead, demo, gpu=gpu) as (p, root, cmd, env, words):
+        if discover:
+            ticks = json.loads((out / 'stage.json').read_bytes())['ticks']
+            shots = steering_seeds(ticks, ticks//3, ticks//20, list(product((0, ticks//6, ticks//2), (1, 3, 6))))
         entry = [int(v, 16) for v in (root / 'entry').read_text().split()]
         worker = parked_worker(p.pid, 'Job.worker 0')
         trace, references = lift(out, p.pid, entry, worker, name, shots, words if shots or port or demo else 0,
@@ -439,9 +479,9 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
 
 def cut(out, game, gpu=False):
     stage = json.loads((out / 'stage.json').read_text())
-    if game in ('bowling', 'rocket'):
-        spec = json.loads((SRC / f'{game}.json').read_text())
-        data = dict(game=game, ticks=spec['ticks'], stage=stage, demo=[0]*spec['ticks'],
+    if game.startswith('unity-') or game in ('bowling', 'rocket'):
+        ticks = stage.pop('ticks') if game.startswith('unity-') else json.loads((SRC / f'{game}.json').read_text())['ticks']
+        data = dict(game=game, ticks=ticks, stage=stage, demo=[0]*ticks,
                     snapshot=dict(tick=0, inputs=[], dt=.02))
         if gpu:
             with gzip.open(out / 'draws.json.gz') as stream:
@@ -452,8 +492,10 @@ def cut(out, game, gpu=False):
             refs = json.loads((out / 'references.json').read_bytes())
             routes = [refs['straight']['keys']] + [r['keys'] for name, r in refs.items()
                       if name.startswith(('left', 'right'))]
-            stage['rigid'], positions, eye = bindings.discover_blocks(
+            stage['rigid'], positions, eye, reversed_keys = bindings.discover_blocks(
                 payload, POSE_TICKS, out / 'step.wasm', routes, len(stage['frame']))
+            if 'keys' in stage and reversed_keys:
+                stage['reversed'] = True
         else:
             initial = stage.pop('initial', stage['frame'])
             count = len(stage['bodies']) if 'bodies' in stage else 1
@@ -523,7 +565,9 @@ def bundle(out, game='dont-fall', pair=False, gpu=False):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--game', choices=['dont-fall', 'bowling', 'rocket'], default='dont-fall')
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument('--game', choices=['dont-fall', 'bowling', 'rocket'], default='dont-fall')
+    target.add_argument('--discover', metavar='SHA256', help='run a trusted installed Linux Mono player without a game recipe')
     parser.add_argument('--source', type=Path, help='installed player directory or original release archive')
     parser.add_argument('--out', type=Path, help='private build directory')
     parser.add_argument('--window', nargs=3, metavar=('ROUTE', 'START', 'END'), help='trace just this interval')
@@ -543,6 +587,13 @@ if __name__ == '__main__':
     game = args.game
     if args.gpu and game != 'bowling':
         parser.error('--gpu and --memory-poses need --game bowling')
+    if args.discover is not None:
+        if not re.fullmatch('[0-9a-f]{64}', args.discover) or not args.source or not args.source.is_dir():
+            parser.error('--discover requires the trusted installation SHA256 and --source DIRECTORY')
+        if args.pair or args.graphics_only:
+            parser.error('Build the discovered cut first, then pair it with scripts/scene.py')
+        game = 'unity-' + args.discover
+        args.gpu = 'memory'
     if args.gpu == 'memory' and (args.window or args.serve):
         parser.error('--memory-poses needs a complete offline cut with a fixed memory layout')
     out = OUT / ('native' if game == 'dont-fall' else game)

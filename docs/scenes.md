@@ -283,6 +283,14 @@ node scripts/unity/verify-browser.mjs "file://$PWD/.cache/cross.html" \
   .cache/bowling-memory/references.json .cache/platformer-memory/references.json
 ```
 
+For a [recipe-free Unity cut](unity.md#discover-a-unity-cut-without-a-recipe),
+substitute `.cache/discovered` for `.cache/bowling-memory`. To build and
+pair directly from a trusted installation, use the installation directory
+as `--cut` and pass `--trust-unity SHA256` once per Unity installation.
+This opts all Unity installations in that command into discovery, even
+when the executable name matches a known recipe. Use a single starting
+frame and trim in the offline player. Prebuilt cuts need no trust flag.
+
 ## What runs in the Godot cut
 
 The [rooftop observer](../scripts/godot/observe.gd) loads the pack's configured

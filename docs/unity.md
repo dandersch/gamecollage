@@ -273,7 +273,7 @@ The CPU cut skips collider discovery and never asks Unity for a body or
 camera pose. A separate graphics run captures the opening draw list and
 six more sets of uniforms. The [matcher](../scripts/unity/rigid.mjs)
 compares model axes and translations with positions and XYZW quaternions
-in the stripped guest. Every byte must be present. The first mover must
+in the stripped guest. Every byte must be present. The controlled body must
 follow the GPU trajectory, as must the camera. Other bodies can settle
 slightly differently and take different paths after impact.
 
@@ -290,12 +290,63 @@ all 14,280 pose words in a 170-tick countersteer matched the resumed
 desktop process bit for bit. The ordinary exchange check in this mode
 covers audio cues and frame counters, not poses.
 
-This mode still needs the Bowling input and checkpoint recipe and the
-pin-count rule. It assumes stable memory locations for a whole throw.
+`--game bowling` uses the Bowling recipe and pin-count rule. Both the
+scored and discovered cuts assume stable memory locations for a whole throw.
 Use the offline timeline to trim after capture. `--window` and live
 recompilation can change the layout, and the alternate **Remix** view
 needs collider dimensions the cut no longer reads. `--graphics-only`
-can refresh a build made with the same mode.
+can refresh a scored Bowling build made with the same mode.
+
+### Discover a Unity cut without a recipe
+
+For a trusted Linux x86-64 Mono installation, use `--discover` instead of
+`--game`. It runs the player as your user, **not in a sandbox**. The digest
+pins a copy of the installation, not a zip or a single executable. Verify
+the release independently before trusting it. For example, with the
+original Bowling 3D v1.0.0 Linux directory:
+
+```sh
+xvfb-run -a uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/unity/native.py \
+  --source /games/Bowling3D --out .cache/discovered \
+  --discover 5215d0d2cd7256be1b1b0b3605bfd7fde5fb848b997f75ff72171d4923526286
+node scripts/unity/verify-browser.mjs "file://$PWD/.cache/discovered/site/index.html" \
+  .cache/discovered/references.json
+```
+
+For a different trusted installation, compute its digest as follows.
+Keep the output outside the installation and private. This uses the same
+native and GL dependencies as the memory build above.
+
+```sh
+PYTHONPATH=scripts/unity python3 -c 'from pathlib import Path; from capture import installation; print(installation(Path("/games/example")))'
+```
+
+The [instrumenter](../scripts/unity/Instrument.cs) looks in `Assembly-CSharp.dll`
+for one `FixedUpdate` reading two letter keys via `Keyboard.current` and
+`isPressed`. It follows direct calls from a `UnityAction` to `LoadScene`
+to enter play, or starts in the current scene if there's no such listener.
+It pulses an optional `Update` key one second in. A desktop run measures
+when both controls are polled. Capture starts ten ticks into that interval
+and includes a second of follow-through after polling ends.
+
+The builder compares two holds against neutral motion along the opening
+camera's right axis. The first body to respond in opposite directions
+determines the left and right buttons, even when the code reads the right
+key first. Tied responses, ambiguous menus and inconsistent rigid layouts
+stop the build. The offline player keeps the original letters and arrow
+keys, shows time remaining instead of inferring a score, and synthesizes
+audio from intercepted one-shot cues.
+
+This is a narrow input pattern, not a general Unity loader. It needs the
+50 Hz player loop, at least 105 consecutive ticks of control polling,
+a moving perspective camera and rigid GPU draws as above. It doesn't
+handle IL2CPP, action maps or arbitrary menus. On Bowling it found A/D,
+Space and checkpoint 163. A test copy with renamed menu methods, J/L/F
+and different launch timing yielded checkpoint 150. Reversing the forces
+and assigning R/M also reversed the on-screen buttons. These are variants
+of one game. With game recipes excluded from the builder, all 12,936 pose
+words from a 154-tick countersteer matched the resumed desktop process bit
+for bit in offline Chromium.
 
 ## Pair two native Unity versions
 

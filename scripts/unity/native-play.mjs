@@ -402,6 +402,8 @@ export async function play(data, load, save) {
         if (lost(frame)) state.over = state.health <= 0 ? 'Out of health!' : 'You fell off the islands!';
         else if (state.score === stage.enemies) state.over = `All drones down in ${(state.tick * state.dt).toFixed(2)} s!`;
         else if (state.tick === ticks) state.over = `Time up! ${state.score} of ${stage.enemies} drones down.`;
+      } else if (stage.keys) {
+        if (state.tick === ticks) state.over = 'End of clip';
       } else if (game === 'bowling') {
         const {down} = state;
         if (state.tick === ticks) state.over = down === 10 ? 'Strike!' : down ? `${down} of 10 pins down` : 'Gutter ball!';

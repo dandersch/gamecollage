@@ -99,7 +99,7 @@ def discover_blocks(payload, ticks, wasm, routes, length):
     result = json.loads(subprocess.check_output(['node', script, wasm], input=json.dumps(request).encode()))
     payload['frames'] = payload['frames'][:1]
     payload['blobs'] = payload['blobs'][:payload.pop('openingBlobs')]
-    return result['words'], [opening[i][12:15] for i in result['slots']], views[0][12:15]
+    return result['words'], [opening[i][12:15] for i in result['slots']], views[0][12:15], result['reversed']
 
 
 def bind_blocks(payload, positions, camera_position):

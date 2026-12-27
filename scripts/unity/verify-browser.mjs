@@ -8,8 +8,7 @@ import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8');
-const {routes, extra} = JSON.parse(read('dont-fall.json'));
-const kapara = JSON.parse(read('kapara.json'));
+let routes, extra, kapara;
 const browser = (...args) => execFileSync('agent-browser', ['--session', `unity-${process.pid}`, ...args],
   {encoding:'utf8', timeout:120000, maxBuffer:8 << 20});
 const state = () => JSON.parse(browser('eval', 'sceneState'));
@@ -131,6 +130,7 @@ function compare(name, offset = 0) {
 }
 
 function arena() {
+  ({routes, extra} = JSON.parse(read('dont-fall.json')));
   for (const name of Object.keys(routes)) compare(name);
   compare(extra.route, extra.offset);
 
@@ -169,7 +169,7 @@ function verifyCues(route, offset) {
   browser('wait', '--fn', 'sceneState.over');
   assert.deepEqual(JSON.parse(browser('eval', 'cues')), expected);
   browser('eval', 'resetAudioCheck()');
-  browser('press', 'r');
+  browser('click', '#retry');
   console.log(`${expected.length} Web Audio starts matched x86 pitch and gain`);
 }
 
@@ -316,13 +316,14 @@ function godot(offset = 0) {
 
 function native(offset = 0) {
   const scene = state().scene;
-  const lane = scene === 'bowling';
+  const discovered = scene.startsWith('unity-');
+  const lane = scene === 'bowling' || discovered;
   const rocket = scene === 'rocket';
   const file = new URL(`../../.cache/unity/${scene}/references.json`, import.meta.url);
   const path = process.argv[scene === first ? 3 : 4] || fileURLToPath(file);
   const refs = JSON.parse(readFileSync(path));
   const rigid = lane && JSON.parse(browser('eval', `([JSON.parse(document.querySelector('#data').textContent)]
-    .flat().some(c => c.game === 'bowling' && !!c.stage.rigid))`));
+    .flat().some(c => c.game === sceneState.scene && !!c.stage.rigid))`));
   if (!offset && !refs.clip && (lane || rocket)) {
     const before = state();
     const render = (ticks = 0, mask = 0) => JSON.parse(browser('eval', `(() => {
@@ -332,7 +333,7 @@ function native(offset = 0) {
     })()`));
     const original = render();
     const gpu = lane && JSON.parse(browser('eval', `([JSON.parse(document.querySelector('#data').textContent)]
-      .flat().some(c => c.game === 'bowling' && !!c.gpu))`));
+      .flat().some(c => c.game === sceneState.scene && !!c.gpu))`));
     compareImage(scene, original, join(dirname(path), 'camera.png'), gpu ? [2, 3] : undefined);
     const approach = render(70);
     // This second view was never used to bind the camera or the ball.
@@ -351,7 +352,7 @@ function native(offset = 0) {
     assert.deepEqual(state(), before);
   }
   const routes = refs.clip ? ['clip'] : rocket ? ['delay-66', 'delay-67'] : lane ? ['straight', 'left', 'right'] : ['wave'];
-  const ticks = refs.clip?.keys.length ?? (lane && JSON.parse(read('bowling.json')).ticks);
+  const ticks = refs.clip?.keys.length ?? (discovered ? refs.straight.keys.length : lane && JSON.parse(read('bowling.json')).ticks);
   let steps = 0, handoffs = 0;
   for (const [name, {keys, states}] of Object.entries(refs)) {
     if (offset && !routes.includes(name)) continue;
@@ -416,10 +417,11 @@ function native(offset = 0) {
     }
     // Compare the actual key handler, not just the direct step API. Every
     // tick up to the pause must turn, including those between old beats.
-    browser('keydown', 'd');
+    const positive = discovered ? JSON.parse(readFileSync(join(dirname(path), 'stage.json'))).keys[1] : 'd';
+    browser('keydown', positive);
     browser('wait', '--fn', 'sceneState.tick >= 8');
     browser('press', 'Space');
-    browser('keyup', 'd');
+    browser('keyup', positive);
     const {tick, position} = state();
     if (rigid) {
       // The exchange no longer contains positions. Compare keyboard and
@@ -431,8 +433,13 @@ function native(offset = 0) {
       })()`));
       assert.deepEqual(position, shot(1, tick).position);
       assert.notDeepEqual(position, shot(0, tick).position);
-      assert.ok(shot(0, ticks).down > 0);
-      assert.equal(shot(1, ticks).down, 0);
+      if (discovered) {
+        assert.notDeepEqual(position, shot(2, tick).position);
+        assert.equal(state().down, undefined);
+      } else {
+        assert.ok(shot(0, ticks).down > 0);
+        assert.equal(shot(1, ticks).down, 0);
+      }
     } else {
       // CDP prints decimal numbers. Compare in the player's binary32 format.
       const xyz = new Float32Array([position.x, position.y, position.z]);
@@ -440,7 +447,7 @@ function native(offset = 0) {
     }
     // Save before the three paths split. Reopening must still accept the
     // left and right single-tick taps and the straight continuation.
-    browser('press', 'r');
+    browser('click', '#retry');
     browser('click', '#play');
     browser('wait', '--fn', 'sceneState.tick >= 15');
     browser('press', 'Space');
@@ -484,6 +491,7 @@ function native(offset = 0) {
 }
 
 function runner() {
+  kapara = JSON.parse(read('kapara.json'));
   const cut = JSON.parse(read('../../.cache/unity/kapara/cut.json'));
   if (cut.graphics || cut.gpu) {
     const before = state();
@@ -517,6 +525,7 @@ try {
     racing:godot, platformer:godot};
   for (const game of JSON.parse(browser('eval', `([JSON.parse(document.querySelector('#data').textContent)].flat().map(c => c.game))`))) {
     if (game.startsWith('world-')) check[game] = godot;
+    if (game.startsWith('unity-')) check[game] = native;
   }
   check[first]();
   const paused = state();

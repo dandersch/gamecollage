@@ -10,7 +10,7 @@ if (mode === 'probe') {
   const {game, stage} = JSON.parse(readFileSync(join(dirname(file), 'cut.json')));
   probe(module, (m, prepare, offset) => start(m, stage.frame.length, prepare, offset),
     frame => ended(game, frame));
-} else if (['native', 'bowling', 'rocket'].includes(mode)) {
+} else if (['native', 'bowling', 'rocket'].includes(mode) || /^unity-[0-9a-f]{64}$/.test(mode)) {
   const {frame} = JSON.parse(readFileSync(join(dirname(file), 'stage.json')));
   let seed = Number(seedArg);
   const rand = n => ((seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) >>> 8) % n;

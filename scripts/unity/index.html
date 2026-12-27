@@ -21,9 +21,9 @@
   .runner .keys span {color:white;text-shadow:0 1px 3px #171331,0 0 6px #171331}
   .runner .keys button {background:#211837c9}
   .runner .keys button.down {background:#76f5ff}
-  .bowling .wave,.bowling p {color:white;background:#15112fe8;border-radius:14px;padding:8px 16px;width:fit-content}
-  .bowling #cuts[hidden] + .keys {margin-left:auto}
-  .bowling canvas {width:100%}
+  .steering .wave,.steering p {color:white;background:#15112fe8;border-radius:14px;padding:8px 16px;width:fit-content}
+  .steering #cuts[hidden] + .keys {margin-left:auto}
+  .steering canvas {width:100%}
   .squash .sky {background:radial-gradient(ellipse at 50% 30%,#684a90,#231d4f 64%,#100e2c)}
   .squash .sky > * {display:none}
   .squash h1 em,.squash .wave span {color:#71f6df}
@@ -188,7 +188,7 @@
     .runner section {bottom:max(79px,calc(64px + env(safe-area-inset-bottom)))}
     .runner #play {min-width:140px}
     .runner p {margin-bottom:9px}
-    .bowling:has(#cuts:not([hidden])) section {bottom:max(143px,calc(128px + env(safe-area-inset-bottom)))}
+    .steering:has(#cuts:not([hidden])) section {bottom:max(143px,calc(128px + env(safe-area-inset-bottom)))}
     .original section {bottom:54%}
     #swap {padding:0 9px}
   }
@@ -226,7 +226,7 @@
     canvas {top:0;height:100%;width:80%}
     .original canvas {width:100%}
     .runner .wave {top:64px}
-    .bowling .wave {top:10px}
+    .steering .wave {top:10px}
     .squash .wave {top:62px;left:15%}
     .squash footer {flex-direction:row;justify-content:space-between;gap:6px}
     .squash .keys {display:contents}
@@ -240,20 +240,20 @@
     .squash #cuts {margin:auto}
     .squash section {top:45%;bottom:auto;right:2%}
     section,.runner section {right:3%;width:25%;top:50%;bottom:auto;transform:translateY(-50%)}
-    .bowling:has(#cuts:not([hidden])) section {bottom:auto}
+    .steering:has(#cuts:not([hidden])) section {bottom:auto}
     #play {min-height:40px;min-width:130px;font-size:15px} p {margin-bottom:12px}
     .keys {position:absolute;bottom:0;width:100%;justify-content:space-between;pointer-events:none}
     .keys button {width:44px;min-height:44px;pointer-events:auto}
   }
   @media(min-width:901px) and (max-width:1000px) {
-    :is(.rocket,.bowling) #save {width:43px;padding:0}
-    :is(.rocket,.bowling) #save span {display:none}
-    .bowling #swap {position:absolute;top:52px;min-height:34px}
+    :is(.rocket,.steering) #save {width:43px;padding:0}
+    :is(.rocket,.steering) #save span {display:none}
+    .steering #swap {position:absolute;top:52px;min-height:34px}
   }
   @media(max-width:360px) {
     #range button {font-size:12px;padding:0 6px}
-    .bowling #swap span {display:none}
-    .bowling h1 {font-size:21px}
+    .steering #swap span {display:none}
+    .steering h1 {font-size:21px}
   }
   .rocket canvas {width:100%}
   .rocket .wave,.rocket p,#flight {background:#161837e8;border:1px solid #afa5ff45;border-radius:14px;padding:8px 16px;width:fit-content}
@@ -282,14 +282,14 @@
     #phase {font-size:11px}
   }
   @media(max-width:900px) {
-    :is(.rocket,.bowling) #swap {position:absolute;top:52px;min-height:34px}
+    :is(.rocket,.steering) #swap {position:absolute;top:52px;min-height:34px}
     .rocket h1 {font-size:21px}
   }
   @media(max-width:560px) {
-    .rocket .wave,.bowling:has(#swap:not([hidden])) .wave {left:auto;right:3%;transform:none;top:66px}
+    .rocket .wave,.steering:has(#swap:not([hidden])) .wave {left:auto;right:3%;transform:none;top:66px}
     .rocket #takeover {top:125px}
-    :is(.rocket,.bowling):has(#look:not([hidden])) .wave {left:auto;right:3%;transform:none;top:110px}
-    :is(.rocket,.bowling):has(#look:not([hidden])) #takeover {left:3%;right:auto;transform:none;top:110px}
+    :is(.rocket,.steering):has(#look:not([hidden])) .wave {left:auto;right:3%;transform:none;top:110px}
+    :is(.rocket,.steering):has(#look:not([hidden])) #takeover {left:3%;right:auto;transform:none;top:110px}
   }
   @media(max-width:415px) {
     .rocket #jump button {width:100px}
