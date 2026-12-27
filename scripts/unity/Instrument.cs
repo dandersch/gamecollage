@@ -171,6 +171,18 @@ class Instrument {
                 foreach (var op in method.Body.Instructions.ToArray()) {
                     var call = op.Operand as MethodReference;
                     if (call == null) continue;
+                    if (reader != null && call.FullName == "System.Void UnityEngine.SceneManagement.SceneManager::LoadScene(System.Int32)") {
+                        op.Operand = hooks["LoadLevel"];
+                        continue;
+                    }
+                    if (reader != null && call.FullName == "System.Void UnityEngine.Object::Destroy(UnityEngine.Object)") {
+                        op.Operand = hooks["DestroyObject"];
+                        continue;
+                    }
+                    if (reader != null && call.FullName == "System.Void UnityEngine.AudioSource::PlayClipAtPoint(UnityEngine.AudioClip,UnityEngine.Vector3,System.Single)") {
+                        op.Operand = hooks["PointShot"];
+                        continue;
+                    }
                     // Unity throws on instanced draws with a null graphics
                     // device. Preserve argument evaluation and the real draw
                     // in the graphical player, even on the same call path.
@@ -262,7 +274,13 @@ class Instrument {
             body.Emit(OpCodes.Ret);
             begin = original.GetType(args[4]).Methods.Single(m => m.Name == "Start");
         }
-        begin.Body.GetILProcessor().InsertBefore(begin.Body.Instructions[0], Instruction.Create(OpCodes.Call, hooks["Begin"]));
+        var init = begin.Body.GetILProcessor();
+        var entry = begin.Body.Instructions[0];
+        init.InsertBefore(entry, Instruction.Create(OpCodes.Call, hooks["Begin"]));
+        if (discover && hooks.ContainsKey("Watch")) {
+            init.InsertBefore(entry, Instruction.Create(OpCodes.Ldarg_0));
+            init.InsertBefore(entry, Instruction.Create(OpCodes.Call, hooks["Watch"]));
+        }
         var output = Path.Combine(Path.GetDirectoryName(args[1]), Path.GetFileName(original.FileName));
         if (hooks.ContainsKey("SetAxes")) {
             NativeInputs(original, hooks, reader);

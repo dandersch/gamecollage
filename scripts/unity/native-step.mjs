@@ -19,7 +19,8 @@ export function start(module, length, prepare, tick = 0, rigid) {
     return poses;
   }
   function advance(keys) {
-    state[0] = (keys & 1) - (keys >> 1 & 1);
+    // Three horizontal values per bank: -1..1 released, 3..5 held.
+    state[0] = (keys & 1) - (keys >> 1 & 1) + ((keys & 16) >> 2);
     state[1] = (keys >> 2 & 1) - (keys >> 3 & 1);
     step();
     ++tick;
@@ -36,7 +37,8 @@ export function start(module, length, prepare, tick = 0, rigid) {
 }
 
 export const fallen = frame => frame[3] < -.1;
-export const ended = (game, frame) => game === 'rocket' ? frame[18] >= 2 : game === 'native' && fallen(frame);
+export const ended = (game, frame) => game === 'rocket' ? frame[18] >= 2 :
+  game.startsWith('unity-') ? frame.at(-5) === -1 : game === 'native' && fallen(frame);
 
 export function compare(module, references) {
   let playable = 0, wakes = 0;

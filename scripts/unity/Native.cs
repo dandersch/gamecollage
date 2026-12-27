@@ -29,7 +29,9 @@ public static partial class Probe {
 
 #if !ROCKET
     [Serializable] class Stage {
-#if !MEMORY_POSES
+#if VECTOR
+        public Vector3[] bodies = Array.ConvertAll(actors, b => b.position);
+#elif !MEMORY_POSES
         public float fov = eye.fieldOfView;
         public float ortho = eye.orthographic ? eye.orthographicSize : 0;
         public Vector3[] rim = Support(ground);
@@ -106,6 +108,26 @@ public static partial class Probe {
     public static bool Pulse() { return frame == Time.captureFramerate; }
     public static bool Launch(Component component) { return Pulse(); }
     public static bool Rendering() { return SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null; }
+    public static void Watch(Component component) { reader = component; }
+    public static void DestroyObject(UnityEngine.Object target) {
+#if VECTOR
+        // Leave the last pose intact for LateUpdate (e.g. a camera still
+        // following this object). There will be no next tick in this cut.
+        if (capturing && reader && (target == reader || target == reader.gameObject)) {
+            boundary = true;
+            return;
+        }
+#endif
+        UnityEngine.Object.Destroy(target);
+    }
+    public static void LoadLevel(int index) {
+#if VECTOR
+        // A clip owns one scene. Stop on the request, before Unity starts
+        // loading the next scene's files. Startup and scouting still load it.
+        if (capturing) { boundary = true; return; }
+#endif
+        SceneManager.LoadScene(index);
+    }
 
     // Measure when gameplay actually consumes the pair. No managed object
     // names, transforms or callbacks from the scout go into the cut.
@@ -157,14 +179,18 @@ public static partial class Probe {
 
     public static void OneShot(AudioSource source, AudioClip clip) { ScaledShot(source, clip, 1); }
 
+    public static void PointShot(AudioClip clip, Vector3 position, float scale) {
+        ScaledShot(null, clip, scale);
+    }
+
     public static void ScaledShot(AudioSource source, AudioClip clip, float scale) {
         if (clips == null) return;
         for (int i = 0; i < clips.Length; i++) {
             if (!ReferenceEquals(clips[i], clip)) continue;
             if (used == cues.Length) throw new InvalidOperationException("Audio buffer exhausted");
             cues[used++] = i + 1;
-            cues[used++] = source.pitch;
-            cues[used++] = source.volume * scale;
+            cues[used++] = source ? source.pitch : 1;
+            cues[used++] = source ? source.volume * scale : scale;
             return;
         }
         throw new InvalidOperationException("Unknown audio clip");
@@ -182,11 +208,57 @@ public static partial class Probe {
 
     public static unsafe void SetAxes(float* io) {
         h = io[0]; v = io[1];
+#if VECTOR
+        // Keep the two-float exchange shared with the desktop recorder.
+        button = h > 1;
+        if (button) h -= 4;
+#endif
     }
+
+#if VECTOR
+    static Rigidbody[] actors;
+    static bool capturing, boundary;
+
+    static void Layout() {
+        var rows = new List<string>();
+        foreach (var shape in UnityEngine.Object.FindObjectsOfType<Collider>()) {
+            if (!shape.enabled) continue;
+            var body = shape.attachedRigidbody;
+            var t = shape.transform;
+            var box = shape as BoxCollider;
+            var center = shape.bounds.center;
+            var size = box ? Vector3.Scale(box.size, t.lossyScale) : shape.bounds.size;
+            var rotation = box ? t.rotation : Quaternion.identity;
+            if (body) {
+                var inv = Quaternion.Inverse(body.rotation);
+                center = inv * (center - body.position);
+                rotation = inv * rotation;
+            }
+            rows.Add(JsonUtility.ToJson(new Shape {
+                body = body ? Array.IndexOf(actors, body) : -1,
+                trigger = shape.isTrigger, sphere = shape is SphereCollider,
+                center = center, size = size, rotation = rotation
+            }));
+        }
+        File.WriteAllText("layout.json", "[" + string.Join(",", rows) + "]");
+    }
+
+    [Serializable] class Shape {
+        public int body;
+        public bool trigger, sphere;
+        public Vector3 center, size;
+        public Quaternion rotation;
+    }
+#endif
 
 #if !ROCKET
     static void Discover() {
-#if MEMORY_POSES
+#if VECTOR
+        capturing = true;
+        boundary = false;
+        actors = UnityEngine.Object.FindObjectsOfType<Rigidbody>();
+        int capacity = actors.Length;
+#elif MEMORY_POSES
         const int capacity = 0;
 #else
         eye = Camera.main;
@@ -231,7 +303,20 @@ public static partial class Probe {
 #endif
 
     public static unsafe void Observe(float* io) {
-#if !MEMORY_POSES
+#if VECTOR
+        // Reuse the last unused camera word as a clip boundary flag.
+        io[Words-5] = boundary || !reader ? -1 : 0;
+        for (int i = 0; i < actors.Length; ++i) {
+            var body = actors[i];
+            float* p = io + 2 + i * Stride;
+            for (int j = 0; j < Stride; ++j) p[j] = 0;
+            if (!body || !body.gameObject.activeInHierarchy) continue;
+            var pos = body.position;
+            var rot = body.rotation;
+            p[0] = pos.x; p[1] = pos.y; p[2] = pos.z;
+            p[6] = rot.x; p[7] = rot.y; p[8] = rot.z; p[9] = rot.w;
+        }
+#elif !MEMORY_POSES
         for (int i = 2; i < CueOffset; i++) io[i] = 0;
         for (int i = 0; i < count; i++) {
             var shape = shapes[i];
@@ -289,6 +374,9 @@ public static partial class Probe {
             int k = keys[index] - '0';
             h = (k & 1) - ((k >> 1) & 1);
             v = ((k >> 2) & 1) - ((k >> 3) & 1);
+#if VECTOR
+            button = (k & 16) != 0;
+#endif
         }
 
         void Update() { ++updates; }
@@ -313,6 +401,10 @@ public static partial class Probe {
                 if (frame >= StartFrame) Observe(io);
                 if (frame == StartFrame + warmups[pass].Length - 1) {
                     h = v = 0;
+#if VECTOR
+                    button = false;
+                    capturing = false;
+#endif
                     pass++;
 #if DISCOVER
                     if (enter != null) enter();
@@ -339,6 +431,9 @@ public static partial class Probe {
                 for (int i = 0; i < Words; ++i) io[i] = 0;
                 SetAxes(io);
                 Observe(io);
+#if VECTOR
+                Layout();
+#endif
                 var stage = new Stage();
                 for (int i = 0; i < Words; i++) stage.frame[i] = io[i];
                 File.WriteAllText("stage.json", JsonUtility.ToJson(stage));

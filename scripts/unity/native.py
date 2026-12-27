@@ -48,12 +48,14 @@ ROUTES = dict(impact='0'*TICKS, escape='5'*TICKS, reverse='8'*TICKS,
 
 def axes(route):
     for k in (ord(c) - 48 for c in route):
-        yield struct.pack('<ff', (k & 1) - (k >> 1 & 1), (k >> 2 & 1) - (k >> 3 & 1))
+        yield struct.pack('<ff', (k & 1) - (k >> 1 & 1) + (k & 16) // 4, (k >> 2 & 1) - (k >> 3 & 1))
 
 
 def finished(game, frame):
     if game == 'rocket':
         return struct.unpack_from('<f', frame, 18*4)[0] >= 2  # Success or Failure, not Settling
+    if game.startswith('unity-'):
+        return struct.unpack_from('<f', frame, -5*4)[0] == -1
     return game == 'native' and struct.unpack_from('<f', frame, 12)[0] < -.1
 
 
@@ -116,6 +118,34 @@ def buttons(keys):
     return ''.join(chr(48+k) for k in keys)
 
 
+def movement_seeds(ticks, button):
+    directions = dict(neutral=0, right=1, left=2, forward=4, back=8,
+                      forwardRight=5, forwardLeft=6, backRight=9, backLeft=10)
+    if button:
+        directions.update({'action-' + name: key | 16 for name, key in directions.items()})
+    shots = {name: buttons([key])*ticks for name, key in directions.items()}
+    # Exercise pressing and releasing the action independently of steering.
+    third = ticks // 3
+    shots['turn'] = buttons([5]*third + [22 if button else 6]*third + [0]*(ticks - 2*third))
+    return shots
+
+
+def movement_checks(shots):
+    ticks = len(shots['neutral'])
+    keys = [route[0] for name, route in shots.items() if name != 'turn']
+    rng = random.Random(41)
+    for hold in (1, 5, 15, 40):
+        for _ in range(30):
+            route = ''
+            while len(route) < ticks:
+                route += rng.choice(keys) * rng.randint(1, hold)
+            yield route[:ticks]
+
+
+class ColdRoutes(ValueError):
+    """Inputs still missing after tracing them at this checkpoint."""
+
+
 def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0, demo=None):
     trace = Trace(*entry, None, worker, origin=origin)
     wasm = out / 'step.wasm'
@@ -148,6 +178,10 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
                 route += '0'*rng.randrange(5, 65) + '4'*rng.randrange(5, 35)
             approaches.append(route[:ticks].ljust(ticks, '0'))
         rng.shuffle(approaches)
+        holds = ()
+    elif 'neutral' in shots:
+        routes = list(shots.values())
+        approaches = list(movement_checks(shots))
         holds = ()
     elif shots:
         routes = list(shots.values())
@@ -211,6 +245,8 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
                 others = [route for _, route in failures if route not in routes]
                 routes.extend(random.Random(41).sample(others, min(batch-len(routes), len(others))))
             if any(route in references for route in routes):
+                if 'neutral' in shots:
+                    raise ColdRoutes(*routes[:batch])
                 raise ValueError('Wasm still misses a traced route')
             print(f'Retraining {len(routes)} of {len(failures)} failed routes', flush=True)
         else:
@@ -220,7 +256,7 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
             # A Unity verdict can truncate a route before its padded end.
             traced = tuple(references)
             unused = [route for route in approaches if not route.startswith(traced)]
-            sample = random.Random(41).sample(unused, min(len(unused), 8 if demo or game == 'rocket' else 24))
+            sample = random.Random(41).sample(unused, min(len(unused), 8 if demo or game == 'rocket' or 'neutral' in shots else 24))
             traces = pool.map(train, repeat(mem.fileno()), repeat(entry), repeat(worker), sample,
                               repeat(words), repeat(game))
             for i, (route, (_, _, _, states)) in enumerate(zip(sample, traces)):
@@ -350,16 +386,17 @@ def prepared(out, game, source, gpu=False, scout_only=False):
             dll = spec.get('assembly', 'Assembly-CSharp.dll')
             (lib / dll).rename(root / dll)
         run('gcc', '-O2', '-shared', '-fPIC', '-o', root / 'libcheckpoint.so', SRC / 'checkpoint.c')
-        run('mcs', '-target:library', '-unsafe', '-nostdlib', '-noconfig',
+        world = ['-define:WORLD', f'-r:{lib}/UnityEngine.TerrainModule.dll', SRC / 'World.cs']
+        compiler = ['mcs', '-target:library', '-unsafe', '-nostdlib', '-noconfig',
             *(['-define:MEMORY_POSES'] if gpu == 'memory' else []),
             *(['-define:DISCOVER'] if discover else []),
-            *(['-define:WORLD', f'-r:{lib}/UnityEngine.TerrainModule.dll', SRC / 'World.cs']
-              if (discover and not scout_only) or game in ('bowling', 'rocket') else []),
+            *(world if game in ('bowling', 'rocket') else []),
             *(['-define:ROCKET', f'-r:{root / dll}', SRC / 'Rocket.cs'] if game == 'rocket' else []),
             *(f'-r:{lib}/{name}.dll' for name in ['mscorlib', 'System', 'UnityEngine.CoreModule',
                                                   'UnityEngine.PhysicsModule', 'UnityEngine.JSONSerializeModule',
                                                   'UnityEngine.AudioModule', 'UnityEngine.ImageConversionModule', 'netstandard']),
-            f'-out:{lib}/Probe.dll', SRC / 'Native.cs', SRC / 'Support.cs', SRC / 'Lighting.cs')
+            f'-out:{lib}/Probe.dll', SRC / 'Native.cs', SRC / 'Support.cs', SRC / 'Lighting.cs']
+        run(*compiler)
         run('mcs', f'-r:{CECIL}', f'-out:{root}/instrument.exe', SRC / 'Instrument.cs')
         run('mono', root / 'instrument.exe', '--discover' if discover else root / dll, lib / 'Probe.dll',
             *(candidates if discover else [*spec['menu'], spec['begin']]), cwd=root)
@@ -380,23 +417,34 @@ def prepared(out, game, source, gpu=False, scout_only=False):
                     yield found
                     return
                 keys = found['keys']
-                if not keys:
-                    raise ValueError(f"Verified {found['mode']} input in {out / 'discovery.json'}; "
-                                     'the offline player still requires a keyboard steering pair')
                 first, last, hz = found['first'], found['last'], found['hz']
                 if hz != 50:
                     raise ValueError('The lifted Unity clock requires a 50 Hz simulation')
                 # Let the input phase settle before freezing the loop. Warm
                 # through its end and keep a second of follow-through.
                 start = first + hz // 5
+                info = lib.parent / 'app.info'
+                title = info.read_text().strip().split('\n')[-1] if info.exists() else player.stem
+                spec['frame'] = start
+                if not keys:
+                    env['CUT_FRAME'] = str(start)
+                    env['GLIBC_TUNABLES'] += ',-FMA,-FMA4,-SSE4_1'
+                    run(*compiler, '-define:VECTOR')
+                    ticks = min(last - start, 2*hz)
+                    if ticks < hz // 2:
+                        raise ValueError('Too few consecutive control frames for movement calibration')
+                    button = 'button' in found['responses']
+                    # First contact can lazily compile a managed callback.
+                    # Exercise all directions before freezing Mono's code.
+                    warmup = ','.join(movement_seeds(ticks + hz, button).values())
+                    yield root, cmd, env, warmup, dict(title=title, ticks=ticks, button=button)
+                    return
+                run(*compiler, *world)
                 ticks = last - start + 1 + hz
                 if ticks <= max(POSE_TICKS):
                     raise ValueError('Too few consecutive control frames for pose calibration')
-                spec['frame'] = start
                 warmup = ','.join(key * (((last + hz-1)//hz)*hz - start + 1) for key in '01')
                 print(f'Found {keys}: polled at {first}..{last}; checkpoint {start-1}, {ticks} ticks', flush=True)
-                info = lib.parent / 'app.info'
-                title = info.read_text().strip().split('\n')[-1] if info.exists() else player.stem
                 controls = dict(title=title, keys=keys[:2], ticks=ticks)
             elif game == 'rocket':
                 # Keep Unity's allocator from committing pages mid-flight.
@@ -444,12 +492,12 @@ def prepared(out, game, source, gpu=False, scout_only=False):
 
 
 @contextmanager
-def checkpoint(out, game, source, lead=(), demo=None, record=None, gpu=False):
+def checkpoint(out, game, source, lead=(), demo=None, record=None, gpu=False, extra_warmups=()):
     with prepared(out, game, source, gpu) as (root, cmd, env, warmup, controls):
         log = out / 'unity.log'
         if lead:
             (root / 'prefix.bin').write_bytes(b''.join(axes(buttons(lead))))
-        live = dict(env, LD_PRELOAD=root / 'libcheckpoint.so', CUT_WARMUP=warmup)
+        live = dict(env, LD_PRELOAD=root / 'libcheckpoint.so', CUT_WARMUP=','.join([warmup, *extra_warmups]))
         if record:
             live['CUT_RECORD'] = '1'
         with subprocess.Popen(cmd, cwd=root, env=live, stdin=record, stdout=subprocess.DEVNULL) as p:
@@ -466,6 +514,8 @@ def checkpoint(out, game, source, lead=(), demo=None, record=None, gpu=False):
                     raise TimeoutError(log)
                 stage = json.loads((root / 'stage.json').read_text())
                 stage.update(controls)
+                if 'button' in controls:
+                    stage['layout'] = json.loads((root / 'layout.json').read_bytes())
                 words = len(stage['frame']) - 2
                 if demo:
                     stage['origin'] = len(lead)
@@ -484,7 +534,8 @@ def checkpoint(out, game, source, lead=(), demo=None, record=None, gpu=False):
                     p.kill()
 
 
-def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, source=None, interval=None, gpu=False):
+def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, source=None, interval=None, gpu=False,
+            extra_warmups=()):
     discover = game.startswith('unity-')
     spec = {} if discover else json.loads((SRC / f'{game}.json').read_text())
     shots = {}
@@ -508,10 +559,14 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
         if len(lead) + len(demo) > spec.get('ticks', TICKS):
             raise ValueError('Selection exceeds the warmed Unity run')
     log = out / 'unity.log'
-    with checkpoint(out, game, source, lead, demo, gpu=gpu) as (p, root, cmd, env, words):
+    with checkpoint(out, game, source, lead, demo, gpu=gpu, extra_warmups=extra_warmups) as (p, root, cmd, env, words):
         if discover:
-            ticks = json.loads((out / 'stage.json').read_bytes())['ticks']
-            shots = steering_seeds(ticks, ticks//3, ticks//20, list(product((0, ticks//6, ticks//2), (1, 3, 6))))
+            stage = json.loads((out / 'stage.json').read_bytes())
+            ticks = stage['ticks']
+            if 'layout' in stage:
+                shots = movement_seeds(ticks, stage['button'])
+            else:
+                shots = steering_seeds(ticks, ticks//3, ticks//20, list(product((0, ticks//6, ticks//2), (1, 3, 6))))
         entry = [int(v, 16) for v in (root / 'entry').read_text().split()]
         worker = parked_worker(p.pid, 'Job.worker 0')
         trace, references = lift(out, p.pid, entry, worker, name, shots, words if shots or port or demo else 0,
@@ -543,7 +598,7 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
                 keys = b'04' if game == 'rocket' else bytes(range(48, 52 if shots else 64))
                 serve(port, out, name, ticks, keys, trace, references, check, expand)
         if shots or demo:
-            control = references['clip' if demo else 'delay-32' if game == 'rocket' else 'right-counter']
+            control = references['clip' if demo else 'delay-32' if game == 'rocket' else 'turn' if 'turn' in shots else 'right-counter']
             (root / 'axes.bin').write_bytes(b''.join(axes(control['keys'])))
         p.send_signal(signal.SIGCONT)
         if p.wait(timeout=10):
@@ -582,6 +637,26 @@ def cut(out, game, gpu=False):
         ticks = stage.pop('ticks') if game.startswith('unity-') else json.loads((SRC / f'{game}.json').read_text())['ticks']
         data = dict(game=game, ticks=ticks, stage=stage, demo=[0]*ticks,
                     snapshot=dict(tick=0, inputs=[], dt=.02))
+        if 'layout' in stage:
+            refs = json.loads((out / 'references.json').read_bytes())
+            # Actor order can change on scene reload. Identify the controlled
+            # body in this checkpoint rather than trusting the scout's index.
+            def position(row, i):
+                return struct.unpack('<3f', struct.pack('<3I', *row[i:i+3]))
+
+            def response(states, i):
+                return max((math.dist(position(a, i), position(b, i))
+                            for a, b in zip(refs['neutral']['states'], states)
+                            if any(a[i+6:i+10]) and any(b[i+6:i+10])), default=0)
+
+            distance, actor, route = max((response(refs[name]['states'], 12*i), i, name)
+                                         for name in movement_seeds(ticks, stage['button'])
+                                         for i in range(len(stage['bodies'])))
+            if not distance > .01:
+                raise ValueError('No controllable body in the lifted interval')
+            stage['player'] = actor
+            data['demo'] = [ord(k)-48 for k in refs[route]['keys']]
+            return data
         if gpu:
             with gzip.open(out / 'draws.json.gz') as stream:
                 payload = json.load(stream)
@@ -718,5 +793,12 @@ if __name__ == '__main__':
         with prepared(out, game, args.source, args.gpu):
             bundle(out, game, args.pair, args.gpu)
     else:
-        capture(out, game, args.serve, args.pair, args.on_demand, args.source, args.window, args.gpu)
+        try:
+            capture(out, game, args.serve, args.pair, args.on_demand, args.source, args.window, args.gpu)
+        except ColdRoutes as cold:
+            # The lifter decodes the frozen code pages, not code Mono
+            # generates during a trace. Warm the misses in the real player
+            # once, then rebuild and recheck everything at the new addresses.
+            print(f'Restarting with {len(cold.args)} extra warmup routes', flush=True)
+            capture(out, game, source=args.source, gpu=args.gpu, extra_warmups=cold.args)
         bundle(out, game, args.pair, args.gpu)

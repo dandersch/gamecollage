@@ -84,7 +84,11 @@ class DiscoveryTest(unittest.TestCase):
             (root / 'out').mkdir()
             (root / 'Probe.cs').write_text('''
                 namespace UnityEngine {
-                    public class MonoBehaviour {}
+                    public class Object { public static void Destroy(Object target) { throw new System.Exception(); } }
+                    public class MonoBehaviour : Object {}
+                    namespace SceneManagement {
+                        public class SceneManager { public static void LoadScene(int level) { throw new System.Exception(); } }
+                    }
                     public struct Vector2 { public float x, y; }
                     public class Input { public static float GetAxis(string name) => 7; }
                     namespace InputSystem {
@@ -96,7 +100,11 @@ class DiscoveryTest(unittest.TestCase):
                     }
                 }
                 public static class Probe {
-                    public static void Begin() {}
+                    static UnityEngine.Object reader;
+                    public static void Begin() { reader = null; }
+                    public static void Watch(UnityEngine.Object component) { reader = component; }
+                    public static void DestroyObject(UnityEngine.Object obj) { if (obj == reader) System.Console.Write(" end"); }
+                    public static void LoadLevel(int level) { System.Console.Write(" level " + level); }
                     public static void SetAxes() {}
                     public static float Horizontal(object o) => -2;
                     public static float Vertical(object o) => 3;
@@ -126,7 +134,13 @@ class DiscoveryTest(unittest.TestCase):
                         System.Console.Write(x + "," + y);
                     }
                     #endif
-                    static void Main() { new Behaviour().FixedUpdate(); }
+                    void Start() {}
+                    static void Main() {
+                        var player = new Behaviour();
+                        player.Start(); player.FixedUpdate();
+                        Object.Destroy(new Behaviour()); Object.Destroy(player);
+                        UnityEngine.SceneManagement.SceneManager.LoadScene(3);
+                    }
                     #endif
                 }''')
             subprocess.run(['mcs', f'-r:{CECIL}', '-out:instrument.exe', SRC / 'Instrument.cs'], cwd=root, check=True)
@@ -139,7 +153,7 @@ class DiscoveryTest(unittest.TestCase):
                     subprocess.run([*build, '-define:' + mode.upper(), '-out:Pilot.exe'], cwd=root, check=True, capture_output=True)
                     subprocess.run(command, cwd=root, check=True, capture_output=True)
                     self.assertEqual((root / 'movement').read_text().splitlines()[:2], ['Pilot.exe', mode])
-                    self.assertEqual(subprocess.check_output(['mono', 'out/Pilot.exe'], cwd=root), b'-2,3')
+                    self.assertEqual(subprocess.check_output(['mono', 'out/Pilot.exe'], cwd=root), b'-2,3 end level 3')
             subprocess.run([*build, '-target:library', '-out:Other.dll'], cwd=root, check=True)
             failed = subprocess.run(command, cwd=root, capture_output=True, text=True)
             self.assertNotEqual(failed.returncode, 0)
