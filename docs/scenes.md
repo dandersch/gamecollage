@@ -249,6 +249,12 @@ xvfb-run -a uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scri
   --quick --memory-poses --source .cache/godot4/racing.pck --out .cache/racing-memory
 ```
 
+Add `--window demo 155 310` to start partway through the drive. The
+graphics process replays the first 155 inputs before sampling. The
+simulation starts directly at the selected checkpoint. Only the private
+build directory keeps the lead-in for later graphics calibration. Select
+at least six ticks and include enough motion to distinguish the bindings.
+
 The graphics launch and the stripped Wasm simulation play the same controls
 on the same clock. The [binder](../scripts/slices/bindings.py) groups GPU
 draws by geometry, finds a [perspective camera](slicing.md#find-the-perspective-camera)

@@ -133,6 +133,8 @@ def compile_cut(out, args):
             control = 'clip'
             if args.window:
                 stage['origin'] = len(lead)
+                if args.gpu == 'memory':
+                    stage['lead'] = lead
             else:
                 demo = tracks['demo']
             seeds, routes = window.branches(game, demo, args.quick)
@@ -301,8 +303,6 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.gpu and (not args.source or args.serve):
         parser.error('GL capture requires --source and an offline build')
-    if args.gpu == 'memory' and args.window and int(args.window[1]) != 0:
-        parser.error('Pose discovery requires a route starting at the opening frame')
     if args.on_demand and not args.serve:
         parser.error('--on-demand requires --serve')
     if (args.serve or args.window) and args.bundle_only:

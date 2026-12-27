@@ -51,9 +51,12 @@ def capture(stage, source, trusted, references, demo, wasm):
             (root / 'pose.bin').write_bytes(struct.pack(f'<{len(pose)}f', *pose))
             frames, options = [36], []
         else:
-            if stage.get('origin') or len(demo) < 6:
-                raise ValueError('Discover poses from the opening with at least six input ticks')
-            (root / 'tape.json').write_text(json.dumps(dict(actions=stage['actions'], keys=demo)))
+            # Only the graphics process replays the lead. The first sampled
+            # submission must correspond to the Wasm checkpoint, not spawn.
+            lead = stage.pop('lead', [])
+            if len(lead) != stage.get('origin', 0) or len(demo) < 6:
+                raise ValueError('Pose discovery needs the lead-in and at least six input ticks')
+            (root / 'tape.json').write_text(json.dumps(dict(actions=stage['actions'], keys=lead + demo)))
             # Include early motion before objects can disappear.
             ticks = {0, 1, 3, 6, 12, 24} | {len(demo)*j//16 for j in range(1, 17)}
             frames = [stage['tick']+i for i in sorted(ticks) if i <= len(demo)]
