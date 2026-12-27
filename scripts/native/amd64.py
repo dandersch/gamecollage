@@ -23,14 +23,14 @@ VECTORS = {M.PXOR: 'v128.xor', M.XORPS: 'v128.xor', M.PAND: 'v128.and', M.ANDPS:
            M.ADDPD: 'f64x2.add', M.MULPD: 'f64x2.mul', M.SUBPD: 'f64x2.sub', M.DIVPD: 'f64x2.div',
            M.POR: 'v128.or', M.ORPS: 'v128.or', M.PADDD: 'i32x4.add', M.PADDQ: 'i64x2.add',
            M.PSUBW: 'i16x8.sub', M.PSUBQ: 'i64x2.sub', M.PMULLW: 'i16x8.mul', M.PCMPGTB: 'i8x16.gt_s',
-           M.PSUBB: 'i8x16.sub', M.PCMPEQB: 'i8x16.eq', M.PMINUB: 'i8x16.min_u',
+           M.PSUBB: 'i8x16.sub', M.PCMPEQB: 'i8x16.eq', M.PCMPEQW: 'i16x8.eq', M.PMINUB: 'i8x16.min_u',
            M.PMINUD: 'i32x4.min_u', M.PMINSD: 'i32x4.min_s', M.PMAXUD: 'i32x4.max_u', M.PMAXSD: 'i32x4.max_s',
            M.PADDB: 'i8x16.add', M.PSUBD: 'i32x4.sub', M.PCMPGTD: 'i32x4.gt_s', M.PCMPGTQ: 'i64x2.gt_s',
            M.PCMPGTW: 'i16x8.gt_s', M.PCMPEQD: 'i32x4.eq', M.PACKUSWB: 'i8x16.narrow_i16x8_u'}
 UNPACK = {M.PUNPCKLBW: 1, M.PUNPCKLWD: 2, M.PUNPCKLDQ: 4, M.PUNPCKLQDQ: 8,
           M.UNPCKLPS: 4, M.UNPCKHPS: -4, M.UNPCKLPD: 8, M.UNPCKHPD: -8,
           M.PUNPCKHBW: -1, M.PUNPCKHWD: -2, M.PUNPCKHDQ: -4, M.PUNPCKHQDQ: -8}
-SHIFTS = {M.PSRAD: 'i32x4.shr_s', M.PSRLQ: 'i64x2.shr_u', M.PSRLW: 'i16x8.shr_u',
+SHIFTS = {M.PSRAD: 'i32x4.shr_s', M.PSRAW: 'i16x8.shr_s', M.PSRLQ: 'i64x2.shr_u', M.PSRLW: 'i16x8.shr_u',
           M.PSRLD: 'i32x4.shr_u', M.PSLLQ: 'i64x2.shl', M.PSLLD: 'i32x4.shl'}
 FLOAT = {M.ADDSS: 'f32.add', M.MULSS: 'f32.mul', M.SUBSS: 'f32.sub', M.DIVSS: 'f32.div',
          M.ADDSD: 'f64.add', M.MULSD: 'f64.mul', M.SUBSD: 'f64.sub', M.DIVSD: 'f64.div'}
@@ -579,6 +579,8 @@ def vector(p, i):
         result = f'(v128.bitselect {a} {b} (f32x4.{cmp} {a} {b}))'
     elif op == M.SQRTPD:
         result = f'(f64x2.sqrt {b})'
+    elif op == M.ROUNDPD:
+        result = round_sse(p, i, 'f64x2', b)
     elif op in (M.SQRTPS, M.RSQRTPS, M.RCPPS):
         result = b if op == M.RCPPS else f'(f32x4.sqrt {b})'
         if op != M.SQRTPS:
@@ -651,8 +653,8 @@ def vector(p, i):
         result = shuffle(ZERO, a, (max(0, 16 + n - i.immediate8) for n in range(16)))
     elif op in SHIFTS and i.op1_kind == Kind.IMMEDIATE8:
         # SSE shifts bits off the end; Wasm masks counts to the lane width.
-        lane = 64 if op in (M.PSLLQ, M.PSRLQ) else 16 if op == M.PSRLW else 32
-        count = min(i.immediate8, 31) if op == M.PSRAD else i.immediate8
+        lane = 64 if op in (M.PSLLQ, M.PSRLQ) else 16 if op in (M.PSRLW, M.PSRAW) else 32
+        count = min(i.immediate8, lane-1) if op in (M.PSRAD, M.PSRAW) else i.immediate8
         result = ZERO if count >= lane else f'({SHIFTS[op]} {a} (i32.const {count}))'
     elif op in FLOAT or op in (M.CVTSI2SS, M.CVTSI2SD, M.CVTSS2SD, M.CVTSD2SS, M.COMISS, M.COMISD,
                               M.UCOMISS, M.UCOMISD, M.CMPSS, M.CMPSD, M.SQRTSS, M.SQRTSD,
@@ -684,16 +686,7 @@ def vector(p, i):
         elif op in (M.SQRTSS, M.SQRTSD):
             value = f'({t}.sqrt {scalar(i, b, t)})'
         elif op in (M.ROUNDSS, M.ROUNDSD):
-            y = scalar(i, b, t)
-            modes = ('nearest', 'floor', 'ceil', 'trunc')
-            # Bit 2 selects MXCSR instead of the immediate. Non-sparse
-            # programs use the default round-to-nearest environment.
-            mode = 0 if i.immediate8 & 4 else i.immediate8 & 3
-            value = f'({t}.{modes[mode]} {y})'
-            if i.immediate8 & 4 and hasattr(p, 'mxcsr'):
-                for rc in range(1, 4):
-                    test = f'(i64.eq (i64.and (global.get $mxcsr) (i64.const 24576)) (i64.const {rc << 13}))'
-                    value = f'(if (result {t}) {test} (then ({t}.{modes[rc]} {y})) (else {value}))'
+            value = round_sse(p, i, t, scalar(i, b, t))
         elif op in (M.MINSS, M.MAXSS, M.MINSD, M.MAXSD):
             y = scalar(i, b, t)
             test = 'lt' if op in (M.MINSS, M.MINSD) else 'gt'
@@ -706,6 +699,20 @@ def vector(p, i):
     else:
         raise NotImplementedError
     return write(p, i, result)
+
+
+def round_sse(p, i, t, y):
+    modes = ('nearest', 'floor', 'ceil', 'trunc')
+    # Bit 2 selects MXCSR instead of the immediate. Non-sparse programs
+    # use the default round-to-nearest environment.
+    mode = 0 if i.immediate8 & 4 else i.immediate8 & 3
+    value = f'({t}.{modes[mode]} {y})'
+    if i.immediate8 & 4 and hasattr(p, 'mxcsr'):
+        result = 'v128' if t == 'f64x2' else t
+        for rc in range(1, 4):
+            test = f'(i64.eq (i64.and (global.get $mxcsr) (i64.const 24576)) (i64.const {rc << 13}))'
+            value = f'(if (result {result}) {test} (then ({t}.{modes[rc]} {y})) (else {value}))'
+    return value
 
 
 def scalar(i, value, t):
