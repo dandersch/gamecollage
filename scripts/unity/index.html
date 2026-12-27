@@ -240,8 +240,9 @@
     .keys {position:absolute;bottom:0;width:100%;justify-content:space-between;pointer-events:none}
     .keys button {width:44px;min-height:44px;pointer-events:auto}
   }
-  @media(max-width:700px) {
-    .bowling #swap {position:absolute;top:52px;min-height:34px}
+  @media(min-width:901px) and (max-width:1000px) {
+    :is(.rocket,.bowling) #save {width:43px;padding:0}
+    :is(.rocket,.bowling) #save span {display:none}
   }
   @media(max-width:360px) {
     #range button {font-size:12px;padding:0 6px}
@@ -274,13 +275,15 @@
     #flight b {font-size:14px}
     #phase {font-size:11px}
   }
-  @media(max-width:800px) {
-    .rocket #swap {position:absolute;top:52px;min-height:34px}
+  @media(max-width:900px) {
+    :is(.rocket,.bowling) #swap {position:absolute;top:52px;min-height:34px}
     .rocket h1 {font-size:21px}
   }
   @media(max-width:560px) {
     .rocket .wave {left:auto;right:3%;transform:none;top:66px}
     .rocket #takeover {top:125px}
+    :is(.rocket,.bowling):has(#look:not([hidden])) .wave {left:auto;right:3%;transform:none;top:110px}
+    :is(.rocket,.bowling):has(#look:not([hidden])) #takeover {left:3%;right:auto;transform:none;top:110px}
   }
   @media(max-width:415px) {
     .rocket #jump button {width:100px}

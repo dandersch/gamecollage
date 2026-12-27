@@ -23,6 +23,10 @@ specific Linux players and a subset of Godot 4 packs.
 the pad, rewind and hold **Space** to change the outcome. The compiled
 Unity 6 game controls the descent and judges the landing.
 
+[Capture the original scenes](docs/unity.md#capture-unity-6-graphics) from
+RocketSlam and Bowling 3D. The same renderer attaches their meshes to live
+physics. Choose **Remix** to compare views without restarting.
+
 [Pair Bowling 3D with Don't Fall](docs/unity.md#pair-two-native-unity-versions).
 Steer at any point in a throw, press **F1** to switch from Unity 6 to Unity
 2022, then return to the same throw. Both Linux games run their own lifted

@@ -2,6 +2,7 @@ import {WebGLRenderer} from 'three';
 import {view} from './view.mjs';
 import {runner} from './runner.mjs';
 import {capturedView} from './graphics.mjs';
+import {unityView} from './world.mjs';
 import {gpuView} from './gpu.mjs';
 import {litView} from './lighting.mjs';
 import {bowling} from './bowling.mjs';
@@ -50,8 +51,9 @@ export async function mount(data, save, restore) {
   let canvas = $('canvas');
   const renderer = new WebGLRenderer({canvas, alpha:true, antialias:true});
   const slots = [data].flat().map(cut => ({cut, start:cut.saved ?? cut.snapshot}));
-  for (const slot of slots) if (slot.cut.graphics || slot.cut.gpu || slot.cut.lighting) {
-    slot.original = slot.cut.lighting ? await litView(renderer, slot.cut) :
+  for (const slot of slots) if (slot.cut.world || slot.cut.graphics || slot.cut.gpu || slot.cut.lighting) {
+    slot.original = slot.cut.world ? await unityView(renderer, slot.cut.world) :
+      slot.cut.lighting ? await litView(renderer, slot.cut) :
       slot.cut.gpu ? await gpuView(slot.cut) : await capturedView(renderer, slot.cut);
     slot.draw = slot.original;
   }
@@ -314,7 +316,7 @@ export async function mount(data, save, restore) {
       canvas.replaceWith(next);
       canvas = next;
     }
-    $('main').classList.toggle('original', original && !cut.lighting);
+    $('main').classList.toggle('original', original && !cut.lighting && !cut.world);
     $('main').classList.toggle('sampled', original && !!cut.lighting);
     $('#look').hidden = !slot.original;
     $('#look').textContent = original ? 'Remix' : cut.lighting ? 'Unity light' : 'Original';

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {readFileSync, rmSync} from 'node:fs';
+import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8');
@@ -47,9 +48,9 @@ function simulate(keys, moment, cameras = []) {
   return samples;
 }
 
-function compareImage(name, image) {
+function compareImage(name, image, reference) {
   const rgb = input => execFileSync('magick', ['png:-', '-depth', '8', 'rgb:-'], {input});
-  const expected = rgb(readFileSync(new URL(`../../.cache/unity/kapara/${name}.png`, import.meta.url)));
+  const expected = rgb(readFileSync(reference ?? new URL(`../../.cache/unity/kapara/${name}.png`, import.meta.url)));
   const actual = rgb(Buffer.from(image.split(',')[1], 'base64'));
   assert.equal(actual.length, 640*400*3);
   assert.equal(expected.length, actual.length);
@@ -63,7 +64,9 @@ function compareImage(name, image) {
   }
   const mean = total / actual.length, road = course / (actual.length/2);
   console.log(`${name}: mean absolute RGB error ${mean.toFixed(3)}, lower half ${road.toFixed(3)}`);
-  assert.ok(mean < 1 && road < 1.5);
+  // Unity 6 uses approximated URP materials and shadows. Reject a missing
+  // world or a wrong camera without imposing Kapara's shader tolerance.
+  assert.ok(reference ? mean < 24 && road < 32 : mean < 1 && road < 1.5);
 }
 
 function compareRun(name, offset = 0, moment = offset ? 'extra' : 'snapshot') {
@@ -318,7 +321,26 @@ function native(offset = 0) {
   const lane = scene === 'bowling';
   const rocket = scene === 'rocket';
   const file = new URL(`../../.cache/unity/${scene}/references.json`, import.meta.url);
-  const refs = JSON.parse(readFileSync(process.argv[scene === first ? 3 : 4] || file));
+  const path = process.argv[scene === first ? 3 : 4] || fileURLToPath(file);
+  const refs = JSON.parse(readFileSync(path));
+  if (!offset && !refs.clip && (lane || rocket)) {
+    const before = state();
+    assert.equal(browser('get', 'text', '#look').trim(), 'Remix');
+    const render = (ticks = 0, mask = 0) => JSON.parse(browser('eval', `(() => {
+      const game = openCut();
+      for (let i = 0; i < ${ticks}; i++) game.step(${mask});
+      return game.render(640,400);
+    })()`));
+    const original = render();
+    compareImage(scene, original, join(dirname(path), 'camera.png'));
+    // A recording indexed by time could match the opening and still ignore input.
+    assert.ok(render(70) !== render(70, rocket ? 4 : 1), 'Different moves must change the same frame');
+    browser('click', '#look');
+    assert.ok(render() !== original, 'Remix must change the view');
+    browser('click', '#look');
+    assert.ok(render() === original, 'Restore the same camera and poses');
+    assert.deepEqual(state(), before);
+  }
   const routes = refs.clip ? ['clip'] : rocket ? ['delay-66', 'delay-67'] : lane ? ['straight', 'left', 'right'] : ['wave'];
   const ticks = refs.clip?.keys.length ?? (lane && JSON.parse(read('bowling.json')).ticks);
   let steps = 0, handoffs = 0;

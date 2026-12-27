@@ -178,14 +178,54 @@ reads the pose, fuel, thrust, guidance and landing evaluator. Unity runs
 the upper descent before capture. The translated frame loop, job worker,
 PhysX and assisted flight logic run in the browser for up to 825 ticks.
 
-This is a one-button landing cut with an original [WebGL offshore range](../scripts/unity/rocket.mjs).
-It omits the game's scenery, audio, menus, score tracking and other levels.
+The cut uses the [captured scene](#capture-unity-6-graphics) by default.
+Choose **Remix** for the [offshore range](../scripts/unity/rocket.mjs).
+Audio, menus, score tracking and other levels stay outside this cut.
 The builder warms both landing outcomes, checks delayed and interrupted
 burns, and resumes the same stopped player on the CPU to verify one run.
 Fresh Unity processes can settle slightly differently after contact even
 with the same input. A desktop recording that crosses touchdown may therefore
 fail the studio's exact replay check. Rewind and save from the offline file
 to keep the same physics state.
+
+## Capture Unity 6 graphics
+
+RocketSlam and Bowling 3D share a [scene probe](../scripts/unity/World.cs)
+and a [WebGL renderer](../scripts/unity/world.mjs). Both builds run the
+probe automatically. To add graphics to existing full cuts without tracing
+the CPU again, run these commands after the native setup above. Use current
+Wasm builds with worker register exports for rewind and saves.
+
+```sh
+for game in rocket bowling; do
+  xvfb-run -a uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/unity/native.py --game "$game" --graphics-only
+done
+python3 scripts/scene.py --cut .cache/unity/rocket burn 0 --cut .cache/unity/bowling straight 0 -o .cache/scenes/unity.html
+node scripts/unity/verify-browser.mjs "file://$PWD/.cache/scenes/unity.html"
+```
+
+The CPU cut runs without graphics. A second player reaches the same point
+with presentation enabled. It reads the vertex and index buffers even when
+the imported model has no readable CPU copy, keeps the submesh material
+ranges and reads textures through a render target. The probe also captures
+the sky in six directions and bakes terrain layers onto nested height grids.
+The separate `camera.png` stays on the build machine. The browser check
+uses ImageMagick (`magick`) to compare the opening render against it.
+
+The builder matches rigid bodies by their positions **before** any trim.
+It rejects duplicate matches and distances over 25 cm. Child meshes keep
+their transform relative to the body, so all 13 booster parts follow one
+live pose. Bowling supplies the camera pose each tick. RocketSlam's CPU cut
+omits the camera script, so the renderer interpolates camera offsets and
+indicators along the nearest segment of a sampled descent. A slower burn
+changes when the camera moves. Rewind, **Remix** and **Original** leave
+the same scene bindings in place.
+
+This covers rigid meshes, not skinned animation, particles, spawns or
+arbitrary shaders. WebGL approximates URP Lit and Unlit, lights and
+shadows. Distant repeated meshes can use fewer triangles. The recipes
+still select the game, input hooks and checkpoint. Keep the generated
+files private: they contain scene assets as well as translated code.
 
 ## Pair two native Unity versions
 
@@ -216,10 +256,10 @@ the new Input System. It groups compound colliders by rigid body, giving
 the ball and ten pins eleven slots in the observation buffer. The
 [recipe](../scripts/unity/bowling.json) selects the menu, release timing,
 warmups and checkpoint. The game applies torque in `FixedUpdate` and its
-own physics resolves the contacts. The [new alley](../scripts/unity/bowling.mjs)
-uses the measured lane and live camera and body poses. The HUD estimates
-fallen pins using the game's height test.
-The original art, mixer, score screen and next throw are outside the cut.
+own physics resolves the contacts. The [captured alley](#capture-unity-6-graphics)
+and [remix](../scripts/unity/bowling.mjs) share the live camera and body
+poses. The HUD estimates fallen pins using the game's height test.
+The mixer, score screen and next throw are outside the cut.
 
 Both native cuts intercept `AudioSource.PlayOneShot`. The lifted code
 chooses the clip, pitch and gain, including overlapping impacts on the same

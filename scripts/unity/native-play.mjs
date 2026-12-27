@@ -47,7 +47,12 @@ function observe(state, frame, stage, sound) {
 export function initialize(cut) {
   const {fov, rim, frame, actions} = cut.stage;
   if (cut.game === 'rocket') {
-    const flight = (state, frame) => { state.flight = frame; };
+    const flight = (state, frame) => {
+      state.flight = frame;
+      state.entities[0] = {controlled:true, active:true, scripts:{},
+        position:{x:frame[2], y:frame[3], z:frame[4]},
+        rotation:{x:frame[8], y:frame[9], z:frame[10], w:frame[11]}};
+    };
     cut.snapshot.entities = {};
     flight(cut.snapshot, frame);
     return flight;
