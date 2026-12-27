@@ -128,11 +128,14 @@ static void frame_link(GLuint program, const GLuint *stages, int count) {
     glGetProgramiv(program, GL_ACTIVE_ATTRIBUTES, &n);
     glGetProgramiv(program, GL_ACTIVE_ATTRIBUTE_MAX_LENGTH, &length);
     char name[length + 1];
+    const char *sep = "";
     for (int i = 0; i < n; i++) {
         GLenum type;
         GLint size;
         glGetActiveAttrib(program, i, length, NULL, &size, &type, name);
-        fprintf(frames, "%s\"%s\":%d", i ? "," : "", name, glGetAttribLocation(program, name));
+        if (!strncmp(name, "gl_", 3)) continue;
+        fprintf(frames, "%s\"%s\":%d", sep, name, glGetAttribLocation(program, name));
+        sep = ",";
     }
     fputs("}]\n", frames);
 }
@@ -172,6 +175,16 @@ static void frame_texture(int unit, GLenum key) {
         glGetTexParameteriv(target, GL_TEXTURE_BASE_LEVEL, &base);
         glGetTexParameteriv(target, GL_TEXTURE_MAX_LEVEL, &max);
         if (base) fail("nonzero texture base level");
+        // WebGL has no texture swizzle state. Bake channel selection into
+        // the captured pixels (e.g. red/green font atlases sampled as RRRG).
+        GLint swizzle[4];
+        glGetTexParameteriv(target, GL_TEXTURE_SWIZZLE_RGBA, swizzle);
+        int remap = 0;
+        for (int c = 0; c < 4; c++) {
+            if (swizzle[c] != GL_RED + c) remap = 1;
+            if (swizzle[c] == GL_ZERO || swizzle[c] == GL_ONE) swizzle[c] += 4;
+            else swizzle[c] -= GL_RED;
+        }
         for (int mip = 0; mip <= max; mip++) {
             int w = level(first, mip, GL_TEXTURE_WIDTH), h = level(first, mip, GL_TEXTURE_HEIGHT);
             int d = level(first, mip, GL_TEXTURE_DEPTH);
@@ -191,6 +204,13 @@ static void frame_texture(int unit, GLenum key) {
                 glGetTexImage(first + i, mip, GL_RGBA, hdr ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE, pixels + i * (total / faces));
             }
             if (lum && !hdr) for (size_t i = 0; i < total; i += 4) pixels[i+1] = pixels[i+2] = pixels[i];
+            if (remap) {
+                if (hdr) fail("swizzled floating-point texture");
+                for (size_t i = 0; i < total; i += 4) {
+                    GLubyte rgba[6] = {pixels[i], pixels[i+1], pixels[i+2], pixels[i+3], 0, 255};
+                    for (int c = 0; c < 4; c++) pixels[i+c] = rgba[swizzle[c]];
+                }
+            }
             fprintf(frames, "%s[%d,%d,%d,%d,", mip ? "," : "", w, h, d, hdr);
             blob(pixels, total);
             free(pixels);
@@ -268,17 +288,20 @@ static void uniforms(GLuint p) {
     glGetProgramiv(p, GL_ACTIVE_UNIFORM_MAX_LENGTH, &length);
     glGetProgramiv(p, GL_ACTIVE_UNIFORMS, &n);
     char name[length + 16];
+    const char *sep = "";
     for (int i = 0; i < n; i++) {
         GLint count;
         GLenum type;
         glGetActiveUniform(p, i, length, NULL, &count, &type, name);
+        if (glGetUniformLocation(p, name) < 0) continue; // captured as a block below
         char *suffix = strrchr(name, '[');
         if (count > 1 && (!suffix || strcmp(suffix, "[0]"))) fail("nested uniform array");
-        fprintf(frames, "%s\"%s\":[", i ? "," : "", name);
+        fprintf(frames, "%s\"%s\":[", sep, name);
+        sep = ",";
         for (int j = 0; j < count; j++) {
             if (j) sprintf(suffix, "[%d]", j);
             GLint loc = glGetUniformLocation(p, name);
-            if (loc < 0) fail("uniform block or missing location");
+            if (loc < 0) fail("missing uniform location");
             int width = 0;
             switch (type) {
             case GL_FLOAT: width = 1; break;
@@ -287,9 +310,15 @@ static void uniforms(GLuint p) {
             case GL_FLOAT_VEC4: width = 4; break;
             case GL_FLOAT_MAT3: width = 9; break;
             case GL_FLOAT_MAT4: width = 16; break;
+            case GL_UNSIGNED_INT: {
+                GLuint value;
+                glGetUniformuiv(p, loc, &value);
+                fprintf(frames, "%s%u", j ? "," : "", value);
+                continue;
+            }
             case GL_INT: case GL_BOOL: case GL_SAMPLER_2D: case GL_SAMPLER_3D:
             case GL_SAMPLER_CUBE: case GL_SAMPLER_2D_SHADOW: break;
-            default: fail("unsupported uniform type");
+            default: fprintf(stderr, "%s: %#x\n", name, type); fail("unsupported uniform type");
             }
             if (width) {
                 GLfloat values[16];
@@ -367,9 +396,44 @@ static void read_buffer(GLuint id, uintptr_t offset, size_t size, void *dst) {
     glGetBufferSubData(GL_ARRAY_BUFFER, offset, size, dst);
 }
 
+// A range binding can point inside a ring buffer reused on the next draw.
+// Copy only the block at that offset, not the rest of the allocation.
+static void blocks(GLuint program) {
+    GLint count, length;
+    glGetProgramiv(program, GL_ACTIVE_UNIFORM_BLOCKS, &count);
+    if (!count) return;
+    glGetProgramiv(program, GL_ACTIVE_UNIFORM_BLOCK_MAX_NAME_LENGTH, &length);
+    char name[length + 1];
+    fputs(",[", frames);
+    for (int i = 0; i < count; i++) {
+        GLint slot, id, bytes;
+        GLint64 start, size;
+        glGetActiveUniformBlockName(program, i, length, NULL, name);
+        glGetActiveUniformBlockiv(program, i, GL_UNIFORM_BLOCK_BINDING, &slot);
+        glGetActiveUniformBlockiv(program, i, GL_UNIFORM_BLOCK_DATA_SIZE, &bytes);
+        glGetIntegeri_v(GL_UNIFORM_BUFFER_BINDING, slot, &id);
+        glGetInteger64i_v(GL_UNIFORM_BUFFER_START, slot, &start);
+        glGetInteger64i_v(GL_UNIFORM_BUFFER_SIZE, slot, &size);
+        if (!id || bytes <= 0 || (size && size < bytes) || start < 0 || (uint64_t)start > UINTPTR_MAX) {
+            fprintf(stderr, "%s: %d at %lld (%lld bytes, need %d)\n", name, id, (long long)start, (long long)size, bytes);
+            fail("missing or short uniform block");
+        }
+        void *data = allocate(bytes);
+        read_buffer(id, start, bytes, data);
+        fprintf(frames, "%s[\"%s\",", i ? "," : "", name);
+        blob(data, bytes);
+        fputc(']', frames);
+        free(data);
+    }
+    fputc(']', frames);
+}
+
 // Normalize base-vertex draws and keep only the span of each attribute
 // addressed by this batch. This also snapshots mutable streaming buffers.
 static void frame_draw(GLenum mode, int count, GLenum type, const void *ptr, int first, int instances) {
+    // Feedback-only passes have no pixels. Their outputs are captured as
+    // ordinary vertex streams when a later draw actually consumes them.
+    if (glIsEnabled(GL_RASTERIZER_DISCARD)) return;
     frame_state();
     GLuint program = integer(GL_CURRENT_PROGRAM), saved = integer(GL_ARRAY_BUFFER_BINDING);
     fprintf(frames, "[\"draw\",%u,%u,%d,%d,", program, mode, count, instances);
@@ -405,18 +469,23 @@ static void frame_draw(GLenum mode, int count, GLenum type, const void *ptr, int
     if (program) glGetProgramiv(program, GL_ACTIVE_ATTRIBUTES, &n);
     const char *sep = "";
     for (int j = 0; j < n; j++) {
-        GLint index = j, id, size, kind, stride, normalized, divisor = 0;
+        GLint index = j, id, size, kind, stride, normalized, divisor = 0, integral = 0;
         void *pointer;
         if (program) {
             char name[512];
             GLenum format;
             glGetActiveAttrib(program, j, sizeof name, NULL, &size, &format, name);
+            if (!strncmp(name, "gl_", 3)) continue;
             index = glGetAttribLocation(program, name);
-            if (index < 0 || size != 1 || (format != GL_FLOAT && (format < GL_FLOAT_VEC2 || format > GL_FLOAT_VEC4)))
+            integral = format == GL_UNSIGNED_INT || (format >= GL_UNSIGNED_INT_VEC2 && format <= GL_UNSIGNED_INT_VEC4);
+            if (index < 0 || size != 1 || (!integral && format != GL_FLOAT && (format < GL_FLOAT_VEC2 || format > GL_FLOAT_VEC4))) {
+                fprintf(stderr, "%s: %#x\n", name, format);
                 fail("unsupported shader attribute");
+            }
             GLint enabled;
             glGetVertexAttribiv(index, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &enabled);
             if (!enabled) {
+                if (integral) fail("constant integer attribute");
                 GLfloat v[4];
                 glGetVertexAttribfv(index, GL_CURRENT_VERTEX_ATTRIB, v);
                 fprintf(frames, "%s[%d,", sep, index); vector(v, 4); fputc(']', frames);
@@ -442,7 +511,8 @@ static void frame_draw(GLenum mode, int count, GLenum type, const void *ptr, int
             kind = integer(attr[3]); stride = integer(attr[4]); normalized = j == 3 || j == 1;
             glGetPointerv(attr[5], &pointer);
         }
-        size_t bytes = kind == GL_FLOAT ? 4 : kind == GL_SHORT || kind == GL_UNSIGNED_SHORT || kind == GL_HALF_FLOAT ? 2 :
+        size_t bytes = kind == GL_FLOAT || kind == GL_UNSIGNED_INT ? 4 :
+                       kind == GL_SHORT || kind == GL_UNSIGNED_SHORT || kind == GL_HALF_FLOAT ? 2 :
                        kind == GL_BYTE || kind == GL_UNSIGNED_BYTE ? 1 : 0;
         if (!bytes || size < 1 || size > 4 || stride < 0 || first < 0) fail("unsupported vertex layout");
         bytes *= size;
@@ -459,11 +529,14 @@ static void frame_draw(GLenum mode, int count, GLenum type, const void *ptr, int
         fprintf(frames, "%s[%d,%d,%d,%d,%d,", sep, index, size, kind, normalized, divisor);
         blob(data, rows * bytes);
         free(data);
+        if (integral) fputs(",true", frames);
         fputc(']', frames);
         sep = ",";
     }
-    glBindBuffer(GL_ARRAY_BUFFER, saved);
     fputs("],{", frames);
     if (program) uniforms(program); else fixed_uniforms();
-    fputs("}]\n", frames);
+    fputc('}', frames);
+    if (program) blocks(program);
+    glBindBuffer(GL_ARRAY_BUFFER, saved);
+    fputs("]\n", frames);
 }

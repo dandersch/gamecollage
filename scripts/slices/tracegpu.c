@@ -86,7 +86,7 @@ static long long texels(GLsizei w, GLsizei h, GLsizei d, GLenum format, GLenum t
     case GL_RED: case GL_ALPHA: case GL_LUMINANCE: case GL_DEPTH_COMPONENT: components = 1; break;
     case GL_RG: case GL_LUMINANCE_ALPHA: components = 2; break;
     case GL_RGB: case GL_BGR: components = 3; break;
-    case GL_RGBA: case GL_BGRA: components = 4; break;
+    case GL_RGBA: case GL_BGRA: case GL_RGBA_INTEGER: components = 4; break;
     default: return -1;
     }
     switch (type) {
@@ -381,6 +381,20 @@ void glClear(GLbitfield bits) {
     REAL(glClear)(bits);
 }
 
+void glClearBufferfv(GLenum buffer, GLint index, const GLfloat *value) {
+    if (getenv("TRACE_GPU_FRAMES")) {
+        event("clear\n");
+        if (capturing) {
+            if (buffer != GL_COLOR || index != 0) fail("unsupported clear buffer");
+            frame_state();
+            fprintf(frames, "[\"clear\",%u,", GL_COLOR_BUFFER_BIT);
+            vector(value, 4);
+            fputs(",[1],0]\n", frames);
+        }
+    }
+    REAL(glClearBufferfv)(buffer, index, value);
+}
+
 void glBlitFramebuffer(GLint x, GLint y, GLint x1, GLint y1, GLint u, GLint v, GLint u1, GLint v1,
                        GLbitfield mask, GLenum filter) {
     event("blit");
@@ -436,7 +450,8 @@ static Proc wrap(const char *name, Proc real) {
     HOOK(glCreateProgram); HOOK(glCreateShader); HOOK(glLinkProgram);
     HOOK(glDrawArrays); HOOK(glDrawElements); HOOK(glDrawElementsBaseVertex);
     HOOK(glDrawArraysInstanced); HOOK(glDrawElementsInstanced);
-    HOOK(glClear); HOOK(glReadPixels); HOOK(glBlitFramebuffer); HOOK(glXSwapBuffers); HOOK(eglSwapBuffers);
+    HOOK(glClear); HOOK(glClearBufferfv); HOOK(glReadPixels); HOOK(glBlitFramebuffer);
+    HOOK(glXSwapBuffers); HOOK(eglSwapBuffers);
     if (!strcmp(name, "glGenBuffersARB")) return (Proc)glGenBuffers;
     return real;
 }

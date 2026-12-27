@@ -56,8 +56,8 @@ read source:4
             report = json.loads(subprocess.check_output([*TOOL, 'report', trace]))
             self.assertEqual(report['gaps'], {})
             self.assertEqual(report['calls'], {'glDrawElements': 1, 'read': 1, 'swap': 1})
-            self.assertEqual(report['created']['buffer'], 3)
-            self.assertEqual(report['used']['buffer'], 2)
+            self.assertEqual(report['created']['buffer'], 4)
+            self.assertEqual(report['used']['buffer'], 3)
             self.assertEqual([u['used'] for u in report['uploads']], [True, False, True, False])
             self.assertEqual(report['usedUploadBytes'], 8)
 
@@ -69,10 +69,12 @@ read source:4
                 payload = json.load(stream)
             blobs = [base64.b64decode(b) for b in payload['blobs']]
             self.assertEqual({b[0] for b in blobs if len(b) == 4}, {21, 42})
+            self.assertIn(bytes([42, 42, 255, 0]), blobs)
             self.assertNotIn(pixel * 64, blobs)
             frame, = payload['frames']
             draw, = [c for c in frame['commands'] if c[0] == 'draw']
-            self.assertEqual(draw[-1]['a[0]'], [2, 0])
+            self.assertEqual(draw[7], {'a[0]': [2, 0], 'blob': [0xf0000001]})
+            self.assertEqual(blobs[dict(draw[8])['Tint']], b'\x01\0\0\xf0' + bytes(12))
             self.assertEqual(blobs[draw[5]], b'\0\0\0\0\1\0\0\0\2\0\0\0')
 
 
@@ -88,9 +90,9 @@ int main(void) {
     assert(w && SDL_GL_CreateContext(w));
     GLuint p = glCreateProgram();
     const char *src[] = {
-        "#version 330\n layout(location=0) in vec2 blob; void main(){gl_Position=vec4(blob,0,1);}",
-        "#version 330\n uniform sampler2D a[2]; out vec4 c; void main(){"
-        "c=vec4(texture(a[0],vec2(0)).r,texture(a[1],vec2(0)).r,0,1);}"};
+        "#version 330\n layout(location=0) in vec2 xy; void main(){gl_Position=vec4(xy,0,1);}",
+        "#version 330\n uniform sampler2D a[2]; uniform uint blob; layout(std140) uniform Tint {uvec4 value;};"
+        "out vec4 c; void main(){c=vec4(texture(a[0],vec2(0)).r,texture(a[1],vec2(0)).g,value.x-blob,1);}"};
     for (int i = 0; i < 2; i++) {
         GLuint s = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
         glShaderSource(s, 1, &src[i], NULL);
@@ -101,16 +103,25 @@ int main(void) {
     glLinkProgram(p);
     glUseProgram(p);
     glUniform1iv(glGetUniformLocation(p, "a[0]"), 2, (GLint[]){2, 0});
-    GLuint t[4], b[3];
+    glUniform1ui(glGetUniformLocation(p, "blob"), 0xf0000001u);
+    GLuint t[4], b[4];
     GLubyte red[] = {42, 83, 21, 127};
     glGenTextures(4, t);
     for (int i = 0; i < 4; i++) {
         glActiveTexture(GL_TEXTURE0 + i);
         glBindTexture(GL_TEXTURE_2D, t[i]);
+        if (!i) glTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_RGBA, (GLint[]){GL_RED,GL_RED,GL_ONE,GL_ZERO});
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE,
                      (GLubyte[]){red[i], 0, 0, 255});
     }
-    glGenBuffers(3, b);
+    glGenBuffers(4, b);
+    GLint offset;
+    glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &offset);
+    glBindBuffer(GL_UNIFORM_BUFFER, b[3]);
+    glBufferData(GL_UNIFORM_BUFFER, offset+32, NULL, GL_STATIC_DRAW);
+    glBufferSubData(GL_UNIFORM_BUFFER, offset, 16, (GLuint[]){0xf0000001u,0,0,0});
+    glUniformBlockBinding(p, glGetUniformBlockIndex(p, "Tint"), 5);
+    glBindBufferRange(GL_UNIFORM_BUFFER, 5, b[3], offset, 32);
     glBindBuffer(GL_ARRAY_BUFFER, b[0]);
     float xy[] = {-1,-1, 3,-1, -1,3};
     glBufferData(GL_ARRAY_BUFFER, sizeof xy, xy, GL_STATIC_DRAW);

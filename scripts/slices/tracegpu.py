@@ -119,11 +119,10 @@ def pack(folder, output, selected):
 
     def intern(obj):
         if isinstance(obj, list):
-            # The last field of these commands is a map of shader names,
-            # not a reference, even when an input is called "blob".
-            if obj and obj[0] in ('draw', 'link'):
-                return [intern(v) for v in obj[:-1]] + [obj[-1]]
-            return [intern(v) for v in obj]
+            # A shader input called "blob" isn't a reference. The optional
+            # uniform blocks after the ordinary uniforms do contain blobs.
+            names = 7 if obj and obj[0] == 'draw' else 3 if obj and obj[0] == 'link' else -1
+            return [v if i == names else intern(v) for i, v in enumerate(obj)]
         if isinstance(obj, dict) and 'blob' in obj:
             return blobs.setdefault(read(obj), len(blobs))
         return obj

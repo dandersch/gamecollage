@@ -32,9 +32,17 @@ export function replay(gl, frame, blobs, linkProgram, batches = new Map()) {
     const uniforms = [];
     for (let i = 0; i < gl.getProgramParameter(handle, gl.ACTIVE_UNIFORMS); i++) {
       const { name, type } = gl.getActiveUniform(handle, i);
-      uniforms.push({ name, type, loc: gl.getUniformLocation(handle, name) });
+      const loc = gl.getUniformLocation(handle, name);
+      if (loc !== null) uniforms.push({ name, type, loc });
     }
-    return { handle, uniforms };
+    // Desktop binding points need not fit the browser's limits. Give each
+    // linked block a dense slot and match it to the capture by name.
+    const blocks = new Map();
+    for (let i = 0; i < gl.getProgramParameter(handle, gl.ACTIVE_UNIFORM_BLOCKS); i++) {
+      blocks.set(gl.getActiveUniformBlockName(handle, i), i);
+      gl.uniformBlockBinding(handle, i, i);
+    }
+    return { handle, uniforms, blocks };
   }
   function program(id, sources, inputs) {
     const stages = sources?.map(([type, index]) => {
@@ -52,7 +60,17 @@ export function replay(gl, frame, blobs, linkProgram, batches = new Map()) {
       }
     }
     const p = shader(stages, inputs, layout?.map(([, name]) => name));
-    programs.set(id, { ...p, stages, layout });
+    // ANGLE can retain inputs optimized out of the desktop program.
+    // Constant attributes are global, so also reset float inputs after
+    // an integer draw (including when seeking backwards in the inspector).
+    const defaults = [];
+    if (inputs) for (let i = 0; i < gl.getProgramParameter(p.handle, gl.ACTIVE_ATTRIBUTES); i++) {
+      const { name, type } = gl.getActiveAttrib(p.handle, i);
+      if (name.startsWith('gl_') || Object.hasOwn(inputs, name)) continue;
+      const uint = type === gl.UNSIGNED_INT || (type >= gl.UNSIGNED_INT_VEC2 && type <= gl.UNSIGNED_INT_VEC4);
+      defaults.push([gl.getAttribLocation(p.handle, name), uint]);
+    }
+    programs.set(id, { ...p, stages, layout, defaults });
   }
   function texture(unit, id, target, params, levels) {
     if (levels.length) {
@@ -153,6 +171,7 @@ export function replay(gl, frame, blobs, linkProgram, batches = new Map()) {
       gl.bufferData(target, blobs[index], gl.STATIC_DRAW);
       buffers.set(key, b);
     } else gl.bindBuffer(target, buffers.get(key));
+    return buffers.get(key);
   }
   // SwiftShader loses depth precision when clipping very long triangles
   // across the eye. Clip the original vertex shader's outputs in double
@@ -212,24 +231,30 @@ export function replay(gl, frame, blobs, linkProgram, batches = new Map()) {
     return { vao, count: output.length / stride };
   }
   function draw(command) {
-    const [, id, mode, count, instances, indices, attributes, captured] = command;
+    const [, id, mode, count, instances, indices, attributes, captured, blocks = []] = command;
     const batch = batches.get(command), needsClip = large.has(command);
     if (!id && !programs.has(0)) program(0);
     const p = programs.get(id);
     const vao = own('VertexArray'), constants = [];
     gl.bindVertexArray(vao);
-    for (const [i, size, type, normalized, divisor, index] of attributes) {
+    for (const [i, size, type, normalized, divisor, index, integral] of attributes) {
       if (Array.isArray(size)) constants.push([i, size]);
       else {
         buffer(gl.ARRAY_BUFFER, index);
         gl.enableVertexAttribArray(i);
-        gl.vertexAttribPointer(i, size, type, normalized, 0, 0);
+        if (integral) gl.vertexAttribIPointer(i, size, type, 0, 0);
+        else gl.vertexAttribPointer(i, size, type, normalized, 0, 0);
         gl.vertexAttribDivisor(i, divisor);
       }
     }
     if (indices !== null) buffer(gl.ELEMENT_ARRAY_BUFFER, indices);
-    function bind({ handle, uniforms }, values) {
+    const ubos = new Map(blocks.map(([name, index]) => [name, buffer(gl.UNIFORM_BUFFER, index)]));
+    function bind({ handle, uniforms, blocks }, values) {
       gl.useProgram(handle);
+      for (const [name, slot] of blocks) {
+        if (!ubos.has(name)) throw Error(`Missing uniform block ${name}`);
+        gl.bindBufferBase(gl.UNIFORM_BUFFER, slot, ubos.get(name));
+      }
       for (const { name, loc, type } of uniforms) {
         const v = values[name];
         // ANGLE can retain uniforms that Mesa optimized away, e.g. a
@@ -242,6 +267,7 @@ export function replay(gl, frame, blobs, linkProgram, batches = new Map()) {
           case gl.FLOAT_VEC4: gl.uniform4fv(loc, v); break;
           case gl.FLOAT_MAT3: gl.uniformMatrix3fv(loc, false, v); break;
           case gl.FLOAT_MAT4: gl.uniformMatrix4fv(loc, false, v); break;
+          case gl.UNSIGNED_INT: gl.uniform1uiv(loc, v); break;
           default: gl.uniform1iv(loc, v);
         }
       }
@@ -251,6 +277,10 @@ export function replay(gl, frame, blobs, linkProgram, batches = new Map()) {
     function submit(values) {
       bind(p, values);
       gl.bindVertexArray(vao);
+      for (const [i, uint] of p.defaults) {
+        if (uint) gl.vertexAttribI4ui(i, 0, 0, 0, 1);
+        else gl.vertexAttrib4f(i, 0, 0, 0, 1);
+      }
       for (const [i, v] of constants) gl.vertexAttrib4fv(i, v);
       if (needsClip && p.layout && (batch || clipped === undefined)) clipped = clip(p, indices, count, scratch);
       if (clipped) {
@@ -319,6 +349,9 @@ export function replay(gl, frame, blobs, linkProgram, batches = new Map()) {
     gl.uniform1i(gl.getUniformLocation(preview, 'depth'), depth);
     gl.viewport(0, 0, width, height);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    // An ANGLE-only sampler defaults to unit zero. Leaving the preview
+    // attached would create a feedback loop when we redraw that target.
+    gl.bindTexture(tex, null);
   }
   function render(n = draws.length) {
     const { end, target, program } = draws[n - 1];

@@ -217,13 +217,38 @@ and far planes in double precision, and passes the interpolated outputs to
 the original fragment shader. The last frame's error fell from 1.9749 to
 0.0522 without editing game geometry.
 
+The same inspector also replays Godot 4.7.1's OpenGL compatibility
+renderer. Use a fresh `HOME` so a cached program binary can't replace the
+shader link. With the compiled packs from [the scene builder](scenes.md):
+
+```sh
+mkdir -p .cache/gpu
+home=$(mktemp -d)
+xvfb-run -a env HOME="$home" python3 scripts/slices/tracegpu.py capture --frames 8 .cache/gpu/Racing -- \
+  "$PWD"/.cache/godot4/Godot_v4* --main-pack "$PWD/.cache/godot4/racing.pck" \
+  --rendering-method gl_compatibility --rendering-driver opengl3 --audio-driver Dummy \
+  --resolution 960x600 --fixed-fps 60 --quit-after 11
+node scripts/slices/view-gpu.mjs .cache/gpu/godot.html .cache/gpu/Racing
+node scripts/slices/verify-gpu.mjs .cache/gpu/godot.html .cache/gpu/Racing
+```
+
+At swap 8, mean RGB differences were 0.8333 for Racing at 960×600,
+0.8881 for Platformer and 0.0688 for Squash the Creeps at 640×400.
+Racing at 640×400 narrowly missed the threshold (1.0152), with differences
+concentrated on multisampled edges. These are frame comparisons, not
+measurements of the games' simulation or of new input.
+
 This is a sampled-frame tool, not a streaming recorder. GPU readback stalls
 the game and the packer holds unique resources in memory. Replay covers a
 subset of the calls above: the native player's fixed-function shader or
-compatible GLSL 150/330, floating-point attributes, ordinary uniforms,
-2D, cube and 3D samplers and single-color targets. HDR rendering needs
+compatible GLSL 150/330, floating-point and unsigned integer attributes,
+ordinary uniforms, compatible uniform blocks, 2D, cube and 3D samplers
+and single-color targets. Each draw retains the block's bytes at its bound
+offset, not the surrounding ring buffer. Blocks must have matching layouts
+on both drivers. Rasterizer-discard draws are skipped; later draws capture
+their output as input streams. HDR rendering needs
 `EXT_color_buffer_float` and support for the recorded sample count. It
-doesn't reconstruct temporal history, uniform blocks, stencil tests or
+doesn't reconstruct temporal history, stencil tests or
 arbitrary GLSL extensions. Always check a new capture against native pixels.
 
 ## Play with reconstructed graphics
