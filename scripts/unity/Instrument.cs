@@ -38,12 +38,93 @@ class Instrument {
         return false;
     }
 
+    static string Axis(Instruction op) {
+        if (op.Operand is MethodReference call && call.FullName == "System.Single UnityEngine.Input::GetAxis(System.String)" &&
+            op.Previous?.OpCode == OpCodes.Ldstr) return (string)op.Previous.Operand;
+        return null;
+    }
+
+    static bool VectorRead(Instruction op, string type, string name) {
+        return op.OpCode == OpCodes.Callvirt && op.Operand is GenericInstanceMethod call &&
+            call.DeclaringType.FullName == "UnityEngine.InputSystem." + type && call.Name == name &&
+            call.Parameters.Count == 0 && call.GenericArguments.Count == 1 && call.GenericArguments[0].FullName == "UnityEngine.Vector2";
+    }
+
+    // A callback can cache movement for a later physics step. Only replay a
+    // simple setter whose two fields are actually consumed by FixedUpdate.
+    static MethodDefinition Consumer(MethodDefinition callback) {
+        if (callback.Parameters.Count != 1 || callback.Parameters[0].ParameterType.FullName != "UnityEngine.InputSystem.InputValue" ||
+            callback.ReturnType.FullName != "System.Void") return null;
+        var ops = callback.Body.Instructions;
+        if (ops.Count(i => i.OpCode == OpCodes.Ldarg_1) != 1 || !ops.Any(i => VectorRead(i, "InputValue", "Get") && i.Previous?.OpCode == OpCodes.Ldarg_1) ||
+            ops.Any(i => i.OpCode.FlowControl != FlowControl.Next && i.OpCode != OpCodes.Ret && !VectorRead(i, "InputValue", "Get"))) return null;
+        var writes = ops.Where(i => i.OpCode == OpCodes.Stfld).Select(i => i.Operand).Distinct().ToArray();
+        if (writes.Length != 2 || ops.Any(i => i.OpCode == OpCodes.Stsfld)) return null;
+        return callback.DeclaringType.Methods.SingleOrDefault(m => m.Name == "FixedUpdate" && m.HasBody && !m.IsStatic &&
+            writes.All(f => m.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldfld && i.Operand == f)));
+    }
+
     static MethodDefinition Discover(ModuleDefinition original, Dictionary<string, MethodReference> hooks) {
         var methods = original.GetTypes().Where(t => t.BaseType?.FullName == "UnityEngine.MonoBehaviour")
             .SelectMany(t => t.Methods).Where(m => !m.IsStatic && m.HasBody).ToArray();
+        var loops = methods.Where(m => m.Name == "FixedUpdate" || m.Name == "Update").ToArray();
+        var axes = loops.Where(m => {
+            var names = m.Body.Instructions.Select(Axis).Where(n => n != null).ToArray();
+            return names.Contains("Horizontal") && names.Contains("Vertical") && !names.Any(n => n.StartsWith("Mouse "));
+        }).ToArray();
+        var events = methods.Where(m => Consumer(m) != null).ToArray();
+        var actions = loops.Where(m => m.Body.Instructions.Any(i => VectorRead(i, "InputAction", "ReadValue"))).ToArray();
         var reads = methods.SelectMany(m => m.Body.Instructions.Select(i => new {Method=m, Key=Held(i)}))
             .Where(r => r.Key != null).ToArray();
         var pairs = reads.Where(r => r.Method.Name == "FixedUpdate").GroupBy(r => r.Method).ToArray();
+        int count = axes.Length + events.Length + actions.Length + pairs.Length;
+        if (count == 0) return null;
+        if (count != 1) throw new InvalidDataException("Ambiguous movement readers in " + original.Name);
+        if (pairs.Length == 0) {
+            var input = axes.Concat(events).Concat(actions).Single();
+            var mode = axes.Length > 0 ? "axes" : events.Length > 0 ? "callback" : "action";
+            var loop = mode == "callback" ? Consumer(input) : input;
+            if (mode != "axes") {
+                var vectors = input.Body.Instructions.Where(i => VectorRead(i, "InputValue", "Get") || VectorRead(i, "InputAction", "ReadValue")).ToArray();
+                if (vectors.Length != 1) throw new InvalidDataException("Ambiguous vector input in " + input.FullName);
+                var read = vectors[0];
+                read.OpCode = OpCodes.Call;
+                read.Operand = hooks["Movement"];
+            }
+            if (mode == "callback") {
+                var il = loop.Body.GetILProcessor();
+                var first = loop.Body.Instructions[0];
+                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(first, il.Create(OpCodes.Ldnull)); // Movement ignores the original InputValue
+                il.InsertBefore(first, il.Create(OpCodes.Call, input));
+            }
+            if (mode == "action") {
+                var type = input.DeclaringType;
+                var pressed = type.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
+                    .Where(i => i.Operand is MethodReference call && call.FullName == "System.Boolean UnityEngine.InputSystem.InputAction::IsPressed()" &&
+                        i.Previous?.OpCode == OpCodes.Ldfld).ToArray();
+                if (pressed.Length > 0 && pressed.Select(i => i.Previous.Operand).Distinct().Count() == 1) {
+                    foreach (var op in pressed) {
+                        op.OpCode = OpCodes.Call;
+                        op.Operand = hooks["Button"];
+                    }
+                }
+                // Headless players can lack a keyboard. Pulse the gate even
+                // when its normal hardware-presence check would fail.
+                foreach (var m in type.Methods.Where(m => m.IsStatic && m.HasBody && m.Parameters.Count == 0 &&
+                        m.ReturnType.FullName == "System.Boolean" && m.Body.Instructions.Any(i => i.Operand is MethodReference c &&
+                        c.DeclaringType.FullName == "UnityEngine.InputSystem.Keyboard" && c.Name == "get_anyKey"))) {
+                    var il = m.Body.GetILProcessor();
+                    var first = m.Body.Instructions[0];
+                    il.InsertBefore(first, il.Create(OpCodes.Call, hooks["Pulse"]));
+                    il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
+                    il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_1));
+                    il.InsertBefore(first, il.Create(OpCodes.Ret));
+                }
+            }
+            File.WriteAllLines("movement", new[] {original.Name, mode, input.FullName});
+            return input;
+        }
         var gates = reads.Where(r => r.Method.Name == "Update").Select(r => r.Key).Distinct().ToArray();
         if (pairs.Length != 1 || pairs[0].Select(r => r.Key).Distinct().Count() != 2 || gates.Length > 1 ||
             reads.Any(r => r.Method.Name != "FixedUpdate" && r.Method.Name != "Update"))
@@ -74,20 +155,36 @@ class Instrument {
             il.Emit(OpCodes.Call, hooks["Enter"]);
             il.Emit(OpCodes.Ret);
         }
-        File.WriteAllLines("keys", keys.Concat(gates).Select(k => k.Substring(0, k.Length-3)).ToArray());
-        return Start(pairs[0].Key.DeclaringType);
+        var reader = pairs[0].Key;
+        File.WriteAllLines("movement", new[] {original.Name, "keyboard", reader.FullName}
+            .Concat(keys.Concat(gates).Select(k => k.Substring(0, k.Length-3))));
+        return reader;
     }
 
     // Find literal movement axes throughout the assembly, leaving mouse
     // axes and unrelated controls alone. Pass the reading component instead
     // of the literal so the probe can discover the controlled body at runtime.
-    static void NativeInputs(ModuleDefinition original, Dictionary<string, MethodReference> hooks) {
+    static void NativeInputs(ModuleDefinition original, Dictionary<string, MethodReference> hooks, MethodDefinition reader) {
         foreach (var type in original.GetTypes()) {
             foreach (var method in type.Methods.Where(m => m.HasBody)) {
                 var il = method.Body.GetILProcessor();
                 foreach (var op in method.Body.Instructions.ToArray()) {
                     var call = op.Operand as MethodReference;
                     if (call == null) continue;
+                    // Unity throws on instanced draws with a null graphics
+                    // device. Preserve argument evaluation and the real draw
+                    // in the graphical player, even on the same call path.
+                    if (reader != null && call.DeclaringType.FullName == "UnityEngine.Graphics" &&
+                        call.Name == "RenderMeshInstanced" && !call.HasThis && call.ReturnType.FullName == "System.Void") {
+                        var draw = il.Create(OpCodes.Call, call);
+                        var next = op.Next;
+                        op.Operand = hooks["Rendering"];
+                        il.InsertBefore(next, il.Create(OpCodes.Brtrue, draw));
+                        foreach (var arg in call.Parameters) il.InsertBefore(next, il.Create(OpCodes.Pop));
+                        il.InsertBefore(next, il.Create(OpCodes.Br, next));
+                        il.InsertBefore(next, draw);
+                        continue;
+                    }
                     // Action maps expose a held button through its InputAction field.
                     if (call.FullName == "System.Boolean UnityEngine.InputSystem.InputAction::IsPressed()" &&
                         op.Previous?.Operand is FieldReference field && hooks.ContainsKey("Pressed_" + field.Name)) {
@@ -121,9 +218,8 @@ class Instrument {
                         il.InsertAfter(op, copy);
                         il.InsertAfter(copy, il.Create(OpCodes.Call, hooks["Spawn"]));
                     }
-                    if (call.FullName != "System.Single UnityEngine.Input::GetAxis(System.String)" ||
-                        op.Previous.OpCode != OpCodes.Ldstr || method.IsStatic || type.BaseType?.FullName != "UnityEngine.MonoBehaviour") continue;
-                    var axis = (string)op.Previous.Operand;
+                    if ((reader != null && method != reader) || method.IsStatic || type.BaseType?.FullName != "UnityEngine.MonoBehaviour") continue;
+                    var axis = Axis(op);
                     if (axis != "Horizontal" && axis != "Vertical") continue;
                     op.Previous.OpCode = OpCodes.Ldarg_0;
                     op.Previous.Operand = null;
@@ -135,12 +231,28 @@ class Instrument {
     }
 
     static void Main(string[] args) {
-        var original = ModuleDefinition.ReadModule(args[0]);
         var probe = ModuleDefinition.ReadModule(args[1]).GetType("Probe");
-        var hooks = probe.Methods.Where(m => m.IsPublic).ToDictionary(m => m.Name, m => original.ImportReference(m));
-        MethodDefinition begin;
-        if (args.Length == 2) begin = Discover(original, hooks);
-        else {
+        ModuleDefinition original = null;
+        Dictionary<string, MethodReference> hooks = null;
+        MethodDefinition begin, reader = null;
+        bool discover = args[0] == "--discover";
+        var files = discover ? args.Skip(2) : new[] {args[0]};
+        foreach (var file in files) {
+            var module = ModuleDefinition.ReadModule(file, new ReaderParameters {InMemory=discover});
+            var imports = probe.Methods.Where(m => m.IsPublic).ToDictionary(m => m.Name, m => module.ImportReference(m));
+            if (discover) {
+                var found = Discover(module, imports);
+                if (found == null) continue;
+                if (reader != null) throw new InvalidDataException("Multiple assemblies consume movement input");
+                reader = found;
+            }
+            original = module;
+            hooks = imports;
+        }
+        if (discover) {
+            if (reader == null) throw new InvalidDataException("No supported movement reader");
+            begin = Start(reader.DeclaringType);
+        } else {
             var menu = original.GetType(args[2]);
             var start = Start(menu);
             start.Body = new MethodBody(start);
@@ -151,9 +263,9 @@ class Instrument {
             begin = original.GetType(args[4]).Methods.Single(m => m.Name == "Start");
         }
         begin.Body.GetILProcessor().InsertBefore(begin.Body.Instructions[0], Instruction.Create(OpCodes.Call, hooks["Begin"]));
-        var output = Path.Combine(Path.GetDirectoryName(args[1]), Path.GetFileName(args[0]));
+        var output = Path.Combine(Path.GetDirectoryName(args[1]), Path.GetFileName(original.FileName));
         if (hooks.ContainsKey("SetAxes")) {
-            NativeInputs(original, hooks);
+            NativeInputs(original, hooks, reader);
             original.Write(output);
             return;
         }

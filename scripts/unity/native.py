@@ -7,6 +7,7 @@ import gzip
 from hashlib import sha256
 from itertools import product, repeat
 import json
+import math
 import multiprocessing
 import os
 from pathlib import Path
@@ -238,14 +239,91 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
     return trace, {names.get(route, f'repair-{i}'): ref for i, (route, ref) in enumerate(references.items())}
 
 
+def scout(root, cmd, env, lib, out):
+    assembly, mode, reader, *keys = (root / 'movement').read_text().splitlines()
+    print(f'{assembly}: {mode} {reader}', flush=True)
+
+    def trial(control):
+        for name in ('polls', 'motion'):
+            (root / name).unlink(missing_ok=True)
+        with tempfile.TemporaryDirectory(dir=root) as home:
+            run(*cmd, cwd=root, env=dict(env, HOME=home, CUT_SCOUT=control),
+                timeout=12, stdout=subprocess.DEVNULL)
+        first, last, hz, reads = map(int, (root / 'polls').read_text().split())
+        positions = {}
+        for line in (root / 'motion').read_text().splitlines():
+            tick, body, x, y, z = line.split()
+            position = float(x), float(y), float(z)
+            if not all(map(math.isfinite, position)):
+                raise ValueError(f'Invalid body position at tick {tick}')
+            positions[int(tick), int(body)] = position
+        return (first, last, hz, reads), positions
+
+    # Scene indices are build data. A menu or a scene without the input
+    # component won't run the probe, so bound each attempt independently.
+    levels = sorted(int(p.name[5:]) for p in lib.parent.glob('level*') if p.name[5:].isdigit())
+    for index in levels or [0]:
+        env['CUT_LEVEL'] = str(index)
+        try:
+            polls, baseline = trial('neutral')
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError, FileNotFoundError) as e:
+            print(f'No polling interval in level {index}: {type(e).__name__}', flush=True)
+            continue
+        break
+    else:
+        raise ValueError(f'No scene polled the movement reader: {out / "unity.log"}')
+    first, last, hz, reads = polls
+    result = dict(assembly=assembly, mode=mode, reader=reader, level=index, first=first, last=last, hz=hz, keys=keys)
+    responses = result['responses'] = {}
+    start = first + hz // 5
+    initial = {k for k in baseline if k[0] == start}
+    if not initial:
+        raise ValueError('No rigid bodies at the start of the control interval')
+
+    def compare(control, reference=baseline):
+        observed, sample = trial(control)
+        if observed[0] != first or observed[2] != hz:
+            raise ValueError('Inconsistent polling interval')
+        if initial != {k for k in sample if k[0] == start} or any(
+                math.dist(baseline[k], sample[k]) > .001 for k in initial):
+            raise ValueError(f'No matching initial bodies for {control}')
+        common = reference.keys() & sample.keys()
+        distance, tick, body = max((math.dist(reference[t, b], sample[t, b]), t, b) for t, b in common)
+        if control == 'neutral' and (observed != polls or distance > .001 or sample.keys() != baseline.keys()):
+            raise ValueError('Neutral motion did not repeat')
+        responses[control] = dict(distance=distance, tick=tick, body=body)
+        print(f'{control}: {distance:.6f} at tick {tick} on body {body}', flush=True)
+        return sample
+
+    compare('neutral')
+    compare('left')
+    compare('right')
+    if not keys:
+        forward = compare('forward')
+        compare('back')
+        # Steering a stationary vehicle may do nothing. Isolate the turn
+        # by keeping the other axis fixed across both trials.
+        if responses['forward']['distance'] > .01 and max(responses[c]['distance'] for c in ('left', 'right')) <= .01:
+            compare('forward-left', forward)
+            compare('forward-right', forward)
+    if reads & 4:
+        compare('button')
+    if not any(r['distance'] > .01 for r in responses.values()):
+        raise ValueError('Polled input did not change rigid-body motion')
+    (out / 'discovery.json').write_text(json.dumps(result, indent=2) + '\n')
+    return result
+
+
 @contextmanager
-def prepared(out, game, source, gpu=False):
+def prepared(out, game, source, gpu=False, scout_only=False):
     discover = game.startswith('unity-')
     controls = {}
     if discover:
-        players = [p for p in source.glob('*.x86_64') if (source / (p.stem + '_Data/Managed/Assembly-CSharp.dll')).is_file()]
+        (out / 'discovery.json').unlink(missing_ok=True)
+        players = [p for p in source.iterdir() if p.is_file() and p.suffix in ('', '.x86_64') and
+                   (source / (p.stem + '_Data/Managed/UnityEngine.CoreModule.dll')).is_file()]
         if len(players) != 1 or not (source / 'UnityPlayer.so').is_file():
-            raise ValueError('Expected one Linux Mono player with Assembly-CSharp.dll')
+            raise ValueError('Expected one Linux Mono player with a matching _Data/Managed directory')
         spec = dict(player='player/' + players[0].name, treeSha256=game[6:], seed=41)
     else:
         spec = json.loads((SRC / f'{game}.json').read_text())
@@ -253,22 +331,38 @@ def prepared(out, game, source, gpu=False):
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         root = Path(tmp)
         player, lib = unpack(spec, source or OUT / ('linux.zip' if game == 'dont-fall' else f'{game}.zip'), root)
-        dll = spec.get('assembly', 'Assembly-CSharp.dll')
-        (lib / dll).rename(root / dll)
+        if discover:
+            manifest = lib.parent / 'ScriptingAssemblies.json'
+            assemblies = json.loads(manifest.read_bytes())
+            candidates = [file for file in lib.glob('*.dll') if file.name in assemblies['names']
+                          and not file.name.startswith(('Unity.', 'UnityEngine.', 'System.'))]
+            if (lib / 'Probe.dll').exists():
+                raise ValueError('The player already contains Probe.dll')
+            assemblies['names'].append('Probe.dll')
+            assemblies['types'].append(16)
+            manifest.write_text(json.dumps(assemblies))
+            startup = lib.parent / 'RuntimeInitializeOnLoads.json'
+            callbacks = json.loads(startup.read_bytes())
+            callbacks['root'].append(dict(assemblyName='Probe', nameSpace='', className='Probe', methodName='Load',
+                                          loadTypes=0, isUnityClass=False))
+            startup.write_text(json.dumps(callbacks))
+        else:
+            dll = spec.get('assembly', 'Assembly-CSharp.dll')
+            (lib / dll).rename(root / dll)
         run('gcc', '-O2', '-shared', '-fPIC', '-o', root / 'libcheckpoint.so', SRC / 'checkpoint.c')
         run('mcs', '-target:library', '-unsafe', '-nostdlib', '-noconfig',
             *(['-define:MEMORY_POSES'] if gpu == 'memory' else []),
             *(['-define:DISCOVER'] if discover else []),
             *(['-define:WORLD', f'-r:{lib}/UnityEngine.TerrainModule.dll', SRC / 'World.cs']
-              if discover or game in ('bowling', 'rocket') else []),
+              if (discover and not scout_only) or game in ('bowling', 'rocket') else []),
             *(['-define:ROCKET', f'-r:{root / dll}', SRC / 'Rocket.cs'] if game == 'rocket' else []),
             *(f'-r:{lib}/{name}.dll' for name in ['mscorlib', 'System', 'UnityEngine.CoreModule',
                                                   'UnityEngine.PhysicsModule', 'UnityEngine.JSONSerializeModule',
                                                   'UnityEngine.AudioModule', 'UnityEngine.ImageConversionModule', 'netstandard']),
             f'-out:{lib}/Probe.dll', SRC / 'Native.cs', SRC / 'Support.cs', SRC / 'Lighting.cs')
         run('mcs', f'-r:{CECIL}', f'-out:{root}/instrument.exe', SRC / 'Instrument.cs')
-        run('mono', root / 'instrument.exe', root / dll, lib / 'Probe.dll',
-            *([] if discover else [*spec['menu'], spec['begin']]), cwd=root)
+        run('mono', root / 'instrument.exe', '--discover' if discover else root / dll, lib / 'Probe.dll',
+            *(candidates if discover else [*spec['menu'], spec['begin']]), cwd=root)
         log = out / 'unity.log'
         cmd = [player, '-batchmode', '-nographics', '-job-worker-count', '1', '-logFile', log]
         # Select libc's SSE paths instead of machine-dependent AVX memcpy.
@@ -281,10 +375,15 @@ def prepared(out, game, source, gpu=False):
                 env['XAUTHORITY'] = os.environ['XAUTHORITY']
             env['GLIBC_TUNABLES'] += ',-SSE4_2'
             if discover:
-                keys = (root / 'keys').read_text().splitlines()
-                with tempfile.TemporaryDirectory(dir=root) as home:
-                    run(*cmd, cwd=root, env=dict(env, HOME=home, CUT_SCOUT='1'), timeout=25, stdout=subprocess.DEVNULL)
-                first, last, hz = map(int, (root / 'polls').read_text().split())
+                found = scout(root, cmd, env, lib, out)
+                if scout_only:
+                    yield found
+                    return
+                keys = found['keys']
+                if not keys:
+                    raise ValueError(f"Verified {found['mode']} input in {out / 'discovery.json'}; "
+                                     'the offline player still requires a keyboard steering pair')
+                first, last, hz = found['first'], found['last'], found['hz']
                 if hz != 50:
                     raise ValueError('The lifted Unity clock requires a 50 Hz simulation')
                 # Let the input phase settle before freezing the loop. Warm
@@ -568,6 +667,7 @@ if __name__ == '__main__':
     target = parser.add_mutually_exclusive_group()
     target.add_argument('--game', choices=['dont-fall', 'bowling', 'rocket'], default='dont-fall')
     target.add_argument('--discover', metavar='SHA256', help='run a trusted installed Linux Mono player without a game recipe')
+    parser.add_argument('--scout-only', action='store_true', help='verify desktop input and write discovery.json without lifting')
     parser.add_argument('--source', type=Path, help='installed player directory or original release archive')
     parser.add_argument('--out', type=Path, help='private build directory')
     parser.add_argument('--window', nargs=3, metavar=('ROUTE', 'START', 'END'), help='trace just this interval')
@@ -580,6 +680,8 @@ if __name__ == '__main__':
     parser.add_argument('--serve', type=int, metavar='PORT', help='keep the checkpoint for live repair on localhost')
     parser.add_argument('--on-demand', action='store_true', help='with --serve, start after the seed routes')
     args = parser.parse_args()
+    if args.scout_only and args.discover is None:
+        parser.error('--scout-only requires --discover')
     if args.on_demand and not args.serve:
         parser.error('--on-demand requires --serve')
     if args.source and not args.source.exists():
@@ -603,7 +705,10 @@ if __name__ == '__main__':
         out = args.out.resolve()
     if args.source and args.source.is_dir() and out.is_relative_to(args.source.resolve()):
         parser.error('Build outside the installed release')
-    if args.graphics_only:
+    if args.scout_only:
+        with prepared(out, game, args.source, args.gpu, scout_only=True):
+            print(out / 'discovery.json')
+    elif args.graphics_only:
         if game == 'dont-fall' or args.serve or args.window or not (out / 'step.wasm').is_file():
             parser.error('--graphics-only needs a built Unity 6 cut without --serve or --window')
         if json.loads((out / 'cut.json').read_bytes())['game'] != game:

@@ -70,35 +70,86 @@ public static partial class Probe {
         new GameObject().AddComponent<Cut>();
     }
 
-    public static float Horizontal(Component component) { reader = component; return h; }
-    public static float Vertical(Component component) { reader = component; return v; }
 #if DISCOVER
     static Action enter;
     static int polled;
+    static bool button;
+    // Run once after startup in a disposable player. Don't rely on a
+    // particular menu layout or a game's own command-line parser.
+    public static void Load() {
+        int level = int.Parse(Environment.GetEnvironmentVariable("CUT_LEVEL"));
+        // Other components can spawn random bodies in Start before the
+        // movement component runs. Seed every reload before those callbacks.
+        int seed = int.Parse(Environment.GetEnvironmentVariable("CUT_SEED"));
+        SceneManager.sceneLoaded += (scene, mode) => UnityEngine.Random.InitState(seed);
+        UnityEngine.Random.InitState(seed);
+        if (level != 0) SceneManager.LoadScene(level);
+        if (Environment.GetEnvironmentVariable("CUT_SCOUT") != null) {
+            var timer = new GameObject();
+            UnityEngine.Object.DontDestroyOnLoad(timer);
+            timer.AddComponent<Deadline>();
+        }
+    }
+    class Deadline : MonoBehaviour {
+        int age;
+        void Update() {
+            if (++age > 600 && frame == 0) Application.Quit(1);
+        }
+    }
     public static void Enter(Action callback) { enter = callback; enter(); }
+    public static float Horizontal(Component component) { polled |= 1; return h; }
+    public static float Vertical(Component component) { polled |= 2; return v; }
+    public static Vector2 Movement(object source) { polled |= 3; return new Vector2(h, v); }
+    public static bool Button(object source) { polled |= 4; return button; }
     public static bool Negative(Component component) { polled |= 1; return h < 0; }
     public static bool Positive(Component component) { polled |= 2; return h > 0; }
-    public static bool Launch(Component component) { return frame == Time.captureFramerate; }
+    public static bool Pulse() { return frame == Time.captureFramerate; }
+    public static bool Launch(Component component) { return Pulse(); }
+    public static bool Rendering() { return SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null; }
 
     // Measure when gameplay actually consumes the pair. No managed object
     // names, transforms or callbacks from the scout go into the cut.
     class Scout : MonoBehaviour {
-        int first, last;
+        int first, last, reads;
+        readonly string trial = Environment.GetEnvironmentVariable("CUT_SCOUT");
+        Rigidbody[] bodies;
+        readonly List<string> samples = new List<string>();
+
         void LateUpdate() {
             ++frame;
-            if (polled == 3) {
+            if ((polled & 3) == 3 && (bodies == null || frame == last + 1)) {
                 if (first == 0 || frame != last + 1) first = frame;
                 last = frame;
             }
+            reads |= polled;
             polled = 0;
             int hz = Time.captureFramerate;
+            if (first != 0 && frame == last && frame == first + hz / 5) {
+                bodies = UnityEngine.Object.FindObjectsOfType<Rigidbody>();
+                h = trial.EndsWith("right") ? 1 : trial.EndsWith("left") ? -1 : 0;
+                v = trial.StartsWith("forward") ? 1 : trial == "back" ? -1 : 0;
+                button = trial == "button";
+            }
+            // Contacts after the end of steering can vary across launches.
+            // Compare only the uninterrupted interval that consumed input.
+            if (bodies != null && frame == last) {
+                for (int i = 0; i < bodies.Length; ++i) {
+                    if (!bodies[i]) continue;
+                    var p = bodies[i].position;
+                    samples.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                        "{0} {1} {2:R} {3:R} {4:R}", frame, i, p.x, p.y, p.z));
+                }
+            }
             if (first != 0 && (frame - last >= hz || frame - first >= hz * 4)) {
-                File.WriteAllText("polls", first + " " + last + " " + hz);
+                File.WriteAllLines("motion", samples.ToArray());
+                File.WriteAllText("polls", first + " " + last + " " + hz + " " + reads);
                 Application.Quit();
             } else if (frame > hz * 12) Application.Quit(1);
         }
     }
 #else
+    public static float Horizontal(Component component) { reader = component; return h; }
+    public static float Vertical(Component component) { reader = component; return v; }
     public static bool aKey(Component component) { return Horizontal(component) < 0; }
     public static bool dKey(Component component) { return Horizontal(component) > 0; }
     public static bool spaceKey(Component component) { actionReader = component; return frame == action; }

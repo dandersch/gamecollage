@@ -66,11 +66,81 @@ class DiscoveryTest(unittest.TestCase):
             subprocess.run(['mcs', f'-r:{CECIL}', '-out:instrument.exe', SRC / 'Instrument.cs'], cwd=root, check=True)
             subprocess.run(['mcs', '-target:library', '-out:out/Probe.dll', 'Probe.cs'], cwd=root, check=True)
             subprocess.run(['mcs', 'sample.cs'], cwd=root, check=True)
-            command = ['mono', 'instrument.exe', 'sample.exe', 'out/Probe.dll']
+            command = ['mono', 'instrument.exe', '--discover', 'out/Probe.dll', 'sample.exe']
             subprocess.run(command, cwd=root, check=True, capture_output=True)
-            self.assertEqual((root / 'keys').read_text().splitlines(), ['j', 'l', 'f'])
+            self.assertEqual((root / 'movement').read_text().splitlines(),
+                             ['sample.exe', 'keyboard', 'System.Void Driver::FixedUpdate()', 'j', 'l', 'f'])
             self.assertEqual(subprocess.check_output(['mono', 'out/sample.exe'], cwd=root), b'scene begin ready lf')
             subprocess.run(['mcs', '-define:AMBIGUOUS', 'sample.cs'], cwd=root, check=True)
             failed = subprocess.run(command, cwd=root, capture_output=True, text=True)
             self.assertNotEqual(failed.returncode, 0)
             self.assertIn('single pair of held keys', failed.stderr)
+
+    @unittest.skipUnless(shutil.which('mcs') and shutil.which('mono'), 'requires Mono')
+    def test_discover_movement_across_assemblies(self):
+        from capture import CECIL, SRC
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'out').mkdir()
+            (root / 'Probe.cs').write_text('''
+                namespace UnityEngine {
+                    public class MonoBehaviour {}
+                    public struct Vector2 { public float x, y; }
+                    public class Input { public static float GetAxis(string name) => 7; }
+                    namespace InputSystem {
+                        public class InputValue { public T Get<T>() => default(T); }
+                        public class InputAction {
+                            public T ReadValue<T>() => default(T);
+                            public bool IsPressed() => false;
+                        }
+                    }
+                }
+                public static class Probe {
+                    public static void Begin() {}
+                    public static void SetAxes() {}
+                    public static float Horizontal(object o) => -2;
+                    public static float Vertical(object o) => 3;
+                    public static UnityEngine.Vector2 Movement(object o) => new UnityEngine.Vector2 { x=-2, y=3 };
+                    public static bool Button(object o) => true;
+                }''')
+            (root / 'game.cs').write_text('''
+                using UnityEngine;
+                using UnityEngine.InputSystem;
+                class Behaviour : MonoBehaviour {
+                    #if CAMERA
+                    void Update() { Input.GetAxis("Mouse X"); Input.GetAxis("Horizontal"); Input.GetAxis("Vertical"); }
+                    #else
+                    float x, y;
+                    #if CALLBACK
+                    void Receive(InputValue v) { var pair = v.Get<Vector2>(); x = pair.x; y = pair.y; }
+                    void FixedUpdate() { System.Console.Write(x + "," + y); }
+                    #elif ACTION
+                    InputAction axis = new InputAction(), fire = new InputAction();
+                    void FixedUpdate() {
+                        var pair = axis.ReadValue<Vector2>();
+                        if (fire.IsPressed()) System.Console.Write(pair.x + "," + pair.y);
+                    }
+                    #else
+                    void FixedUpdate() {
+                        x = Input.GetAxis("Horizontal"); y = Input.GetAxis("Vertical");
+                        System.Console.Write(x + "," + y);
+                    }
+                    #endif
+                    static void Main() { new Behaviour().FixedUpdate(); }
+                    #endif
+                }''')
+            subprocess.run(['mcs', f'-r:{CECIL}', '-out:instrument.exe', SRC / 'Instrument.cs'], cwd=root, check=True)
+            subprocess.run(['mcs', '-target:library', '-out:out/Probe.dll', 'Probe.cs'], cwd=root, check=True)
+            build = ['mcs', '-r:out/Probe.dll', 'game.cs']
+            subprocess.run([*build, '-target:library', '-define:CAMERA', '-out:Other.dll'], cwd=root, check=True)
+            command = ['mono', 'instrument.exe', '--discover', 'out/Probe.dll', 'Other.dll', 'Pilot.exe']
+            for mode in ('axes', 'callback', 'action'):
+                with self.subTest(mode=mode):
+                    subprocess.run([*build, '-define:' + mode.upper(), '-out:Pilot.exe'], cwd=root, check=True, capture_output=True)
+                    subprocess.run(command, cwd=root, check=True, capture_output=True)
+                    self.assertEqual((root / 'movement').read_text().splitlines()[:2], ['Pilot.exe', mode])
+                    self.assertEqual(subprocess.check_output(['mono', 'out/Pilot.exe'], cwd=root), b'-2,3')
+            subprocess.run([*build, '-target:library', '-out:Other.dll'], cwd=root, check=True)
+            failed = subprocess.run(command, cwd=root, capture_output=True, text=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn('Multiple assemblies', failed.stderr)

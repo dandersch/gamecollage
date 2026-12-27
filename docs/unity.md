@@ -321,13 +321,47 @@ native and GL dependencies as the memory build above.
 PYTHONPATH=scripts/unity python3 -c 'from pathlib import Path; from capture import installation; print(installation(Path("/games/example")))'
 ```
 
-The [instrumenter](../scripts/unity/Instrument.cs) looks in `Assembly-CSharp.dll`
-for one `FixedUpdate` reading two letter keys via `Keyboard.current` and
-`isPressed`. It follows direct calls from a `UnityAction` to `LoadScene`
-to enter play, or starts in the current scene if there's no such listener.
-It pulses an optional `Update` key one second in. A desktop run measures
-when both controls are polled. Capture starts ten ticks into that interval
-and includes a second of follow-through after polling ends.
+Add `--scout-only` to test controls in the desktop player without building
+Wasm or capturing graphics. `discovery.json` in the output directory records
+the assembly, reader, input pattern, startup level, polling interval and
+motion responses. The level is the build index the scout requested; a menu
+can still load another scene. The installed files stay untouched.
+
+The [instrumenter](../scripts/unity/Instrument.cs) scans non-framework DLLs
+listed in `ScriptingAssemblies.json`. It requires one movement reader across
+the assemblies. It recognizes held keyboard pairs, literal `Horizontal` and
+`Vertical` axes, `InputAction.ReadValue<Vector2>()` with an optional unique
+held button, and simple `InputValue.Get<Vector2>()` callbacks that store two
+fields read in `FixedUpdate`. In the last case it calls the setter before
+each physics step. These are logical inputs, not a reconstruction of the
+player's hardware bindings. IL2CPP and arbitrary action maps aren't supported.
+
+The scout tries numbered scenes until it observes polling. It seeds Unity's
+random generator at scene load, runs neutral twice and then holds each input
+in a fresh process. The same bodies must start within 0.001 world units and
+neutral positions must repeat within that tolerance during polling. At least
+one input must move a body more than 0.01 units from its reference at the
+same tick. When steering alone does little, it compares a powered turn to
+straight acceleration. Body indices apply only to these trials.
+
+With all game recipes excluded from the builder, these Linux Mono
+players all reached gameplay. Distances are peak differences in world units
+over the sampled interval, not scores or distances travelled.
+
+| Player | Reader | Startup level | Example response |
+| --- | --- | ---: | ---: |
+| Don't Fall | axes in `Update` | 1 | forward + left vs forward: 33.17 |
+| [Unity Lab](https://github.com/miguelrg14/Unity-Lab/releases/tag/v1.0.4) | axes in `UnityLab.Racing.dll` | 1 | forward + right vs forward: 7.83 |
+| [Unity Minigames](https://github.com/PresidenteOG/unity-minigames/releases/tag/v1.0.0) | axes in `FixedUpdate` | 3 | right: 5.47 |
+| [Roll-a-Ball](https://github.com/RoseDellenbach/Roll-a-ball/releases/tag/V1.0) | input callback | 0 | left: 21.87 |
+| RocketSlam | action in `RocketSlam.dll` | 1 | held button: 163.34 |
+
+**Offline packaging still requires the keyboard pattern.** For other readers
+the builder saves the desktop report and stops before training. For two
+letter keys read via `Keyboard.current` and `isPressed` in `FixedUpdate`,
+it follows direct calls from a `UnityAction` to `LoadScene` if present and
+pulses an optional `Update` key one second in. Capture starts ten ticks into
+the polling interval and includes a second of follow-through after it ends.
 
 The builder compares two holds against neutral motion along the opening
 camera's right axis. The first body to respond in opposite directions
@@ -337,11 +371,10 @@ stop the build. The offline player keeps the original letters and arrow
 keys, shows time remaining instead of inferring a score, and synthesizes
 audio from intercepted one-shot cues.
 
-This is a narrow input pattern, not a general Unity loader. It needs the
-50 Hz player loop, at least 105 consecutive ticks of control polling,
-a moving perspective camera and rigid GPU draws as above. It doesn't
-handle IL2CPP, action maps or arbitrary menus. On Bowling it found A/D,
-Space and checkpoint 163. A test copy with renamed menu methods, J/L/F
+The offline build needs a 50 Hz player loop, at least 105 consecutive ticks
+of control polling, a moving perspective camera and rigid GPU draws as above.
+On Bowling it found A/D, Space and checkpoint 163. A test copy with
+renamed menu methods, J/L/F
 and different launch timing yielded checkpoint 150. Reversing the forces
 and assigning R/M also reversed the on-screen buttons. These are variants
 of one game. With game recipes excluded from the builder, all 12,936 pose
