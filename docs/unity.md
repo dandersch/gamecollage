@@ -184,9 +184,10 @@ Audio, menus, score tracking and other levels stay outside this cut.
 The builder warms both landing outcomes, checks delayed and interrupted
 burns, and resumes the same stopped player on the CPU to verify one run.
 Fresh Unity processes can settle slightly differently after contact even
-with the same input. A desktop recording that crosses touchdown may therefore
-fail the studio's exact replay check. Rewind and save from the offline file
-to keep the same physics state.
+with the same input. To keep a particular touchdown, build directly from
+the [live recorder](scenes.md#record-your-own-clips) with `--compile`,
+or rewind and save from an offline file. Reloading a saved input sequence
+starts a new process and may fail the replay check.
 
 ## Capture Unity 6 graphics
 

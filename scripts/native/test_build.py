@@ -14,6 +14,51 @@ from record import read_image
 
 class CodeSliceTest(unittest.TestCase):
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
+    def test_recorded_image_survives_recorder_and_forks_before_input(self):
+        from contextlib import ExitStack
+        import os
+        import socket
+        from recording import recorder
+        # Keep only the compiler's two descriptors, as when a new recording
+        # starts while a clip from the previous timeline is still building.
+        with TemporaryDirectory() as tmp, ExitStack() as build:
+            player = Path(tmp) / 'player'
+            subprocess.run(['gcc', '-I', Path(__file__).parent, '-x', 'c', '-', '-o', player],
+                           check=True, text=True, input='''
+                #include "recording.h"
+                static unsigned state[1024] = {73};
+                int main(void) {
+                    void *address = state;
+                    write(0, &address, sizeof address);
+                    raise(SIGSTOP);
+                    unsigned delta;
+                    while (recording_input(&delta, sizeof delta)) {
+                        state[0] += delta;
+                        write(0, state, sizeof state);
+                    }
+                }
+            ''')
+            with ExitStack() as session:
+                channel, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
+                session.enter_context(channel)
+                with child:
+                    p = session.enter_context(subprocess.Popen([player], stdin=child))
+                session.callback(p.kill)
+                address, = struct.unpack('P', channel.recv(8))
+                os.waitpid(p.pid, os.WUNTRACED)
+                images = {}
+                advance = recorder(session, channel, p, images, 37, None, None, None)
+                for index, delta, expected in [(37, 8, 81), (38, 15, 96)]:
+                    page = advance(index, struct.pack('<I', delta))
+                    self.assertEqual(struct.unpack_from('<I', page)[0], expected)
+                lease, fd, _ = images[37]
+                build.callback(os.close, os.dup(lease))
+                copy = os.dup(fd)
+                build.callback(os.close, copy)
+            self.assertEqual(images, {})
+            self.assertEqual(os.pread(copy, 4, address), struct.pack('<I', 73))
+
+    @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
     def test_generated_code_distinguished_from_neighboring_data(self):
         from sparse import Trace
         entry, target = 0x40000000, 0x40002ffe

@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <xmmintrin.h>
 #include "../native/preroll.h"
+#include "../native/recording.h"
 #include "clock.h"
 
 // Adapt the engine's one pool condition to the wait/wake rendezvous used
@@ -187,10 +188,11 @@ static void checkpoint(clockid_t id) {
     raise(SIGSTOP);
     // Continue the same checkpoint on the CPU as an independent control.
     unsigned char page[4096];
-    while (read(STDIN_FILENO, page, 4) == 4) {
+    int recording = getenv("CUT_RECORD") != NULL;
+    while (recording ? recording_input(page, 4) : read(STDIN_FILENO, page, 4) == 4) {
         memset(page + 4, 0, sizeof page - 4);
         frame(page);
-        if (write(STDOUT_FILENO, page, sizeof page) != sizeof page) _exit(1);
+        if (write(recording ? STDIN_FILENO : STDOUT_FILENO, page, sizeof page) != sizeof page) _exit(1);
     }
     _exit(0);
 }

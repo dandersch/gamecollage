@@ -57,30 +57,41 @@ Open `http://127.0.0.1:8080/` in one tab. Use a private connection. This
 is a single-author tool: other tabs can replace your recording, start
 expensive builds and download the last result.
 
-1. Choose **Record**, play, then pause with **P** in Godot and RocketSlam
-   or **Space** in Don't Fall. Scrub to a frame and resume to replace everything after it.
+1. Choose **Record**, play, then pause with **P** in Godot, RocketSlam and
+   discovered movement games or **Space** in Don't Fall and Bowling 3D.
+   Scrub to a frame and resume to replace everything after it.
 2. Select **Trim**. The playhead sets the start, or the entire take if at
    the end. Scrub and choose **Set in** and **Set out** to adjust it.
 3. Choose **Trim next game**, record and trim again, then **Build both**.
-   The desktop replays each lead-in, traces the marked interval, checks
+   The desktop restores each start, traces the marked interval, checks
    the recorded observations and trains alternate inputs. Once both builds
    pass, choose **Download HTML**. Reloading recovers the job, not the
    editable timelines. The next build replaces the download.
 
 For one game, omit the second `--source`. To include a previously built
-second game, pass its build directory with `--pair` instead. Bowling is
-available this way but cannot yet be recorded: its pins settle differently
-on fresh launches. Without `--compile` the recorder only saves input files.
+second game, pass its build directory with `--pair` instead. Run under
+`xvfb-run -a` for Bowling 3D and RocketSlam. Their Unity 6 players need
+a display even in headless mode.
 
-For RocketSlam, run the studio under `xvfb-run -a`. Its Unity 6 player
-needs a display even in headless mode. Choose an interval before touchdown
-for repeatable desktop recordings. [Landing contacts can vary](unity.md#land-rocketslam).
+With `--compile`, the [recorder](../scripts/native/recording.py) holds
+a private copy-on-write snapshot every 120 frames on Linux x86-64. The
+compiler starts from the closest preceding snapshot, advances to the in
+point and traces from there. This preserves the physics state of the
+actual throw or landing. Starting a new recording during a build keeps
+only the snapshots needed by that build. The snapshots stay on the host
+and cost memory as the game changes pages. They aren't saved in the HTML
+or the input file.
+
+Without `--compile` the recorder only saves inputs. Loading inputs,
+resuming a rewound desktop take or warming new managed code can still
+require a fresh launch. Physics contacts can differ. The compiler refuses
+an export if the selected observations don't match the original take.
 
 Use `--quick` only to preview a recording. It tries fewer alternate
 inputs. A short rebuild can play the exact move that stopped an earlier
-cut and still lose many other moves. It starts from a fresh desktop
-process and does not inherit the previous module's coverage. Keep the
-original download until you have tested the new one.
+cut and still lose many other moves. It does not inherit the previous
+module's coverage. Keep the original download until you have tested the
+new one.
 
 **Save inputs** downloads a small JSON file containing the buttons and
 mouse deltas from frame zero through the out point, the selection and a

@@ -15,7 +15,7 @@ from zipfile import ZipFile
 SRC = Path(__file__).resolve().parent
 OUT = SRC.parents[1] / '.cache/godot4'
 sys.path.insert(0, str(SRC.parent / 'native'))
-from sparse import Trace, parked_worker
+from sparse import Trace, parked_worker, reader
 from window import preroll
 
 ENGINE = 'Godot_v4.7.1-stable_linux.x86_64'
@@ -74,7 +74,7 @@ def finished(page, index):
 
 
 @contextmanager
-def checkpoint(source=None, prefix=(), trusted=(), *, gpu=None):
+def checkpoint(source=None, prefix=(), trusted=(), *, gpu=None, record=None):
     OUT.mkdir(mode=0o700, parents=True, exist_ok=True)
     pack = source or fetch(OUT / 'squash.pck',
                            'https://godotengine.github.io/godot-demo-projects/3d/squash_the_creeps/index.pck', PACK_SHA256)
@@ -115,7 +115,10 @@ def checkpoint(source=None, prefix=(), trusted=(), *, gpu=None):
                        '--accessibility-driver', 'dummy', '--disable-render-loop']
         cmd = [root / ENGINE, '--quiet', *display, '--fixed-fps', '60', '--single-threaded-scene',
                '--main-pack', root / 'game.pck', '--script', observer]
-        with subprocess.Popen(cmd, cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as player:
+        if record:
+            env['CUT_RECORD'] = '1'
+        with subprocess.Popen(cmd, cwd=root, env=env, stdin=record or subprocess.PIPE,
+                              stdout=subprocess.DEVNULL if record else subprocess.PIPE) as player:
             try:
                 deadline = time.monotonic() + 15
                 while time.monotonic() < deadline:
@@ -155,8 +158,8 @@ def desktop(player, route):
     return [raw[i:i+4096] for i in range(0, len(raw), 4096)]
 
 
-def train(fd, entry, worker, route, offset=0, resume=None, save=(), *, origin=0):
-    trace = Trace(*entry, lambda addr: os.pread(fd, 4096, addr), worker)
+def train(fd, entry, worker, route, offset=0, resume=None, save=(), *, origin=0, initial=None):
+    trace = Trace(*entry, reader(fd, initial), worker)
     states = []
     marks = dict.fromkeys(save)
     inputs = (struct.pack('<I4092x', key) for key in route[offset:])

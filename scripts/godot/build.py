@@ -1,6 +1,7 @@
 """Turn a stopped Godot player into a verified, playable native slice."""
 import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from contextlib import nullcontext
 from functools import partial
 from hashlib import sha256
 import json
@@ -13,6 +14,7 @@ import sys
 
 import blaster
 from capture import OUT, SRC, Trace, checkpoint, desktop, identify, train
+from recording import restore
 from survey import probe
 import window
 
@@ -103,7 +105,23 @@ def compile_cut(out, args):
         if game == 'blaster' and args.window[0] == 'tour':
             tracks['tour'] = blaster.tour(args.source)
         lead, demo, observations = window.select(args.window, game, tracks)
-    with checkpoint(args.source, lead, args.trust_pck, gpu=args.gpu) as (player, fd, entry, worker, stage):
+    initial = None
+    if args.studio_image:
+        image = json.loads(args.studio_image.read_bytes())
+
+        def replay(fd, entry, worker, gap):
+            _, _, _, frames, marks = train(fd, entry, worker, gap, save=[len(gap)], origin=image['at'])
+            row = reference(gap, frames[-1:])['states'][0]
+            return struct.pack(f'<{len(row)}I', *row), marks[len(gap)]
+
+        entry, worker, initial = restore(image, game, lead, observations, replay)
+        stage = image['stage']
+        if lead:
+            stage['tick'] = int(stage['frame'][1])
+        source = nullcontext((None, image['fd'], entry, worker, stage))
+    else:
+        source = checkpoint(args.source, lead, args.trust_pck, gpu=args.gpu)
+    with source as (player, fd, entry, worker, stage):
         if stage['game'] != game:
             raise ValueError('Pack changed during capture')
         if args.gpu == 'scene' and stage.get('firstPerson'):
@@ -133,7 +151,7 @@ def compile_cut(out, args):
         random.Random(41).shuffle(routes)
         (out / 'stage.json').write_text(json.dumps(stage))
         trace = Trace(*entry, None, worker, origin=len(lead))
-        run = partial(train, fd, entry, worker, origin=len(lead))
+        run = partial(train, fd, entry, worker, origin=len(lead), initial=initial)
         pending, checks = seeds, routes
         # The parent owns the stopped player. Forked jobs only pread its
         # memory; each runs a separate pair of guest stacks in Unicorn.
@@ -229,6 +247,8 @@ def compile_cut(out, args):
             fixtures = out / 'references.json'
             fixtures.write_text(json.dumps(references, separators=(',', ':')))
             subprocess.run(['node', CHECK, wasm, fixtures], check=True)
+        if player is None:
+            return  # Compared with the studio's live CPU recording above.
         cpu = reference(demo, desktop(player, demo))
         if cpu != references[control]:
             raise ValueError('The resumed CPU player disagrees with the emulated route')
@@ -268,6 +288,7 @@ if __name__ == '__main__':
                         help='allow this exact pack to execute as your user; requires xvfb-run -a')
     parser.add_argument('--out', type=Path, help='private build directory')
     parser.add_argument('--window', nargs=3, metavar=('ROUTE', 'START', 'END'), help='trace just this interval')
+    parser.add_argument('--studio-image', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--quick', action='store_true', help='smaller coverage corpus for development')
     parser.add_argument('--pair', type=Path, help='directory containing another native cut and step.wasm')
     parser.add_argument('--bundle-only', action='store_true', help='reuse the verified simulation')

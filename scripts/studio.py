@@ -5,6 +5,7 @@ from contextlib import ExitStack
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import secrets
 import struct
@@ -21,19 +22,23 @@ from godot import record as godot
 from native import window
 
 
-def compile_takes(takes, pair, progress):
+def compile_takes(takes, pair, progress, leases):
     # The browser selects indices into this server's own recording. It
     # cannot supply a filename, package, command line or even a new input.
-    with TemporaryDirectory(dir=CACHE) as tmp:
+    with leases, TemporaryDirectory(dir=CACHE) as tmp:
         roots = []
-        for index, (command, take) in enumerate(takes):
+        for index, (command, take, image) in enumerate(takes):
             root = Path(tmp) / str(index)
             roots.append(root)
             recording = root.with_suffix('.json')
             recording.write_text(json.dumps(take))
             progress.update(current=index+1, phase='Tracing desktop code')
             cmd = [*command, '--out', root, '--window', recording, str(take['from']), str(take['to'])]
-            with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True) as build:
+            if image:
+                private = root.with_suffix('.image')
+                private.write_text(json.dumps(image))
+                cmd.extend(['--studio-image', private])
+            with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, pass_fds=(image['fd'],) if image else ()) as build:
                 for line in build.stdout:
                     print(line, end='', flush=True)
                     if 'matched the original recording' in line or line.startswith('Checking '):
@@ -64,18 +69,19 @@ def track(stack, source, args, index):
         game, command = 'godot', [sys.executable, '-Bu', SRC / 'godot/build.py']
     if args.quick:
         command.append('--quick')
+    images = {} if args.compile else None
     if game == 'godot':
         def open_game(prefix):
-            return godot.desktop(stack, source, prefix, args.trust_pck)
+            return godot.desktop(stack, source, prefix, args.trust_pck, images)
     else:
         if CACHE.is_relative_to(source):
             raise ValueError('Keep the studio cache outside the installation')
-        if game == 'bowling':
-            raise ValueError('Pin contacts vary across launches. Use the verified Bowling cut as --pair instead.')
+        if game == 'bowling' and args.play:
+            raise ValueError('Pin contacts vary across launches. Record a fresh throw with --compile instead.')
         sys.path.insert(0, str(SRC / 'unity'))
         from unity.native import desktop
         def open_game(prefix):
-            return desktop(stack, source, prefix, game)
+            return desktop(stack, source, prefix, game, images)
 
     data, advance = open_game([])
     data.update(track=index, compiler=args.compile)
@@ -83,11 +89,22 @@ def track(stack, source, args, index):
     owner = None
     ended = False
 
-    def take(session, start, end):
+    def take(leases, session, start, end):
         if session != owner or not 0 <= start < end <= len(tape):
             raise ValueError('Stale or invalid selection')
+        image = None
+        if images and min(images) <= start:
+            # Forking a new timeline can drop the recorder's references
+            # during a build. Keep just this image until the job finishes.
+            lease, fd, mark = images[max(at for at in images if at <= start)]
+            leases.callback(os.close, os.dup(lease))
+            image = dict(mark, fd=os.dup(fd))
+            leases.callback(os.close, image['fd'])
+            if start:
+                before = frames[start-1]
+                image['stage'] = dict(mark['stage'], frame=struct.unpack(f'<{len(before)//4}f', before))
         return command, {'game':data['game'], 'from':start, 'to':end, 'keys':tape[:end],
-                         'observations':sha256(b''.join(frames[start:end])).hexdigest()}
+                         'observations':sha256(b''.join(frames[start:end])).hexdigest()}, image
 
     def step(offset, keys, session, resume=False):
         nonlocal advance, ended, owner
@@ -195,18 +212,18 @@ def record(stack, args, pool):
 
         def build(self, session, ranges):
             nonlocal job
-            with lock:
+            with lock, ExitStack() as leases:
                 if job and not job.done():
                     return self.send_error(409)
                 if len(ranges) != 2*len(tracks):
                     return self.send_error(400)
                 try:
-                    takes = [take(session, *ranges[i*2:i*2+2]) for i, (_, _, take) in enumerate(tracks)]
+                    takes = [take(leases, session, *ranges[i*2:i*2+2]) for i, (_, _, take) in enumerate(tracks)]
                 except ValueError:
                     return self.send_error(409)
                 progress.update(id=secrets.token_hex(8), ranges=ranges, started=time.monotonic(),
                                 current=1, phase='Tracing desktop code')
-                job = pool.submit(compile_takes, takes, args.pair, progress)
+                job = pool.submit(compile_takes, takes, args.pair, progress, leases.pop_all())
             self.send('text/plain', b'Building')
 
         def do_POST(self):

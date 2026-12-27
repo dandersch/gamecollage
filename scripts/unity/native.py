@@ -3,6 +3,7 @@ from concurrent.futures import as_completed, ProcessPoolExecutor
 import argparse
 import base64
 from contextlib import contextmanager
+from functools import partial
 import gzip
 from hashlib import sha256
 from itertools import product, repeat
@@ -25,7 +26,8 @@ from capture import CECIL, OUT, SRC, run, unpack
 from player import bundle_native, pack
 
 sys.path.insert(0, str(SRC.parent / 'native'))
-from sparse import parked_worker, Trace
+from sparse import parked_worker, reader, Trace
+from recording import recorder, restore
 import survey
 import window
 
@@ -60,8 +62,8 @@ def finished(game, frame):
     return game == 'native' and struct.unpack_from('<f', frame, 12)[0] < -.1
 
 
-def train(fd, entry, worker, route, words, game, offset=0, resume=None, save=()):
-    trace = Trace(*entry, lambda addr: os.pread(fd, 4096, addr), worker)
+def train(fd, entry, worker, route, words, game, offset=0, resume=None, save=(), *, initial=None):
+    trace = Trace(*entry, reader(fd, initial), worker)
     # The island only needs the height during training. Keep the full x86
     # observation for bowling, including frames below the lane in a gutter.
     states = []
@@ -156,7 +158,8 @@ class ColdRoutes(ValueError):
     """Inputs still missing after tracing them at this checkpoint."""
 
 
-def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0, demo=None, quick=False):
+def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0, demo=None, quick=False,
+         *, fd=None, initial=None, observations=None):
     trace = Trace(*entry, None, worker, origin=origin)
     wasm = out / 'step.wasm'
     names = {route: name for name, route in shots.items()}
@@ -214,15 +217,16 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
         pending = probes
     # Only the parent opens its own stopped child's memory. Forked workers
     # inherit the read-only descriptor and pread individual faulted pages.
-    with open(f'/proc/{pid}/mem', 'rb') as mem, ProcessPoolExecutor(
+    with open(fd if fd is not None else f'/proc/{pid}/mem', 'rb') as mem, ProcessPoolExecutor(
             max_workers=6, mp_context=multiprocessing.get_context('fork')) as pool:
+        run = partial(train, mem.fileno(), entry, worker, initial=initial)
         for _ in range(24):
             cold = []
             jobs = {}
             for route in routes:
                 at, mark = window.fork(bookmarks, tape, route)
                 save = range(90, len(tape), 90) if route == tape else ()
-                job = pool.submit(train, mem.fileno(), entry, worker, route, words, game, at, mark, save)
+                job = pool.submit(run, route, words, game, at, mark, save)
                 jobs[job] = route, at
             for index, job in enumerate(as_completed(jobs), 1):
                 original, at = jobs.pop(job)
@@ -238,6 +242,14 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
                     route = original[:len(states)]
                     if names.get(original) == 'clip' and len(route) != len(demo):
                         raise ValueError(f'Game ended after {len(route)} frames, before the selected end')
+                    if original == tape and observations is not None:
+                        digest = sha256()
+                        for axes_data, row in zip(axes(route), states):
+                            digest.update(axes_data)
+                            digest.update(struct.pack(f'<{words}I', *row))
+                        if digest.hexdigest() != observations:
+                            raise ValueError('The selected interval diverged from the recorded desktop take')
+                        print(f'{len(states)} frames matched the original recording', flush=True)
                     if original in names and names.get(route) != 'clip':
                         names[route] = names[original]
                     references[route] = dict(keys=route, states=states)
@@ -309,8 +321,7 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
             traced = tuple(references)
             unused = [route for route in approaches if not route.startswith(traced)]
             sample = random.Random(41).sample(unused, min(len(unused), 8 if demo or game == 'rocket' or 'neutral' in shots else 24))
-            traces = pool.map(train, repeat(mem.fileno()), repeat(entry), repeat(worker), sample,
-                              repeat(words), repeat(game))
+            traces = pool.map(run, sample, repeat(words), repeat(game))
             for i, (route, (_, _, _, states, _)) in enumerate(zip(sample, traces)):
                 route = route[:len(states)]
                 names.setdefault(route, f'check-{i}')
@@ -645,7 +656,7 @@ def checkpoint(out, game, source, lead=(), demo=None, record=None, gpu=False, ex
 
 
 def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, source=None, interval=None, gpu=False,
-            extra_warmups=(), quick=False):
+            extra_warmups=(), quick=False, frozen=None):
     discover = game.startswith('unity-')
     spec = {} if discover else json.loads((SRC / f'{game}.json').read_text())
     shots = {}
@@ -669,6 +680,30 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
         lead, demo, observations = window.select(interval, name, routes)
         if not discover and len(lead) + len(demo) > spec.get('ticks', TICKS):
             raise ValueError('Selection exceeds the warmed Unity run')
+    if frozen:
+        stage = frozen['stage']
+        words = len(stage['frame']) - 2
+
+        def replay(fd, entry, worker, gap):
+            route = buttons(gap)
+            _, _, _, states, marks = train(fd, entry, worker, route, words, name, save=[len(gap)])
+            return next(axes(route[-1])) + struct.pack(f'<{words}I', *states[-1]), marks[len(gap)]
+
+        entry, worker, initial = restore(frozen, game, lead, observations, replay)
+        out.mkdir(mode=0o700, parents=True, exist_ok=True)
+        stage.update(origin=len(lead), demo=demo)
+        if discover:
+            discoveries[game] = frozen['discovery']
+            stage.update(lead=lead, ticks=len(demo))
+            shots = movement_seeds(len(demo), stage['button'])
+        (out / 'stage.json').write_text(json.dumps(stage))
+        _, references = lift(out, frozen['pid'], entry, worker, name, shots, words, origin=len(lead),
+                             demo=demo, quick=quick, fd=frozen['fd'], initial=initial, observations=observations)
+        verify(out, references)
+        if gpu or not discover:
+            with prepared(out, game, source, gpu, lead=lead, demo=demo):
+                pass
+        return
     log = out / 'unity.log'
     with checkpoint(out, game, source, lead, demo, gpu=gpu, extra_warmups=extra_warmups) as (p, root, cmd, env, words):
         if discover:
@@ -681,7 +716,7 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
         entry = [int(v, 16) for v in (root / 'entry').read_text().split()]
         worker = parked_worker(p.pid, 'Job.worker 0')
         trace, references = lift(out, p.pid, entry, worker, name, shots, words if shots or port or demo else 0,
-                                 on_demand, len(lead), demo, quick)
+                                 on_demand, len(lead), demo, quick, observations=observations)
         if game == 'rocket' and not demo:
             # A long hold can finish before the cut's time limit. Only
             # offer takeovers up to the actual landing in the demo.
@@ -719,13 +754,6 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
             actual = [struct.unpack_from(f'<{words}I', raw, i + 8) for i in range(0, len(raw), 4096)]
             if actual != control['states']:
                 raise ValueError('Resumed desktop player diverged from the x86 trace')
-            if observations is not None:
-                digest = sha256()
-                for i in range(0, len(raw), 4096):
-                    digest.update(raw[i:i+(words+2)*4])
-                if digest.hexdigest() != observations:
-                    raise ValueError('The selected interval diverged from the recorded desktop take')
-                print(f'{len(actual)} frames matched the original recording')
             print(f'Desktop continuation matched {len(actual)} frames')
         for name, route in ([] if shots or demo else ROUTES.items()):
             with tempfile.TemporaryDirectory(dir=root) as home:
@@ -738,8 +766,12 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
                 raise ValueError('Unexpected end of native recording')
             references[name] = dict(keys=route[:len(states)], states=states)
             (root / 'reference.bin').unlink()
-        (out / 'references.json').write_text(json.dumps(references))
-        run('node', SRC / 'native-check.mjs', out / 'step.wasm', out / 'references.json')
+        verify(out, references)
+
+
+def verify(out, references):
+    (out / 'references.json').write_text(json.dumps(references))
+    run('node', SRC / 'native-check.mjs', out / 'step.wasm', out / 'references.json')
 
 
 def cut(out, game, gpu=False):
@@ -847,22 +879,29 @@ def cut(out, game, gpu=False):
     return data
 
 
-def desktop(stack, source, prefix, game):
+def desktop(stack, source, prefix, game, images=None):
     out = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=OUT)))
     channel, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
     stack.enter_context(channel)
-    channel.settimeout(5)
     with child:
-        player, *_, words = stack.enter_context(checkpoint(out, game, source, prefix, record=child))
+        player, root, _, _, words = stack.enter_context(checkpoint(out, game, source, prefix, record=child))
     data = cut(out, game)
     data.pop('demo')
     data.pop('extra', None)
-    player.send_signal(signal.SIGCONT)
+    entry = worker = None
+    stage = data['stage']
+    if images is not None:
+        entry = [int(v, 16) for v in (root / 'entry').read_text().split()]
+        worker = parked_worker(player.pid, 'Job.worker 0')
+        if game in ('bowling', 'rocket'):
+            opening = json.loads((out / 'stage.json').read_bytes())
+            stage = dict(stage, initial=opening.get('initial', opening['frame']))
+    exchange = recorder(stack, channel, player, images, len(prefix), 'Job.worker 0', entry, worker,
+                        game=game, discovery=discoveries.get(game), stage=stage)
 
     def advance(key, index):
-        channel.sendall(next(axes(buttons([key]))))
-        page = channel.recv(4096)
-        if len(page) != 4096 or struct.unpack_from('<4f', page, (words-2)*4) != (index+1,)*4:
+        page = exchange(index, next(axes(buttons([key]))))
+        if struct.unpack_from('<4f', page, (words-2)*4) != (index+1,)*4:
             raise ValueError(f'Incomplete Unity frame {index+1}')
         frame = page[:(words+2)*4]
         return frame, finished(data['game'], frame)
@@ -884,6 +923,7 @@ if __name__ == '__main__':
     parser.add_argument('--source', type=Path, help='installed player directory or original release archive')
     parser.add_argument('--out', type=Path, help='private build directory')
     parser.add_argument('--window', nargs=3, metavar=('ROUTE', 'START', 'END'), help='trace just this interval')
+    parser.add_argument('--studio-image', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--quick', action='store_true', help='use a smaller takeover corpus for interval development')
     parser.add_argument('--pair', action='store_true', help='include the other built native Unity cut')
     parser.add_argument('--graphics-only', action='store_true', help='refresh a built Unity 6 cut without retraining')
@@ -937,9 +977,11 @@ if __name__ == '__main__':
             bundle(out, game, args.pair, args.gpu)
     else:
         warmups = []
+        image = json.loads(args.studio_image.read_bytes()) if args.studio_image else None
         for attempt in range(5):
             try:
-                capture(out, game, args.serve, args.pair, args.on_demand, args.source, args.window, args.gpu, warmups, args.quick)
+                capture(out, game, args.serve, args.pair, args.on_demand, args.source, args.window, args.gpu,
+                        warmups, args.quick, image if attempt == 0 else None)
                 break
             except ColdRoutes as cold:
                 # The lifter decodes the frozen pages. Warm newly generated

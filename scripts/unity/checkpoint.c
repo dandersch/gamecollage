@@ -8,6 +8,7 @@
 #include <unistd.h>
 #include <xmmintrin.h>
 #include "../native/preroll.h"
+#include "../native/recording.h"
 
 typedef void (*phase)(void);
 static phase *time_slot, original;
@@ -71,7 +72,7 @@ static void checkpoint(void) {
     // socket for desktop recording, keeping log bytes out of the frames.
     float io[1024] = {0};
     if (getenv("CUT_RECORD")) {
-        while (read(STDIN_FILENO, io, 8) == 8) {
+        while (recording_input(io, 2 * sizeof(float))) {
             frame(io);
             if (write(STDIN_FILENO, io, sizeof io) != sizeof io) _exit(1);
         }

@@ -1,26 +1,23 @@
 """Run Godot under the private desktop recorder."""
-import os
 from pathlib import Path
-import select
-import signal
+import socket
 import struct
 import sys
 
 
-def desktop(stack, source, prefix, trusted):
+def desktop(stack, source, prefix, trusted, images=None):
     from godot.capture import checkpoint, finished
+    from recording import recorder
 
-    player, *_, stage = stack.enter_context(checkpoint(source, prefix, trusted))
-    player.send_signal(signal.SIGCONT)
+    channel, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    stack.enter_context(channel)
+    with child:
+        player, _, entry, worker, stage = stack.enter_context(checkpoint(source, prefix, trusted, record=child))
+    exchange = recorder(stack, channel, player, images, len(prefix), 'WorkerThread 0', entry, worker,
+                        game=stage['game'], stage=stage)
 
     def advance(key, index):
-        player.stdin.write(struct.pack('<I', key))
-        player.stdin.flush()
-        if not select.select([player.stdout], [], [], 5)[0]:
-            raise TimeoutError('Desktop frame')
-        page = os.read(player.stdout.fileno(), 4096)
-        if len(page) != 4096:
-            raise ValueError('Incomplete desktop frame')
+        page = exchange(index, struct.pack('<I', key))
         ended = finished(page, index)
         tag, _, size, count = struct.unpack_from('<4f', page, 4)
         words = 6 + 15*int(count) if tag == 1234567 else int(size)

@@ -39,6 +39,14 @@ SAVED = dict(r3=UC_X86_REG_RBX, r4=UC_X86_REG_RSP, r5=UC_X86_REG_RBP, r12=UC_X86
              fs=UC_X86_REG_FS_BASE, mxcsr=UC_X86_REG_MXCSR)
 
 
+def reader(fd, initial=None):
+    def read(addr):
+        if initial and addr in initial:
+            return zlib.decompress(initial[addr])
+        return os.pread(fd, PAGE, addr)
+    return read
+
+
 def parked_worker(pid, name):
     # The process is already group-stopped. Read the parked worker's Linux
     # x86-64 user_regs_struct and user_fpregs_struct without running a job.
