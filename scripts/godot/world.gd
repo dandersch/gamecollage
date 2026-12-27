@@ -15,6 +15,7 @@ var instances = []
 var audio = []
 var body
 var counter
+var discover = OS.get_environment("CUT_GPU") == "memory"
 var floor_y := INF
 
 func _initialize():
@@ -108,13 +109,13 @@ func draw(mesh, transform: Transform3D, node = null):
 
 func capture():
 	var gpu = OS.has_environment("CUT_GPU")
-	var discover = OS.get_environment("CUT_GPU") == "memory"
 	stage.title = ProjectSettings.get_setting("application/config/name")
 	stage.tick = tick
 	stage.background = RenderingServer.get_default_clear_color().to_html(false)
 	stage.ambient = "aaaaaa"
 	stage.light = [0, 1, 0]
-	if Engine.physics_ticks_per_second != 60 or not root.get_camera_3d() or root.get_camera_3d().projection != Camera3D.PROJECTION_PERSPECTIVE:
+	var camera = null if discover else root.get_camera_3d()
+	if Engine.physics_ticks_per_second != 60 or (not discover and (not camera or camera.projection != Camera3D.PROJECTION_PERSPECTIVE)):
 		push_error("Expected 60 Hz physics and a perspective camera at the cut")
 		quit(1)
 		return false
@@ -161,7 +162,7 @@ func capture():
 		push_error("Expected one moving body and a visible scene fitting the observation page")
 		quit(1)
 		return false
-	stage.firstPerson = body.is_ancestor_of(root.get_camera_3d()) and body.global_position.distance_to(root.get_camera_3d().global_position) < 2
+	stage.firstPerson = not discover and body.is_ancestor_of(camera) and body.global_position.distance_to(camera.global_position) < 2
 	# Begin first-person play with the pointer inside the game. A visible
 	# system cursor would query the X server for its position every frame.
 	if stage.firstPerson:
@@ -186,12 +187,14 @@ func _process(_dt):
 		return false
 	if tick == 35 and not capture():
 		return true
-	var camera = root.get_camera_3d()
+	# Keep the observation layout stable, but do not query a camera when
+	# the graphics pass will discover it independently.
+	var camera = null if discover else root.get_camera_3d()
 	var data = PackedVector3Array()
 	data.append(Vector3(1234569, tick, 0))
 	data.append(body.global_position)
-	data.append(Vector3(camera.fov, int(counter.text) if counter else 0, body.global_position.y < floor_y))
-	matrix(data, camera.global_transform)
+	data.append(Vector3(0 if discover else camera.fov, int(counter.text) if counter else 0, body.global_position.y < floor_y))
+	matrix(data, HIDDEN if discover else camera.global_transform)
 	for node in instances:
 		matrix(data, node.global_transform if is_instance_valid(node) and node.is_visible_in_tree() else HIDDEN)
 	for node in audio:

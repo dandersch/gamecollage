@@ -21,12 +21,15 @@ def capture(stage, source, trusted, references, demo, wasm):
     pose = stage['frame'][:21 + stage['slots']*12]
     # A captured view can translate but cannot turn or zoom. References
     # contain the raw x86 float bits, including the field of view at 6.
-    initial = [pose[6], *pose[9:18]]
-    for route in references.values():
-        for row in route['states']:
-            camera = struct.unpack('<10f', struct.pack('<10I', row[6], *row[9:18]))
-            if any(not math.isclose(a, b, abs_tol=1e-5) for a, b in zip(camera, initial)):
-                raise ValueError('GPU binding requires fixed camera orientation and field of view')
+    if stage['slots']:
+        initial = [pose[6], *pose[9:18]]
+        for route in references.values():
+            for row in route['states']:
+                camera = struct.unpack('<10f', struct.pack('<10I', row[6], *row[9:18]))
+                if any(not math.isclose(a, b, abs_tol=1e-5) for a, b in zip(camera, initial)):
+                    raise ValueError('GPU binding requires fixed camera orientation and field of view')
+    elif pose[6] or any(pose[9:21]):
+        raise ValueError('Recompile with --memory-poses to remove the camera observer')
     # Encode the slot in the fractional part of X so even coincident
     # surfaces are distinguishable. Only the disposable GL run sees it.
     for i in range(21, len(pose), 12):
@@ -64,12 +67,14 @@ def capture(stage, source, trusted, references, demo, wasm):
         if not stage['slots']:
             report = json.loads((root / 'capture/poses.json').read_text())
             moving = relocate(payload['frames'], report, stage, demo, wasm)
+            payload['eyeSlot'] = len(stage['frame']) - 3
+            payload['eye'] = stage['frame'][-3:]
             payload['frames'] = payload['frames'][:1]
             payload['blobs'] = payload['blobs'][:report['openingBlobs']]
         else:
             moving = None
+            payload['eye'] = pose[18:21]
     payload['bindings'] = bind(payload['frames'][0]['commands'], pose, moving)
-    payload['eye'] = pose[18:21]
     packed = gzip.compress(json.dumps(payload, separators=(',', ':')).encode(), mtime=0)
     return base64.b64encode(packed).decode()
 
@@ -83,10 +88,20 @@ def relocate(frames, report, stage, demo, wasm):
         tracks.append(dict(samples=samples, formats=sorted({s['layout'] for s in track['sources']})))
     if not tracks:
         raise ValueError('No moving uniforms predicted; choose a route with sustained motion')
+    camera = report.get('camera')
+    if not camera or not camera['sources']:
+        raise ValueError('No moving perspective camera predicted from memory')
+    opening, *views = camera['samples']
+    if any(v['scale'] != opening['scale'] or v['matrix'][:12] != opening['matrix'][:12] for v in views):
+        raise ValueError('GPU binding requires fixed camera orientation and field of view')
+    tracks.append(dict(samples=[v['matrix'] for v in views], formats=sorted({s['layout'] for s in camera['sources']})))
     ticks = [n-stage['tick'] for n in report['frames']]
     request = dict(keys=demo, ticks=ticks, layouts=report['layouts'], tracks=tracks)
     matches = json.loads(subprocess.check_output(['node', SRC.parent / 'native/poses.mjs', wasm],
                                                  input=json.dumps(request).encode()))
+    view = matches.pop()
+    if tuple(view['pose']) != columns(opening['matrix']):
+        raise ValueError('Opening camera does not match the stripped simulation')
     # Join the opening to later submissions by geometry and exact pose,
     # not by draw order. A disappearing or untracked mover cannot be
     # safely replayed as a static object in the opening frame.
@@ -102,6 +117,8 @@ def relocate(frames, report, stage, demo, wasm):
             if key in moving:
                 raise ValueError('Coincident moving draws at the opening')
             moving[key] = slot
+    stage['frame'].extend(view['pose'])
+    stage['poseWords'].extend(view['words'])
     names = {key[0] for key in moving}
     static = Counter()
     for i, batch in enumerate(draws):

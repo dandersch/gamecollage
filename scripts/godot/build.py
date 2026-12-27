@@ -280,7 +280,7 @@ if __name__ == '__main__':
     graphics = parser.add_mutually_exclusive_group()
     graphics.add_argument('--gpu', dest='gpu', action='store_const', const='scene', help='capture original GL passes for a world with a translating camera')
     graphics.add_argument('--memory-poses', dest='gpu', action='store_const', const='memory',
-                          help='bind moving draws directly to the stripped simulation instead of observing mesh poses')
+                          help='discover moving draws and a translating camera in GPU data and stripped simulation memory')
     parser.add_argument('--serve', type=int, metavar='PORT', help='keep the checkpoint for live repair on localhost')
     parser.add_argument('--on-demand', action='store_true', help='with --serve, start after the seed routes')
     args = parser.parse_args()

@@ -230,34 +230,38 @@ Vulkan or Direct3D.
 ### Drive draws from memory instead of mesh observations
 
 For a rigid scene with persistent objects, try `--memory-poses` instead
-of `--gpu`. Use a fresh directory: the simulation no longer reads mesh
-transforms into its observation page. For example:
+of `--gpu`. Use a fresh directory: the simulation no longer reads camera
+or mesh transforms into its observation page. For example:
 
 ```sh
 xvfb-run -a uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/godot/build.py \
   --quick --memory-poses --source .cache/godot4/racing.pck --out .cache/racing-memory
 ```
 
-The graphics launch receives the controls, not object positions. The
+The graphics launch receives the controls, not object or camera positions. The
 [OpenGL matcher](slicing.md#find-moving-transforms-without-scene-names)
-predicts later draws from memory. A [second search](../scripts/native/poses.mjs)
+predicts later draws and the [camera](slicing.md#find-the-perspective-camera)
+from memory. A [second search](../scripts/native/poses.mjs)
 replays those inputs in the stripped Wasm guest and looks for the same
 matrices at stable offsets. It rejects missing initial bytes, mismatched
 samples and copies with different opening poses. The browser gets the
 opening GPU submission and float offsets, not a tape of poses or the
 graphics process's addresses. Rewind and save use the same guest memory.
 
-In Racing this bound six moving parts across 18 draws. All 37,302 matrices
-on 25 shared routes matched a separate build with the scene observer, bit
-for bit. Across seven samples the mean absolute RGB error against desktop
-GL stayed below 1.56 out of 255. Effects that appear after the opening,
-such as tire streaks, can be missing.
+In Racing this bound the camera and six moving parts across 18 draws.
+All 6,217 camera and 37,302 object transforms on 25 shared routes matched
+a separate build with the scene observer, bit for bit. Across seven
+samples the mean absolute RGB error against desktop GL stayed below
+1.56 out of 255. Effects that appear after the opening, such as tire
+streaks, can be missing.
 
 Discovery needs motion during sampling, matching simulation and graphics
-ticks, and a full float transform in the stripped guest. It can miss an
-object that only moves on another route. Start at the opening and trim
-after capture. Use `--gpu` for disappearing pickups or visibility changes.
-Godot still supplies input, camera, player status, audio and culling setup.
+ticks, and full float transforms in the stripped guest. The follow camera
+can translate only. The builder rejects rotation or zoom in the GPU samples
+but can miss changes between samples or on other routes. Start at the
+opening and trim after capture. Use `--gpu` for disappearing pickups or
+visibility changes.
+Godot still supplies input, player status, audio and culling setup.
 The cross-engine tracer can find a Unity draw without those Godot hooks;
 that alone doesn't connect it to a playable Unity guest.
 
