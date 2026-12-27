@@ -215,6 +215,27 @@ class CodeSliceTest(unittest.TestCase):
             self.assertNotEqual(failed.returncode, 0)
             self.assertIn('Unbound draw', failed.stderr)
 
+            # A repair adds pages below the transforms. Both the reused
+            # camera matrix and the visibility byte must move with them.
+            stage = dict(poseWords=result['words'], poseFlags=[[0, *result['models'][1]['flag']]])
+            trace.bind(stage)
+            trace.pages[data-PAGE] = bytes(PAGE)
+            trace.lift(wasm)
+            after = subprocess.check_output(['node', '--input-type=module', '-', wasm], text=True, input=f'''
+                import {{readFileSync}} from 'node:fs';
+                import {{machine, relocate}} from '{Path(__file__).with_name('sparse.mjs').resolve().as_uri()}';
+                const g = machine(new WebAssembly.Module(readFileSync(process.argv[2])));
+                const {{poseWords, poseFlags, posePages}} = {json.dumps(stage)};
+                const view = new DataView(g.memory.buffer);
+                const x = relocate(g, posePages, poseWords[9]*4);
+                const flag = relocate(g, posePages, poseFlags[0][1]);
+                console.log(view.getFloat32(x, true), view.getUint8(flag));
+                view.setFloat32(g.io.value, 12, true);
+                g.step();
+                console.log(view.getFloat32(x, true), view.getUint8(flag));
+            ''', timeout=10)
+            self.assertEqual(after.split(), ['2', '7', '12', '0'])
+
     def test_rigid_motion_on_an_unfilmed_branch(self):
         # The first draw moves only after steering. The second moves
         # left for positive input; a stale copy follows it for one tick.

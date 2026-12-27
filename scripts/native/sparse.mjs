@@ -10,6 +10,13 @@ export function machine(module, prepare) {
   return guest;
 }
 
+// Resolve once when the guest opens, never in the rendering loop. Pose
+// indices belong to the calibration image, even after repeated repairs.
+export function relocate(guest, {image, pages}, address) {
+  const offset = address - image;
+  return guest.page(BigInt(pages[offset >>> 12])) + (offset & 4095);
+}
+
 // A step returns at a System V call boundary. No SIMD register or flag is
 // live across it. Both guest stacks are in linear memory, but the parked
 // worker's stack pointer, thread-local base and saved registers are not.

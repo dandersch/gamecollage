@@ -82,7 +82,7 @@ export async function play(data, load, save) {
     modules.set(cut.game, {module:await WebAssembly.compile(await load(cut.game)), initial:cut.snapshot,
       saves, update, track:modules.size,
       create:(module, prepare, tick) => cut.stage.actions ? godot(module, prepare, tick, cut.stage) :
-        start(module, cut.stage.frame.length, prepare, tick, cut.stage.rigid)});
+        start(module, cut.stage.frame.length, prepare, tick, cut.stage)});
   }
   await mount(data, save, ({game, stage, snapshot, ticks}, sound) => {
     const source = modules.get(game);

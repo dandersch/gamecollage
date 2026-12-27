@@ -505,6 +505,12 @@ The browser can pause or switch games during the rebuild. Its clock stops
 until it can replay through the failed frame. A downloaded HTML includes
 completed repairs but cannot request more.
 
+For a world pack, combine `--serve` with `--gpu` or `--memory-poses`
+under Xvfb. Use `--source` and optionally `--window` as in an offline
+capture. Camera, object and visibility bindings follow their guest pages
+when the trainer expands the module. New code can change the motion of a
+captured model, but it cannot add a model missing from the graphics pass.
+
 If an offline file still has the inputs back to the original opening,
 **Save missed move** captures the failed input too. Load it in the desktop
 recorder. The last two seconds are selected for rebuilding; extend the

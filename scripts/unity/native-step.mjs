@@ -1,10 +1,11 @@
-import {machine} from '../native/sparse.mjs';
+import {machine, relocate} from '../native/sparse.mjs';
 
 // Two input axes, one slot per body or trigger, audio cues, camera and phase counters.
 export const stride = 12, cameraWords = 11;
 
-export function start(module, length, prepare, tick = 0, rigid) {
+export function start(module, length, prepare, tick = 0, {rigid, posePages} = {}) {
   const guest = machine(module, prepare);
+  if (posePages) rigid = rigid.map(i => relocate(guest, posePages, i*4)/4);
   const {memory, io, step, wakes} = guest;
   tick += guest.origin?.value ?? 0;
   const state = new Float32Array(memory.buffer, io.value, length);

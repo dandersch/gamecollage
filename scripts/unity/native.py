@@ -709,8 +709,6 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
             if 'layout' in stage:
                 shots = movement_seeds(ticks, stage['button'])
             else:
-                if port:
-                    raise ValueError('Live repair requires movement controls, not fixed memory bindings')
                 shots = steering_seeds(ticks, ticks//3, ticks//20, list(product((0, ticks//6, ticks//2), (1, 3, 6))))
         entry = [int(v, 16) for v in (root / 'entry').read_text().split()]
         worker = parked_worker(p.pid, 'Job.worker 0')
@@ -730,8 +728,8 @@ def capture(out, game='dont-fall', port=None, pair=False, on_demand=False, sourc
             from trainer import serve
             # A discovered player uses the seed responses to identify its
             # controlled body while bundling the first playable version.
-            (out / 'references.json').write_text(json.dumps(references))
-            bundle(out, game, pair, gpu)
+            verify(out, references)
+            bundle(out, game, pair, gpu, trace)
             with open(f'/proc/{p.pid}/mem', 'rb') as mem:
                 def expand(keys):
                     route = buttons(keys)
@@ -905,9 +903,12 @@ def desktop(stack, source, prefix, game, images=None):
     return data, advance
 
 
-def bundle(out, game='dont-fall', pair=False, gpu=False):
+def bundle(out, game='dont-fall', pair=False, gpu=False, trace=None):
     other = OUT / ('native' if game == 'bowling' else 'bowling')
-    bundle_native(out, cut(out, game, gpu), other if pair else None)
+    data = cut(out, game, gpu)
+    if trace:
+        trace.bind(data['stage'])
+    bundle_native(out, data, other if pair else None)
 
 
 if __name__ == '__main__':
@@ -947,8 +948,8 @@ if __name__ == '__main__':
         game = 'unity-' + args.discover
     elif args.gpu and (game != 'bowling' or args.gpu == 'measure'):
         parser.error('--gpu requires Bowling or discovery; --measure requires discovery; --memory-poses requires Bowling')
-    if args.gpu == 'memory' and (args.window or args.serve):
-        parser.error('--memory-poses needs a complete offline cut with a fixed memory layout')
+    if args.gpu == 'memory' and args.window:
+        parser.error('--memory-poses needs a complete throw for calibration')
     out = OUT / ('native' if game == 'dont-fall' else game)
     if args.serve:
         out = out.with_name(out.name + '-live')
@@ -988,4 +989,5 @@ if __name__ == '__main__':
                     raise ValueError('Managed code still changed after warming the input routes') from None
                 warmups.extend(extra)
                 print(f'Restarting with {len(warmups)} extra warmup routes', flush=True)
-        bundle(out, game, args.pair, args.gpu)
+        if not args.serve:
+            bundle(out, game, args.pair, args.gpu)

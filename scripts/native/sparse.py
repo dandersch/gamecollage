@@ -302,6 +302,23 @@ class Trace:
             if bits:
                 self.reads[addr] = self.reads.get(addr, 0) | bits
 
+    def bind(self, stage):
+        # A live repair can grow the dispatch tables and insert new pages
+        # anywhere in the image. Keep guest page identities for just the
+        # graphics records, so every version can resolve them independently.
+        addresses = [word*4 for word in stage.get('rigid', stage.get('poseWords', []))]
+        addresses.extend(addr for _, addr, _ in stage.get('poseFlags', []))
+        if not addresses:
+            return
+        pages = sorted(self.pages)
+        anchors = {}
+        for address in addresses:
+            index = (address - self.image) // PAGE
+            if not 0 <= index < len(pages):
+                raise ValueError('Graphics binding outside the captured image')
+            anchors[index] = str(pages[index])
+        stage['posePages'] = dict(image=self.image, pages=anchors)
+
     def lift(self, path, *, survey=False):
         self.decode()
         # Two full-width dictionaries. A PC and a page from unrelated
@@ -310,6 +327,7 @@ class Trace:
         pages = sorted(self.pages)
         offset = STOP + PAGE
         start = offset + sum(16 << (len(keys).bit_length() + 1) for keys in (self.blocks, pages))
+        self.image = start
         space = len(pages)*PAGE
         # An unaligned 16-byte load fits in a 32-bit window of the validity
         # bitmap. Pad the last window even when it ends on a Wasm page.
@@ -340,6 +358,7 @@ class Trace:
                 (br 0)) unreachable)''')
             offset += len(table)
         assert offset == start
+        module.append('(export "page" (func $page))')
         if survey:
             # The authoring process supplies the complete original pages in
             # memory, never in the deliverable. A parallel byte map records

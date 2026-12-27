@@ -12,9 +12,10 @@ const dir = process.argv[3] ? resolve(process.argv[3]) : fileURLToPath(new URL('
 const saved = join(dir, `verify-${process.pid}.html`);
 const read = name => JSON.parse(readFileSync(join(dir, name)));
 const module = new WebAssembly.Module(readFileSync(join(dir, 'step.wasm')));
-const {game, stage, ticks, snapshot} = read('cut.json');
+const {game, stage, ticks, snapshot, demo} = read('cut.json');
 const pause = stage.actions || stage.layout || game === 'rocket' ? 'KeyP' : 'Space';
-const codes = game === 'squash' ? ['KeyA','KeyD'] : ['KeyD','KeyA','KeyW','KeyS','Space'];
+const codes = ['ArrowRight','ArrowLeft','KeyW','KeyS','Space'];
+if (game === 'squash' || stage.reversed) codes.splice(0, 2, 'ArrowLeft','ArrowRight');
 const turns = stage.layout || stage.slots !== undefined ? [5,6,4,stage.button ? 25 : 9,8,0] : [1,2];
 const browser = (...args) => execFileSync('agent-browser', ['--session', `repair-${process.pid}`, ...args],
   {encoding:'utf8', timeout:130000, maxBuffer:4 << 20});
@@ -76,6 +77,15 @@ try {
   const after = evaluate('sceneState');
   assert.equal(after.tick, tick+1);
   assert.equal(after.running, false);
+  // A repaired simulation can pass every exchange-page check while the
+  // graphics still read old camera, object or visibility addresses.
+  if (stage.poseWords || stage.rigid) {
+    const start = m => stage.actions ? godot(m, undefined, 0, stage) : unity(m, stage.frame.length, undefined, 0, stage);
+    const original = start(module), repaired = start(new WebAssembly.Module(readFileSync(join(dir, 'step.wasm'))));
+    assert.deepEqual(repaired.frame(), original.frame());
+    for (const key of demo) assert.deepEqual(repaired(key), original(key));
+    console.log(`Matched ${demo.length} frames including bound poses across repair`);
+  }
   const ref = Object.values(read('references.json')).at(-1);
   const masks = stage.actions ? ref.keys : Array.from(ref.keys, k => k.charCodeAt(0)-48);
   assert.deepEqual(masks.slice(0, keys.length), keys);

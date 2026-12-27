@@ -24,8 +24,6 @@ def serve(port, out, trace, references, check, expand):
     wasm = out / 'step.wasm'
     packed = pack_native(wasm)
     fixtures = out / 'references.json'
-    fixtures.write_text(json.dumps(references))
-    subprocess.run(['node', check, wasm, fixtures], check=True)
 
     def repair(prefix):
         nonlocal trace, packed

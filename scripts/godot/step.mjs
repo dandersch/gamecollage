@@ -1,4 +1,4 @@
-import {machine} from '../native/sparse.mjs';
+import {machine, relocate} from '../native/sparse.mjs';
 
 // Header: marker, physics tick, score, live bodies, total spawns, reserved.
 // Then five vectors per live body: identity, position, velocity, pivot
@@ -71,8 +71,12 @@ export function observe(state, frame, stage, sound) {
   state.spawned = frame[4];
 }
 
-export function start(module, prepare, offset = 0, {poseWords, poseFlags = []} = {}) {
+export function start(module, prepare, offset = 0, {poseWords, poseFlags = [], posePages} = {}) {
   const guest = machine(module, prepare);
+  if (posePages) {
+    poseWords = poseWords.map(i => relocate(guest, posePages, i*4)/4);
+    poseFlags = poseFlags.map(([slot, address, live]) => [slot, relocate(guest, posePages, address), live]);
+  }
   const {memory, io, step, wakes} = guest;
   offset += guest.origin?.value ?? 0;
   const input = new Uint32Array(memory.buffer, io.value, 1);

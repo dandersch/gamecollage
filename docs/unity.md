@@ -590,6 +590,13 @@ desired. Pass the build directory as the second argument to
 `verify-repair.mjs`. It searches for an uncovered combination of movement
 and action inputs, then checks the repaired frames in an offline download.
 
+The trainer also supports `--memory-poses` on a complete Bowling throw and
+the equivalent automatic mode on discovered steering games. A repair may
+insert pages before the ball, the camera or just one pin. The player
+resolves the calibrated locations through each new module's page table
+when it opens a guest. The verifier compares the whole demo, including
+the bound poses, before and after a repair.
+
 On a missing address the browser freezes the simulation and sends **only
 the button history through the failed tick** to the same origin. The
 [trainer](../scripts/native/trainer.py) checks the checkpoint token, input

@@ -211,6 +211,9 @@ def compile_cut(out, args):
             if probe(CHECK, routes, wasm=wasm, demo=demo) != report:
                 raise ValueError('Stripping the checkpoint changed the probe results')
             print(f'{report[0]} frames on {len(routes)} routes matched the full-page survey; {wasm.stat().st_size} bytes')
+        fixtures = out / 'references.json'
+        fixtures.write_text(json.dumps(references, separators=(',', ':')))
+        subprocess.run(['node', CHECK, wasm, fixtures], check=True)
         if args.serve:
             from trainer import serve
 
@@ -219,12 +222,8 @@ def compile_cut(out, args):
                 pages, reads, sizes, frames, _ = run(route, at, mark)
                 return pages, reads, sizes, reference(route, frames, references[control]['states'][:at])
 
-            bundle(out, args.pair, demo)
+            bundle(out, args, trace)
             serve(args.serve, out, trace, references, CHECK, expand)
-        else:
-            fixtures = out / 'references.json'
-            fixtures.write_text(json.dumps(references, separators=(',', ':')))
-            subprocess.run(['node', CHECK, wasm, fixtures], check=True)
         if player is None:
             return  # Compared with the studio's live CPU recording above.
         cpu = reference(demo, desktop(player, demo))
@@ -233,30 +232,31 @@ def compile_cut(out, args):
         print(f'{len(demo)} frames matched the resumed desktop player', flush=True)
 
 
-def bundle(out, pair=None, demo=None, graphics=None, trusted=(), mode=None):
+def bundle(out, args, trace=None):
     stage = json.loads((out / 'stage.json').read_text())
     game = stage.get('game', 'squash')
     clip = 'origin' in stage
-    if demo is None:
-        name = 'clip' if clip else 'demo' if 'slots' in stage else 'tour' if game == 'blaster' else 'score'
-        references = json.loads((out / 'references.json').read_text())
-        demo = references[name]['keys']
-        if graphics:
-            import gpu
-            if (mode == 'memory') != (stage.get('slots') == 0):
-                raise ValueError('Recompile the simulation with the requested pose mode')
-            stage['gpu'] = gpu.capture(stage, graphics, trusted, references, demo, out / 'step.wasm')
-            for key in ('mesh', 'world', 'textures', 'sky', 'ambient', 'background', 'light', 'zenith'):
-                stage.pop(key, None)
-        elif 'slots' in stage and not stage['world']:
-            raise ValueError('This build needs --gpu and its original --source pack')
-        del references
+    name = 'clip' if clip else 'demo' if 'slots' in stage else 'tour' if game == 'blaster' else 'score'
+    references = json.loads((out / 'references.json').read_text())
+    demo = references[name]['keys']
+    if args.gpu:
+        import gpu
+        if (args.gpu == 'memory') != (stage.get('slots') == 0):
+            raise ValueError('Recompile the simulation with the requested pose mode')
+        stage['gpu'] = gpu.capture(stage, args.source, args.trust_pck, references, demo, out / 'step.wasm')
+        for key in ('mesh', 'world', 'textures', 'sky', 'ambient', 'background', 'light', 'zenith'):
+            stage.pop(key, None)
+    elif 'slots' in stage and not stage['world']:
+        raise ValueError('This build needs --gpu and its original --source pack')
+    del references
+    if trace:
+        trace.bind(stage)
     cut = dict(game=game, ticks=len(demo), stage=stage, demo=demo,
                snapshot=dict(tick=0, inputs=[], dt=1/60))
     if not clip:
         at = len(demo)//2 if 'slots' in stage else 210 if game == 'blaster' else 104
         cut['extra'] = dict(tick=at, inputs=demo[:at])
-    bundle_native(out, cut, pair)
+    bundle_native(out, cut, args.pair)
 
 
 if __name__ == '__main__':
@@ -277,8 +277,8 @@ if __name__ == '__main__':
     parser.add_argument('--serve', type=int, metavar='PORT', help='keep the checkpoint for live repair on localhost')
     parser.add_argument('--on-demand', action='store_true', help='with --serve, start after the seed routes')
     args = parser.parse_args()
-    if args.gpu and (not args.source or args.serve):
-        parser.error('GL capture requires --source and an offline build')
+    if args.gpu and not args.source:
+        parser.error('GL capture requires --source')
     if args.on_demand and not args.serve:
         parser.error('--on-demand requires --serve')
     if (args.serve or args.window) and args.bundle_only:
@@ -287,4 +287,4 @@ if __name__ == '__main__':
     if not args.bundle_only:
         compile_cut(out, args)
     if not args.serve:
-        bundle(out, args.pair, graphics=args.source if args.gpu else None, trusted=args.trust_pck, mode=args.gpu)
+        bundle(out, args)
