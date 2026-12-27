@@ -316,6 +316,10 @@ export async function mount(data, save, restore) {
       canvas.replaceWith(next);
       canvas = next;
     }
+    canvas.onpointerdown = pointerDown;
+    canvas.onpointermove = pointerMove;
+    canvas.onpointerup = pointerUp;
+    canvas.onlostpointercapture = e => { if (drag?.id === e.pointerId) drag = null; };
     $('main').classList.toggle('original', original && !cut.lighting && !cut.world);
     $('main').classList.toggle('sampled', original && !!cut.lighting);
     $('#look').hidden = !slot.original;
@@ -504,14 +508,14 @@ export async function mount(data, save, restore) {
   document.addEventListener('pointerlockchange', () => {
     if (!document.pointerLockElement && mouse && running) pause();
   });
-  renderer.domElement.onpointerdown = e => {
+  function pointerDown(e) {
     if (!mouse || e.button || game.repairing) return;
     if (document.pointerLockElement) return fps && input(e.pointerId, 32);
     if (drag) return;
     canvas.setPointerCapture(e.pointerId);
     drag = {id:e.pointerId, x:e.clientX, y:e.clientY, moved:false};
-  };
-  renderer.domElement.onpointermove = e => {
+  }
+  function pointerMove(e) {
     if (!mouse || game.repairing) return;
     if (document.pointerLockElement) {
       dx += e.movementX; dy += e.movementY;
@@ -524,13 +528,12 @@ export async function mount(data, save, restore) {
       dx += x*speed; dy += y*speed;
       drag.x = e.clientX; drag.y = e.clientY;
     }
-  };
-  renderer.domElement.onpointerup = e => {
+  }
+  function pointerUp(e) {
     if (!fps) return;
     if (drag?.id === e.pointerId && !drag.moved) input(e.pointerId, 32);
     input(e.pointerId, 0);
-  };
-  renderer.domElement.onlostpointercapture = e => { if (drag?.id === e.pointerId) drag = null; };
+  }
   function seek(tick) {
     $('#export').hidePopover();
     game.seek(tick);
