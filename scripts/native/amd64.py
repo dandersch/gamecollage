@@ -873,7 +873,9 @@ def instruction(p, i):
         index = '(i64.sub (i64.const 63) (i64.clz (local.get $b)))' if op == M.BSR else '(i64.ctz (local.get $b))'
         return f'''(local.set $b {operand(p, i, 1)}) (global.set $z (i64.eqz (local.get $b)))
             (if (i32.eqz (global.get $z)) (then {write(p, i, index)}))'''
-    if op in (M.BT, M.BTR, M.BTS, M.BTC) and i.op0_kind == Kind.REGISTER:
+    # A register index on a memory bit string can also change the base
+    # address. Only immediate memory offsets stay within the loaded word.
+    if op in (M.BT, M.BTR, M.BTS, M.BTC) and (i.op0_kind == Kind.REGISTER or i.op1_kind == Kind.IMMEDIATE8):
         bit = f'(i64.and {operand(p, i, 1)} (i64.const {8 * width(i, 0) - 1}))'
         a = operand(p, i, 0)
         test = f'(global.set $c (i32.and (i32.wrap_i64 (i64.shr_u {a} {bit})) (i32.const 1)))'
