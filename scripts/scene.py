@@ -13,7 +13,7 @@ SRC = Path(__file__).resolve().parent
 CACHE = SRC.parent / '.cache/scenes'
 
 
-def compiler(path, trusted, trusted_unity=()):
+def compiler(path, trusted, trusted_unity=(), unity_graphics=None):
     if path.is_file() and path.suffix == '.pck':
         game = 'godot'
         command = [sys.executable, '-Bu', SRC / 'godot/build.py']
@@ -28,8 +28,10 @@ def compiler(path, trusted, trusted_unity=()):
         digest = installation(path)
         if digest not in trusted_unity:
             raise ValueError(f'Untrusted Unity installation: {path}')
-        game = 'unity'
+        game = 'unity-' + digest
         command = ['xvfb-run', '-a', sys.executable, '-Bu', SRC / 'unity/native.py', '--discover', digest]
+        if unity_graphics:
+            command.append('--' + unity_graphics)
     elif (path / 'UnityPlayer.so').is_file():
         for game in ('dont-fall', 'bowling', 'rocket'):
             spec = json.loads((SRC / f'unity/{game}.json').read_text())
@@ -45,12 +47,12 @@ def compiler(path, trusted, trusted_unity=()):
     return game, [*command, '--source', path]
 
 
-def build(path, window, trusted, trusted_unity):
+def build(path, window, trusted, trusted_unity, unity_graphics):
     if (path / 'cut.json').is_file():
         if window:
             raise ValueError('Tracing a new interval requires the installation, not an existing slice')
         return path  # Explicit reuse of a previous build, still verified below.
-    game, command = compiler(path, trusted, trusted_unity)
+    game, command = compiler(path, trusted, trusted_unity, unity_graphics)
     if window:
         command.extend(['--window', *window])
     # Never build into an existing capture. A failed build must leave the
@@ -69,6 +71,8 @@ def main():
                         help='allow an unfamiliar Godot pack to run as your user; repeat for each trusted digest')
     parser.add_argument('--trust-unity', action='append', default=[], metavar='SHA256',
                         help='discover controls instead of using Unity recipes; repeat for each trusted installation')
+    parser.add_argument('--unity-graphics', choices=('gpu', 'measure'),
+                        help='capture graphics for discovered Unity games instead of the physics view')
     parser.add_argument('-o', '--output', type=Path, default=CACHE / 'site/index.html')
     args = parser.parse_args()
     if args.output.suffix != '.html':
@@ -92,7 +96,7 @@ def main():
     cuts, modules = [], {}
     for source, route, frame in args.cut:
         window = [route, *frame.split(':')] if ':' in frame else None
-        root = build(Path(source).resolve(), window, args.trust_pck, args.trust_unity)
+        root = build(Path(source).resolve(), window, args.trust_pck, args.trust_unity, args.unity_graphics)
         cut = json.loads((root / 'cut.json').read_text())
         game = cut['game']
         if game in modules or (game not in ('squash', 'blaster', 'racing', 'platformer', 'bowling', 'rocket', 'native')

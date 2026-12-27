@@ -59,12 +59,12 @@ def compile_takes(takes, pair, progress):
 
 def track(stack, source, args, index):
     if source:
-        game, command = compiler(source, args.trust_pck)
+        game, command = compiler(source, args.trust_pck, args.trust_unity, args.unity_graphics)
     else:
         game, command = 'godot', [sys.executable, '-Bu', SRC / 'godot/build.py']
+    if args.quick:
+        command.append('--quick')
     if game == 'godot':
-        if args.quick:
-            command.append('--quick')
         def open_game(prefix):
             return godot.desktop(stack, source, prefix, args.trust_pck)
     else:
@@ -263,6 +263,10 @@ def main():
     parser.add_argument('--source', type=Path, action='append', help='Godot PCK or Unity installation; repeat for two tracks')
     parser.add_argument('--trust-pck', action='append', default=[], metavar='SHA256',
                         help='allow this exact pack to execute as your user; requires xvfb-run -a')
+    parser.add_argument('--trust-unity', action='append', default=[], metavar='SHA256',
+                        help='run this exact Mono installation as your user and discover movement; requires xvfb-run -a')
+    parser.add_argument('--unity-graphics', choices=('gpu', 'measure'),
+                        help='capture graphics for discovered Unity games when compiling a take')
     parser.add_argument('--port', type=int, default=8080)
     parser.add_argument('--play', action='append', type=Path, metavar='BUILD',
                         help='play an existing cut with desktop fallback; one build per source, in order')
@@ -276,6 +280,8 @@ def main():
             parser.error('Choose at most two games, including --pair')
     if (args.quick or args.pair) and not args.compile:
         parser.error('--quick and --pair require --compile')
+    if args.unity_graphics and not (args.trust_unity and args.compile):
+        parser.error('--unity-graphics requires --trust-unity and --compile')
     if args.play and (args.compile or len(args.play) != len(args.source or [None])):
         parser.error('Use one --play per source, without --compile')
     with ThreadPoolExecutor(max_workers=1) as pool, ExitStack() as stack:

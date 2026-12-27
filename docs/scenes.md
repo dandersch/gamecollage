@@ -76,7 +76,7 @@ For RocketSlam, run the studio under `xvfb-run -a`. Its Unity 6 player
 needs a display even in headless mode. Choose an interval before touchdown
 for repeatable desktop recordings. [Landing contacts can vary](unity.md#land-rocketslam).
 
-Use `--quick` only to preview a recording. It tries fewer alternate Godot
+Use `--quick` only to preview a recording. It tries fewer alternate
 inputs. A short rebuild can play the exact move that stopped an earlier
 cut and still lose many other moves. It starts from a fresh desktop
 process and does not inherit the previous module's coverage. Keep the
@@ -288,9 +288,29 @@ substitute `.cache/discovered` for `.cache/bowling-memory`. To build and
 pair directly from a trusted installation, use the installation directory
 as `--cut` and pass `--trust-unity SHA256` once per Unity installation.
 This opts all Unity installations in that command into discovery, even
-when the executable name matches a known recipe. Use a single starting
-frame and trim in the offline player. Prebuilt cuts need no trust flag.
-For discovered movement controls use `neutral` instead of `straight`.
+when the executable name matches a known recipe. Prebuilt cuts need no
+trust flag. For discovered keyboard steering, use a single starting frame
+and trim offline. For movement, use `neutral` instead of `straight`, or
+[extract a later interval](unity.md#cut-a-later-movement-interval).
+
+For example, record movement from two Linux Mono players, then rebuild
+from the two **Save inputs** files. Run only installations you trust:
+the desktop runs their code as your user. Set `A` and `B` to the player
+directories, and `SHA_A` and `SHA_B` to their verified installation hashes.
+
+```sh
+xvfb-run -a uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/studio.py \
+  --source "$A" --trust-unity "$SHA_A" --source "$B" --trust-unity "$SHA_B" --compile --unity-graphics gpu
+uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/scene.py \
+  --cut "$A" first.json marked --trust-unity "$SHA_A" --cut "$B" second.json marked --trust-unity "$SHA_B" \
+  --unity-graphics gpu -o .cache/takes.html
+```
+
+The recorder previews live physics. **P** pauses. `--unity-graphics gpu`
+captures the selected scene at build time and requires permission to use
+the artwork. Use `--unity-graphics measure` for primitives or omit the
+option for the physics view. Both commands accept a single source too.
+
 Repeat `--cut` for more than two games to [cycle through them with
 F1](unity.md#play-the-five-movement-cuts). The browser verifier accepts
 one reference file per cut in the same order.
