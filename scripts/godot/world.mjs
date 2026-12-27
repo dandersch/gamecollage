@@ -1,6 +1,7 @@
 // Godot and Three use the same right-handed axes. Godot packs a Transform3D
 // as three basis columns and the origin; its front faces wind clockwise.
 import * as T from 'three';
+import {openFrame} from '../native/gl.mjs';
 
 function place(object, data, i = 0) {
   object.matrixAutoUpdate = false;
@@ -29,7 +30,42 @@ function geometry(buffers) {
   return mesh;
 }
 
+// Translate the entire scene opposite the camera. This keeps the captured
+// view-space lights and shadow cascades valid, including for static batches.
+async function intercepted(stage) {
+  const {canvas, frame, bindings, compile} = await openFrame(stage.gpu);
+  const batches = new Map();
+  let pose, i = 0;
+  for (const cmd of frame.commands) {
+    if (cmd[0] !== 'draw') continue;
+    const binding = bindings[i++];
+    if (!binding) continue;
+    const [name, slot] = binding;
+    const original = cmd[7][name], model = original.slice();
+    const uniforms = {...cmd[7], [name]:model};
+    batches.set(cmd, submit => {
+      if (slot !== null) {
+        if (!(pose[slot] || pose[slot+1] || pose[slot+2])) return;
+        for (let c = 0; c < 3; c++) for (let r = 0; r < 3; r++) model[4*c+r] = pose[slot+3*c+r];
+      }
+      for (let j = 0; j < 3; j++) {
+        const x = slot === null ? original[12+j] : pose[slot+9+j];
+        model[12+j] = x + stage.frame[18+j] - pose[18+j];
+      }
+      submit(uniforms);
+    });
+  }
+  const player = compile(batches);
+  function draw(state) {
+    pose = state.pose;
+    player.render();
+  }
+  draw.canvas = canvas;
+  return draw;
+}
+
 export async function worldView(renderer, stage) {
+  if (stage.gpu) return intercepted(stage);
   const world = new T.Scene();
   const camera = new T.PerspectiveCamera(stage.fov, 1, .05, 100);
   const loader = new T.TextureLoader();

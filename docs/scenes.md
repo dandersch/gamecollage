@@ -193,6 +193,40 @@ a numeric label and Ogg sounds. Dynamic poses and audio channels must fit
 in one 4 KiB observation. Menus, custom shaders, skinning, streaming and
 changing scene graphs can require a different observer or renderer.
 
+### Use the game's OpenGL draws
+
+For Racing and 3D Platformer, `--gpu` replaces CPU mesh and material
+extraction with the [desktop GL tracer](slicing.md). After exporting both
+packs as above, build the two cuts and combine them:
+
+```sh
+sudo apt-get install libgl-dev libegl-dev
+for game in racing platformer; do
+  xvfb-run -a uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/godot/build.py \
+    --gpu --source ".cache/godot4/$game.pck" --out ".cache/$game-gl"
+done
+uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/scene.py \
+  --cut .cache/racing-gl demo 0 --cut .cache/platformer-gl demo 0 -o .cache/intercept.html
+```
+
+Add `--bundle-only` to the builder to reuse a verified world simulation
+in `--out`. Keep the same `--source`: a second Godot process renders the
+opening pose with small, distinct offsets on each object. The [binder](../scripts/godot/gpu.py)
+finds those matrices in shader inputs by value, then replaces them with
+live Wasm poses in the shadow, depth and color passes. The renderer also
+submits all 154 Racing track cells so turns can reveal offscreen road.
+All 24 Racing and 52 Platformer objects matched. Across six poses per game
+without the HUD, the largest frame-mean absolute difference from desktop
+GL was 1.54 per RGB channel on a 0–255 scale.
+
+This offline path shares WebGL 2 replay with Unity. Godot still supplies
+poses, visibility and grid batches. It requires one OpenGL context,
+WebGL-compatible shaders and rigid objects. The camera can move, but
+the builder rejects recorded rotation or zoom and missing object draws.
+New objects, skeletal animation, time-varying shader effects and changes
+to lights are outside this single-frame capture. It doesn't intercept
+Vulkan or Direct3D.
+
 ## What runs in the Godot cut
 
 The [rooftop observer](../scripts/godot/observe.gd) loads the pack's configured

@@ -74,7 +74,7 @@ def finished(page, index):
 
 
 @contextmanager
-def checkpoint(source=None, prefix=(), trusted=()):
+def checkpoint(source=None, prefix=(), trusted=(), *, gpu=False):
     OUT.mkdir(mode=0o700, parents=True, exist_ok=True)
     pack = source or fetch(OUT / 'squash.pck',
                            'https://godotengine.github.io/godot-demo-projects/3d/squash_the_creeps/index.pck', PACK_SHA256)
@@ -97,6 +97,10 @@ def checkpoint(source=None, prefix=(), trusted=()):
         env = dict(PATH='/usr/bin:/bin', HOME=root, LD_PRELOAD=shim, LD_BIND_NOW='1',
                    GLIBC_TUNABLES='glibc.cpu.hwcaps=-AVX512F,-AVX512VL,-AVX2,-AVX,-ERMS,-SSSE3,'
                                   '-AVX_Fast_Unaligned_Load,-SSE4_2,-FMA,-FMA4,-SSE4_1')
+        if gpu:
+            if observer.name != 'world.gd':
+                raise ValueError('GPU binding requires the world observer')
+            env['CUT_GPU'] = '1'
         display = ['--headless']
         if x11:
             if 'DISPLAY' not in os.environ:

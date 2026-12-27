@@ -109,9 +109,11 @@ def compile_cut(out, args):
         if game == 'blaster' and args.window[0] == 'tour':
             tracks['tour'] = blaster.tour(args.source)
         lead, demo, observations = window.select(args.window, game, tracks)
-    with checkpoint(args.source, lead, args.trust_pck) as (player, fd, entry, worker, stage):
+    with checkpoint(args.source, lead, args.trust_pck, gpu=args.gpu) as (player, fd, entry, worker, stage):
         if stage['game'] != game:
             raise ValueError('Pack changed during capture')
+        if args.gpu and stage.get('firstPerson'):
+            raise ValueError('GPU binding requires a translating follow camera')
         fps = game == 'blaster'
         if game == 'squash' and stage['actions'] != ['move_left', 'move_right', 'move_forward', 'move_back', 'jump']:
             raise ValueError(f"Unexpected action map: {stage['actions']}")
@@ -239,13 +241,22 @@ def compile_cut(out, args):
         print(f'{len(demo)} frames matched the resumed desktop player', flush=True)
 
 
-def bundle(out, pair=None, demo=None):
+def bundle(out, pair=None, demo=None, graphics=None, trusted=()):
     stage = json.loads((out / 'stage.json').read_text())
     game = stage.get('game', 'squash')
     clip = 'origin' in stage
     if demo is None:
         name = 'clip' if clip else 'demo' if 'slots' in stage else 'tour' if game == 'blaster' else 'score'
-        demo = json.loads((out / 'references.json').read_text())[name]['keys']
+        references = json.loads((out / 'references.json').read_text())
+        demo = references[name]['keys']
+        if graphics:
+            import gpu
+            stage['gpu'] = gpu.capture(stage, graphics, trusted, references)
+            for key in ('mesh', 'world', 'textures', 'sky', 'ambient', 'background', 'light', 'zenith'):
+                stage.pop(key, None)
+        elif 'slots' in stage and not stage['world']:
+            raise ValueError('This build needs --gpu and its original --source pack')
+        del references
     cut = dict(game=game, ticks=len(demo), stage=stage, demo=demo,
                snapshot=dict(tick=0, inputs=[], dt=1/60))
     if not clip:
@@ -264,9 +275,12 @@ if __name__ == '__main__':
     parser.add_argument('--quick', action='store_true', help='smaller coverage corpus for development')
     parser.add_argument('--pair', type=Path, help='directory containing another native cut and step.wasm')
     parser.add_argument('--bundle-only', action='store_true', help='reuse the verified simulation')
+    parser.add_argument('--gpu', action='store_true', help='capture original GL passes for a world with a translating camera')
     parser.add_argument('--serve', type=int, metavar='PORT', help='keep the checkpoint for live repair on localhost')
     parser.add_argument('--on-demand', action='store_true', help='with --serve, start after the seed routes')
     args = parser.parse_args()
+    if args.gpu and (not args.source or args.serve):
+        parser.error('--gpu requires --source and an offline build')
     if args.on_demand and not args.serve:
         parser.error('--on-demand requires --serve')
     if (args.serve or args.window) and args.bundle_only:
@@ -275,4 +289,4 @@ if __name__ == '__main__':
     if not args.bundle_only:
         compile_cut(out, args)
     if not args.serve:
-        bundle(out, args.pair)
+        bundle(out, args.pair, graphics=args.source if args.gpu else None, trusted=args.trust_pck)

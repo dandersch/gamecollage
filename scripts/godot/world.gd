@@ -107,6 +107,7 @@ func draw(mesh, transform: Transform3D, node = null):
 		instances.append(node)
 
 func capture():
+	var gpu = OS.has_environment("CUT_GPU")
 	stage.title = ProjectSettings.get_setting("application/config/name")
 	stage.tick = tick
 	stage.background = RenderingServer.get_default_clear_color().to_html(false)
@@ -127,6 +128,14 @@ func capture():
 			body = node
 		if node is Label and node.text.is_valid_int():
 			counter = node
+		if node is AudioStreamPlayer or node is AudioStreamPlayer3D:
+			audio.append(node)
+		if gpu:
+			# Geometry, shaders and textures come from the driver. Only
+			# motion and visibility need to survive in the simulation.
+			if node is MeshInstance3D and node.mesh:
+				instances.append(node)
+			continue
 		if node is MeshInstance3D and node.mesh:
 			draw(node.mesh, node.global_transform, node)
 		if node is GridMap and node.is_visible_in_tree():
@@ -147,9 +156,7 @@ func capture():
 				elif sky is ProceduralSkyMaterial:
 					stage.background = sky.sky_horizon_color.to_html(false)
 					stage.zenith = sky.sky_top_color.to_html(false)
-		if node is AudioStreamPlayer or node is AudioStreamPlayer3D:
-			audio.append(node)
-	if not body or not stage.world or 21 + instances.size()*12 + audio.size()*3 > 1023:
+	if not body or not (instances if gpu else stage.world) or 21 + instances.size()*12 + audio.size()*3 > 1023:
 		push_error("Expected one moving body and a visible scene fitting the observation page")
 		quit(1)
 		return false

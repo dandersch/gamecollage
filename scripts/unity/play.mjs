@@ -58,7 +58,7 @@ export async function mount(data, save, restore) {
     slot.draw = slot.original;
   }
   let slot, cut, game, start, racing, lane, rocket, squash, fps, godot, world, mouse, running = false, then, elapsed, audio, steps;
-  for (const slot of slots) if (slot.cut.stage?.mesh) {
+  for (const slot of slots) if (slot.cut.stage?.mesh || slot.cut.stage?.gpu) {
     slot.remix = await worldView(renderer, slot.cut.stage);
     if (window.OfflineAudioContext) {
       const decoder = new OfflineAudioContext(2, 1, 48000);

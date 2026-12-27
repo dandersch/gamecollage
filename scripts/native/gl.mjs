@@ -1,5 +1,17 @@
 import { replay } from "./replay.mjs";
 
+// Live players prepare their bindings before replay compiles the draws.
+export async function openFrame(gpu) {
+  const stream = new Blob([Uint8Array.fromBase64(gpu)]).stream().pipeThrough(new DecompressionStream('gzip'));
+  const {frames:[frame], blobs, ...metadata} = await new Response(stream).json();
+  const canvas = Object.assign(document.createElement('canvas'), {width:frame.width, height:frame.height});
+  canvas.style.objectFit = 'cover';
+  const gl = canvas.getContext('webgl2', {antialias:false, alpha:false});
+  if (!gl) throw Error('This cut needs WebGL 2');
+  return {...metadata, canvas, frame, compile:bindings =>
+    replay(gl, frame, blobs.map(s => Uint8Array.fromBase64(s)), linkProgram, bindings)};
+}
+
 // Shared by the live CPU player and isolated GPU captures. Without
 // programmable stages, emulate the compatibility pipeline in WebGL 2.
 export function linkProgram(gl, stages, inputs = {}, feedback) {
