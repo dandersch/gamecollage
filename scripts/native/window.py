@@ -83,14 +83,18 @@ def branches(game, demo, quick=False, *, action=True, moves=()):
             checks.append(demo[:at] + [key] * span)
             checks.append(demo[:at] + [key] + demo[at+1:at+span])
     rng = random.Random(135)
-    for i in range(24 if quick else 960):
-        # Keep the short, erratic probes. Also sample longer holds after
-        # a takeover: even on identical code paths, different contacts
-        # can read different elements of the simulation's data structures.
-        sustained = i >= 192
+    # Even on identical code paths, different contacts can read different
+    # elements of the simulation's data structures. Keep the short probes
+    # and sample longer holds when a quick preview can outlast them.
+    brief, total = 192, 960
+    if quick:
+        brief = 24
+        total = 96 if ticks > 180 else brief
+    for i in range(total):
+        sustained = i >= brief
         branch = i % 3 if sustained else i % 2
         keys = demo[:rng.randrange(ticks)] if branch else []
-        end = min(ticks, len(keys) + (180 if quick else 300))
+        end = min(ticks, len(keys) + (180 if quick and not sustained else 300))
         while len(keys) < end:
             key = rng.choice(buttons)
             if (game == 'blaster' or game.startswith('world-')) and i % 3:
