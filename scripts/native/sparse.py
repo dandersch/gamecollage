@@ -10,7 +10,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 import zlib
 
-from iced_x86 import Decoder, FlowControl as Flow, Mnemonic, OpKind
+from iced_x86 import (Decoder, FlowControl as Flow, InstructionInfoFactory, Mnemonic, OpAccess, OpKind,
+                      Register as R, RegisterExt as Reg)
 import unicorn
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_64, UC_HOOK_INSN, UC_HOOK_MEM_UNMAPPED
 from unicorn.x86_const import (UC_X86_INS_SYSCALL, UC_X86_REG_FS_BASE, UC_X86_REG_MXCSR,
@@ -44,6 +45,81 @@ def reader(fd, initial=None):
             return zlib.decompress(initial[addr])
         return os.pread(fd, PAGE, addr)
     return read
+
+
+def low_register(reg):
+    # AH..BH don't overlap the low byte. Never defer a stack pointer.
+    if Reg.is_gpr(reg) and not R.AH <= reg <= R.BH and Reg.full_register(reg) != R.RSP:
+        return Reg.full_register(reg)
+
+
+def field_loads(code):
+    # Compilers preserve neighboring fields when assigning just a few
+    # bits. Only defer a missing byte when a mask immediately follows.
+    loads = {}
+    for pc, i in code.items():
+        if i.mnemonic != Mnemonic.MOVZX or i.op1_kind != OpKind.MEMORY or amd64.width(i, 1) != 1:
+            continue
+        mask = code.get(i.next_ip)
+        if not mask or mask.mnemonic not in (Mnemonic.AND, Mnemonic.TEST) or mask.op1_kind != OpKind.IMMEDIATE8:
+            continue
+        reg = low_register(i.op0_register)
+        if reg and low_register(mask.op0_register) == reg:
+            loads[pc] = reg
+    return loads
+
+
+def field_checks(program, i, info, pending, load):
+    # Each shadow is the set of unknown bits in the low byte. A block
+    # can stop checking a register once it has been overwritten or checked
+    # in full. A copy can make it partial again, even across a branch.
+    dst, src = low_register(i.op0_register), low_register(i.op1_register)
+    if i.mnemonic == Mnemonic.MOVZX and src in pending and dst:
+        pending.add(dst)
+        return [f'(global.set $u{dst} (global.get $u{src}))'], None
+
+    # Include implicit uses and address calculations. A load can write
+    # the very register it used as a pointer, so reads take precedence.
+    uses = {}
+    for u in info.info(i).used_registers():
+        reg = low_register(u.register)
+        if reg in pending:
+            uses[reg] = uses.get(reg, False) or u.access != OpAccess.WRITE
+    if i.mnemonic == Mnemonic.SYSCALL:
+        uses = dict.fromkeys(pending, True)  # also covers a worker switch
+
+    checks, replacement = [], None
+    for reg, read in uses.items():
+        shadow = f'$u{reg}'
+        if not read:
+            if reg != load:
+                checks.append(f'(global.set {shadow} (i32.const 0))')
+        elif dst == reg and i.mnemonic == Mnemonic.TEST and i.op1_kind == OpKind.IMMEDIATE8:
+            checks.append(f'(if (i32.and (global.get {shadow}) (i32.const {i.immediate8})) '
+                          f'(then (call $miss (i64.const {i.ip})) unreachable))')
+            continue
+        elif (dst == reg and i.mnemonic in (Mnemonic.AND, Mnemonic.OR) and not program.flags[i.ip]
+              and i.op1_kind != OpKind.MEMORY):
+            # A known register operand cannot introduce new unknown bits.
+            # With an immediate we can also discard the bits it replaces.
+            if i.op1_kind != OpKind.REGISTER:
+                mask = i.immediate(1)
+                keep = (mask if i.mnemonic == Mnemonic.AND else ~mask) & 255
+                checks.append(f'(global.set {shadow} (i32.and (global.get {shadow}) (i32.const {keep})))')
+            continue
+        elif (src == reg and i.mnemonic == Mnemonic.MOV and i.op0_kind == OpKind.MEMORY
+              and amd64.width(i, 1) == 1 and reg not in (low_register(i.memory_base), low_register(i.memory_index))):
+            replacement = f'(call $putfield {amd64.address(program, i)} {amd64.reg(i.op1_register)} (global.get {shadow}))'
+            continue
+        else:
+            checks.append(f'(if (global.get {shadow}) (then (call $miss (i64.const {i.ip})) unreachable))')
+        pending.remove(reg)
+    if load:
+        pending.add(load)
+        checks.append(f'(local.set $bptr (call $ptr {amd64.address(program, i)} (i32.const 4095)))')
+        checks.append(f'(global.set $u{load} (call $unknown (local.get $bptr)))')
+        replacement = amd64.put(i.op0_register, '(i64.load8_u (local.get $bptr))')
+    return checks, replacement
 
 
 def parked_worker(pid, name):
@@ -413,6 +489,14 @@ class Trace:
                 module.append(f'''(func ${store} (param $at i32) (param $v {store.split('.')[0]})
                     ({store} (local.get $at) (local.get $v))
                     (call $mark (local.get $at) (i32.const {(1 << width)-1})))''')
+        loads = {} if survey else field_loads(self.code)
+        registers = set(loads.values())
+        if loads:
+            # Only masked loads and register-to-register copies can
+            # introduce partial values. At step entry RDI is always new.
+            registers.update(low_register(i.op0_register) for i in self.code.values()
+                             if i.mnemonic == Mnemonic.MOVZX and low_register(i.op1_register))
+            registers.discard(None)
         module.extend(amd64.prelude(self, [], [f'''
           (global $pc (export "pc") (mut i64) (i64.const 0))
           (global $budget (mut i32) (i32.const 0))
@@ -431,6 +515,7 @@ class Trace:
           (func (export "step") (result i32)
             (global.set $budget (i32.const {BLOCK_LIMIT}))
             (global.set $r7 (i64.const {IO})) (global.set $r4 (i64.const {IO}))
+            {f'(global.set $u{R.RDI} (i32.const 0))' if R.RDI in registers else ''}
             (call $push (i64.const {STOP})) (call $b{self.entry}) (i32.const {IO}))
           (global (export "origin") i32 (i32.const {self.origin}))
           (global (export "io") i32 (i32.const {IO}))''']))
@@ -446,17 +531,50 @@ class Trace:
             module.append('''(global.set $r0 (i64.extend_i32_u (global.get $working)))
                 (global.set $wakes (i32.add (global.get $wakes) (global.get $working)))
                 (global.set $working (i32.eqz (global.get $working))))''')
+        if loads:
+            info = InstructionInfoFactory()
+            for reg in sorted(registers):
+                module.append(f'(global $u{reg} (export "u{reg}") (mut i32) (i32.const 0))')
+            # Cache partial bytes below the guest stack. Only the full-byte
+            # bitmap licenses normal reads. Losing a cache entry loses
+            # coverage, never data: a tag mismatch means all bits unknown.
+            module.append(f'''(func $slot (param $at i32) (result i32)
+                (i32.and (i32.shr_u (i32.mul (local.get $at) (i32.const 2654435761)) (i32.const 16)) (i32.const {STACK-8})))
+              (func $unknown (param $at i32) (result i32) (local $s i32)
+                (if (i32.lt_u (local.get $at) (i32.const {start})) (then (return (i32.const 0))))
+                (if (i32.and (i32.load8_u (call $bitmap (local.get $at)))
+                      (i32.shl (i32.const 1) (i32.and (local.get $at) (i32.const 7)))) (then (return (i32.const 0))))
+                (local.set $s (call $slot (local.get $at)))
+                (select (i32.load offset=4 (local.get $s)) (i32.const 255)
+                  (i32.eq (i32.load (local.get $s)) (local.get $at))))
+              (func $putfield (param $p i64) (param $v i64) (param $u i32) (local $at i32) (local $s i32)
+                (local.set $at (call $ptr (local.get $p) (i32.const 4095)))
+                (if (i32.eqz (local.get $u)) (then (call $i64.store8 (local.get $at) (local.get $v)) (return)))
+                (if (i32.eqz (call $unknown (local.get $at))) (then (call $miss (local.get $p)) unreachable))
+                (i64.store8 (local.get $at) (local.get $v))
+                (local.set $s (call $slot (local.get $at)))
+                (i32.store (local.get $s) (local.get $at))
+                (i32.store offset=4 (local.get $s) (local.get $u)))''')
         cold = {target for edges in self.edges.values() for target in edges if target not in self.blocks}
         for target in cold:
             module.append(f'(func $b{target} (call $miss (i64.const {target})) unreachable)')
         for n, (entry, block) in enumerate(self.blocks.items()):
             module.append(f'(elem (i32.const {n}) $b{entry}) (func $b{entry} {amd64.LOCALS}')
+            if loads:
+                module.append('(local $bptr i32)')
+                pending = registers.copy()
             # Missing initial bytes can leave the guest spinning on an
             # otherwise covered path. Bound playback as well as training.
             module.append(f'''(if (i32.eqz (global.get $budget)) (then (call $miss (i64.const {entry})) unreachable))
                 (global.set $budget (i32.sub (global.get $budget) (i32.const 1)))''')
             for pc in block:
                 i = self.code[pc]
+                if loads:
+                    checks, replacement = field_checks(self, i, info, pending, loads.get(pc))
+                    module.extend(checks)
+                    if replacement:
+                        module.append(replacement)
+                        continue
                 if i.mnemonic == Mnemonic.SYSCALL:
                     module.append(f'(if (i64.ne (global.get $r0) (i64.const {SYS_FUTEX})) (then unreachable))')
                     if self.worker and i.next_ip == self.worker['resume']:

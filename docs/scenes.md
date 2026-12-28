@@ -449,12 +449,17 @@ frames per new address and checks those observations on the next pass.
 This avoids tracing hundreds of already covered frames at each miss.
 
 The builder retains the initial bytes the runs read and compares the
-stripped module with the full-page survey. Separate controls compare
-observations with emulated x86 from the start of the cut and the chosen
-run with the desktop CPU. These checks do not prove every input is
-covered. A new path can still hit a
-missing block or depend on an unobserved byte. Capture, input mapping,
-visibility and rendering still need engine or game knowledge.
+stripped module with the full-page survey. Some instructions update just
+one field in a byte. For example, after replacing the low five bits, the
+player can test bit four even if it never saw the original byte. In strict
+playback, testing an unknown bit or reading that whole byte still stops
+the run. The player doesn't need the missing initial data for the update.
+
+Separate controls compare observations with emulated x86 from the start
+of the cut and the chosen run with the desktop CPU. These checks do not
+prove every input is covered. A new path can still hit a missing block or
+depend on an unobserved byte. Capture, input mapping, visibility and
+rendering still need engine or game knowledge.
 
 ## Stress-test a finished slice
 

@@ -373,6 +373,37 @@ class CodeSliceTest(unittest.TestCase):
             ''')
 
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
+    def test_masked_update_preserves_but_does_not_reveal_missing_bits(self):
+        from sparse import Trace
+        # Clear the low nibble in DL, copy it to EAX and clear bit four
+        # before ORing in the input. Test bit four on reload. Modes 1 and
+        # 2 additionally read the whole byte or test the preserved bit five.
+        entry, table = 0x400000, 0x500000
+        code = b'\x48\xbe' + struct.pack('<Q', table) + bytes.fromhex(
+            '8b0f 4801ce 8a4f04 0fb616 80e2f0 0fb6c2 24e0 08c8 8806 '
+            '0fb606 a810 0f95c1 0fb6c9 890f 807f0500 740b 807f0501 7506 '
+            '0fb606 8907 c3 a820 0f95c1 890f c3')
+        pages = {entry: code, table: b'\xa9\xff\x65'}
+        trace = Trace(entry, 0, 0x1f80, lambda addr: pages[addr].ljust(PAGE, b'\0'))
+        list(trace.train([struct.pack('<IBB', 0, 7, mode) for mode in range(3)]))
+        with TemporaryDirectory() as tmp:
+            wasm = Path(tmp) / 'step.wasm'
+            trace.lift(wasm)
+            subprocess.run(['node', '--input-type=module', '-', wasm], text=True, check=True, timeout=10, input='''
+                import assert from 'node:assert/strict';
+                import {readFileSync} from 'node:fs';
+                const mod = new WebAssembly.Module(readFileSync(process.argv[2]));
+                const g = new WebAssembly.Instance(mod, {host:{miss() {throw RangeError();}}}).exports;
+                const io = new Uint32Array(g.memory.buffer, g.io.value, 2);
+                io.set([0, 0x113]); g.step(); assert.equal(io[0], 0xb3);
+                io.set([0, 0x203]); g.step(); assert.equal(io[0], 1);
+                io.set([1, 0x03]); g.step(); assert.equal(io[0], 0);
+                io.set([2, 0x13]); g.step(); assert.equal(io[0], 1);
+                io.set([2, 0x113]); assert.throws(g.step, RangeError);
+                io.set([1, 0x203]); assert.throws(g.step, RangeError);
+            ''')
+
+    @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
     def test_sparse_step_bounds_a_spin_on_covered_code(self):
         from sparse import Trace
         # while (*io != 0) {}. The back edge is a known address even
