@@ -230,6 +230,62 @@ Keep builds and exports private: they contain translated engine and
 library code and fragments of process memory. A game's license doesn't
 automatically cover its engine or third-party content.
 
+## Make a two-round challenge
+
+Use the [desktop setup](#set-up-the-desktop) above with Don't Fall v1.1
+and the exported Godot FPS pack. Set `ISLAND` to the directory containing
+the Unity player. This makes **On the Edge** from the first seven seconds
+of `giant` and four seconds of `tour`:
+
+```sh
+xvfb-run -a uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/scene.py \
+  --quick --challenge scripts/challenge/on-the-edge.json \
+  --cut "$ISLAND" giant 0:350 --cut .cache/godot4/blaster.pck tour 0:240 \
+  -o .cache/on-the-edge.html
+```
+
+Omit `--quick` for more practice. Set `FALL_BUILD` and `RAID_BUILD` to
+the first and second **Reuse this build** directories the command prints.
+Reverse the cuts and change the objectives to make **Power Play** without
+tracing either installation again:
+
+```sh
+python3 scripts/scene.py --challenge scripts/challenge/power-play.json \
+  --cut "$RAID_BUILD" clip 0 --cut "$FALL_BUILD" clip 0 -o .cache/power-play.html
+```
+
+Open either file in desktop Chrome. Watch the example fail and rewind,
+or press a movement key to skip straight to the decision. **R** resets
+the round, **P** pauses, **,** and **.** step through your attempt and
+**F1** parks the current round while you play the other. Move after a
+rewind to replace the rest of the run. **M** toggles sound. Both wins
+bring up the attempt counts and a choice of which decision to replay.
+
+The [challenge file](../scripts/challenge/on-the-edge.json) lists the
+rounds in cut order. `at` counts recorded inputs before takeover, relative
+to the start of the interval. `replay` replaces the rest with pairs of
+`[frame count, input mask]`. For example, `[1, 20]` jumps while moving
+forward for one frame. The export runs both paths in the same strict
+WebAssembly player: the example must lose and the unedited recording must
+win, both after the decision. A bad example or missing path leaves the
+previous export intact.
+
+| Game | Goal | What counts |
+| --- | --- | --- |
+| Don't Fall | `survive` | Stay on the island through the last frame. |
+| Don't Fall | `grow` | The player's observed radius reaches `radius`. |
+| Sky Raid | `land` | Finish with `hold` consecutive frames inside the horizontal `radius` of `center`, within `tolerance` of its eye height. |
+| Sky Raid | `score` | The game reports at least `count` drones down. |
+
+The island uses simplified shapes and synthesized sounds. The landing
+marker and prompts belong to the collage. Neither controls the simulation.
+These rounds never estimate a frame or release a key to continue. If a
+move is missing, **Save missed move** downloads the inputs through the
+failed step. To [train a repair](#teach-a-clip-a-move-that-failed-offline)
+with `--learn`, build from `marked` studio recordings so the report can
+identify its exact source. `verify-take.mjs` accepts both the scored HTML
+and the ordinary editor export.
+
 ## Play the cuts
 
 Open the HTML directly. **F1** switches games, **R** returns to the

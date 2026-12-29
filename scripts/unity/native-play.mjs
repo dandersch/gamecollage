@@ -1,4 +1,3 @@
-import {mount} from './play.mjs';
 import {cameraWords, ended as unityEnded, fallen, start, stride} from './native-step.mjs';
 import {finished, lost, renderable, start as godot, observe as actors} from '../godot/step.mjs';
 import {checkpoint, CoverageMiss, freeze, machine, restore, thaw} from '../native/sparse.mjs';
@@ -72,8 +71,15 @@ export function initialize(cut) {
 }
 
 export async function play(data, load, save) {
+  const {mount} = await import('./play.mjs');
+  await mount(data, save, await prepareGames(data, load));
+}
+
+// The exporter and the scored player run the same strict simulation.
+// Only the editor can ask a connected desktop to recover a missing move.
+export async function prepareGames(data, load, {strict = false} = {}) {
   const modules = new Map();
-  const desktop = document.querySelector('meta[name=desktop]');
+  const desktop = !strict && document.querySelector('meta[name=desktop]');
   for (const cut of [data].flat()) {
     const update = initialize(cut);
     const saves = new Map();
@@ -83,9 +89,9 @@ export async function play(data, load, save) {
       create:(module, prepare, tick) => cut.stage.actions ? godot(module, prepare, tick, cut.stage) :
         start(module, cut.stage.frame.length, prepare, tick, cut.stage)});
   }
-  await mount(data, save, ({game, stage, snapshot, ticks}, sound) => {
+  return ({game, stage, snapshot, ticks}, sound) => {
     const source = modules.get(game);
-    const trainer = document.querySelector(`meta[name=trainer][data-game="${game}"]`);
+    const trainer = !strict && document.querySelector(`meta[name=trainer][data-game="${game}"]`);
     const state = structuredClone(source.initial);
     state.tick = snapshot.tick;
     const prepare = source.saves.get(snapshot.delta);
@@ -407,6 +413,13 @@ export async function play(data, load, save) {
         frame = advance(mask);
       } catch (error) {
         if (!(error instanceof CoverageMiss)) throw error;
+        if (strict && frames) {
+          // Keep the attempted input, but never play or score an estimate.
+          // The trapping step may have overwritten the live observation.
+          state.missed = history(state.tick).concat(mask);
+          seek(state.tick);
+          return;
+        }
         if (frames) {
           // The pose may be a view into the failed guest's live memory.
           source.update(state, frames.at(-1).frame, stage);
@@ -466,5 +479,5 @@ export async function play(data, load, save) {
       },
       get wakes() { return preview ? {value:frames[state.tick - snapshot.tick].wakes} : advance.wakes; },
       dispose() { disposed = true; }};
-  });
+  };
 }

@@ -1,4 +1,4 @@
-// Compare a downloaded studio build with the independent Save inputs
+// Compare a studio or challenge build with the independent Save inputs
 // files. This needs neither the installations nor a running authoring server.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
@@ -27,7 +27,8 @@ try {
   for (const {game, keys, from, to, observations} of takes) {
     assert.ok(observations, 'Save inputs in the desktop recorder first');
     const actual = evaluate(`(async () => {
-      const cuts = [JSON.parse(document.querySelector('#data').textContent)].flat();
+      const data = JSON.parse(document.querySelector('#data').textContent);
+      const cuts = data.cuts ?? [data].flat();
       const cut = cuts.find(c => c.game === sceneState.scene);
       const guest = openCut(), frames = [];
       for (const input of cut.demo) {

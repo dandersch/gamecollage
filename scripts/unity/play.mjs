@@ -17,9 +17,34 @@ function title(cut) {
     ({blaster:'Sky Raid', squash:'Sky Stomp', bowling:'Bowling 3D', rocket:'RocketSlam', kapara:'Kapara'})[cut.game] ?? "Don't Fall";
 }
 
+export function keyCode({code, key}) {
+  if (code) return code;
+  if (key === ' ') return 'Space';
+  return key.length === 1 ? 'Key' + key.toUpperCase() : key;
+}
+
+function downloadInputs(tape) {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(tape)], {type:'application/json'}));
+  link.download = tape.origin ? `${tape.game}-move-${tape.origin}-${tape.keys.length}.json` : `${tape.game}-${tape.from}-${tape.to}.json`;
+  link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+}
+
+export function saveMiss({game, stage:{origin, recording}}, state) {
+  const tape = {game, keys:state.missed};
+  if (recording) Object.assign(tape, {origin, recording});
+  // A later cut has no inputs before its checkpoint. Never offer the
+  // relative branch as a standalone recording starting at frame zero.
+  if (!origin) {
+    tape.to = tape.keys.length;
+    tape.from = Math.max(0, tape.to - Math.round(2/state.dt));
+  }
+  downloadInputs(tape);
+}
+
 // The release clips have no separate redistribution grants. Excite a few
 // damped modes instead, keeping distinct timbres for the game's clip IDs.
-function effect(audio, id, length, wood) {
+export function effect(audio, id, length, wood) {
   const rate = 24000, duration = Math.min(length, wood ? .25 : .65);
   const clip = audio.createBuffer(1, Math.max(1, Math.ceil(rate * duration)), rate);
   const samples = clip.getChannelData(0);
@@ -626,26 +651,11 @@ export async function mount(data, save, restore) {
   };
   $('#recipe').onclick = $('#miss').onclick = async event => {
     $('#export').hidePopover();
+    if (event.target === $('#miss')) return saveMiss(cut, game.state);
     const {from, to} = game.trim ?? {from:0, to:estimated(game) ? game.state.tick : game.end};
-    const tape = {game:cut.game};
-    if (event.target === $('#miss')) {
-      tape.keys = game.state.missed;
-      const {origin, recording} = cut.stage;
-      if (recording) Object.assign(tape, {origin, recording});
-      // A later cut has no inputs before its checkpoint. Never offer the
-      // relative branch as a standalone recording starting at frame zero.
-      if (!origin) {
-        tape.to = tape.keys.length;
-        tape.from = Math.max(0, tape.to - Math.round(2/game.state.dt));
-      }
-    } else {
-      Object.assign(tape, {from, to, keys:game.recording(to)});
-      if (game.digest) tape.observations = await game.digest(from, to);
-    }
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(new Blob([JSON.stringify(tape)], {type:'application/json'}));
-    link.download = tape.origin ? `${tape.game}-move-${tape.origin}-${tape.keys.length}.json` : `${tape.game}-${tape.from}-${tape.to}.json`;
-    link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+    const tape = {game:cut.game, from, to, keys:game.recording(to)};
+    if (game.digest) tape.observations = await game.digest(from, to);
+    downloadInputs(tape);
   };
   $('#save').onclick = () => {
     if ((slots.length === 1 && !(game.trim && game.recording)) || game.record || estimated(game) || !game.freeze || window.Clip) return download(false);
@@ -680,11 +690,6 @@ export async function mount(data, save, restore) {
       input(event.pointerId, +button.dataset.bit);
     };
     button.onlostpointercapture = event => input(event.pointerId, 0);
-  }
-  function keyCode({code, key}) {
-    if (code) return code;
-    if (key === ' ') return 'Space';
-    return key.length === 1 ? 'Key' + key.toUpperCase() : key;
   }
   window.addEventListener('keydown', event => {
     if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return;

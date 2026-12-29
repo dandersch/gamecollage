@@ -1,0 +1,29 @@
+{
+  "title": "Power Play",
+  "rounds": [
+    {
+      "game": "blaster",
+      "name": "Sky Raid",
+      "objective": "Take down a drone",
+      "hint": "Hold F to fire. Drag to adjust your aim if the drone moves.",
+      "retry": "The drone starts in your sights. Fire before you move.",
+      "lost": "Drone got away",
+      "won": "Drone down!",
+      "at": 24,
+      "replay": [[216, 4]],
+      "goal": {"type": "score", "count": 1}
+    },
+    {
+      "game": "native",
+      "name": "Don’t Fall",
+      "objective": "Grow the blue ball",
+      "hint": "Roll straight ahead. A second diamond will appear in your path.",
+      "retry": "Ignore the diamond on the left. Hold W for the one ahead.",
+      "lost": "Missed the pickup",
+      "won": "Powered up!",
+      "at": 240,
+      "replay": [[110, 0]],
+      "goal": {"type": "grow", "radius": 1.5}
+    }
+  ]
+}

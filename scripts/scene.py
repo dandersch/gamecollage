@@ -80,6 +80,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cut', action='append', required=True, nargs=3, metavar=('GAME', 'ROUTE', 'FRAME'),
                         help='installation or build, route name or input JSON, FRAME, START:END or marked; repeat to cycle through games')
+    parser.add_argument('--challenge', type=Path, metavar='JSON',
+                        help='package two cuts as a scored challenge instead of opening the editor')
     parser.add_argument('--learn', type=Path, action='append', default=[], metavar='MOVE',
                         help='train a missed move saved from a marked recording; repeat for additional moves')
     parser.add_argument('--quick', action='store_true', help='try fewer alternate inputs, retaining all --learn moves')
@@ -94,6 +96,10 @@ def main():
     args = parser.parse_args()
     if args.output.suffix != '.html':
         parser.error('Choose an .html output file')
+    if args.challenge:
+        challenge = json.loads(args.challenge.read_bytes())
+        if len(args.cut) != 2 or len(challenge['rounds']) != 2:
+            parser.error('A challenge needs two rounds and two cuts')
     moves = {}
     recordings = {}
     for item in args.cut:
@@ -143,7 +149,12 @@ def main():
         modules[game] = root / 'step.wasm'
     args.output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
-        package(Path(tmp), json.dumps(cuts), 'native-play.mjs', modules)
+        if args.challenge:
+            data = json.dumps(dict(challenge=challenge, cuts=cuts))
+            subprocess.run(['node', SRC / 'challenge/check.mjs', *modules.values()], input=data, text=True, check=True)
+            package(Path(tmp), data, '../challenge/play.mjs', modules, template='../challenge/index.html')
+        else:
+            package(Path(tmp), json.dumps(cuts), 'native-play.mjs', modules)
         (Path(tmp) / 'site/index.html').replace(args.output)
     print(args.output)
 

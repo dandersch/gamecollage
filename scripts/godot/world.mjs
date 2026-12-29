@@ -250,5 +250,6 @@ export async function worldView(renderer, stage) {
     renderer.clearDepth();
     renderer.render(foreground, item);
     renderer.autoClear = true;
+    return camera; // Project world markers through the level, not the weapon viewport.
   };
 }

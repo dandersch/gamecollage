@@ -1,0 +1,29 @@
+{
+  "title": "On the Edge",
+  "rounds": [
+    {
+      "game": "native",
+      "name": "Don’t Fall",
+      "objective": "Stay on the island",
+      "hint": "Keep the blue ball on for 7 seconds. Start turning before you roll.",
+      "retry": "Hold D, quickly add W, then keep both down to curve away.",
+      "lost": "Over the edge!",
+      "won": "Still standing!",
+      "at": 0,
+      "replay": [[350, 0]],
+      "goal": {"type": "survive"}
+    },
+    {
+      "game": "blaster",
+      "name": "Sky Raid",
+      "objective": "Land on the far island",
+      "hint": "Hold W. Jump with Space, jump again near the top, then release W.",
+      "retry": "Tap Space twice about half a second apart. Release W above the island.",
+      "lost": "Missed the landing",
+      "won": "Landed!",
+      "at": 100,
+      "replay": [[19, 4], [1, 20], [60, 4], [60, 0]],
+      "goal": {"type": "land", "center": [-6, 2.45, 2.5], "radius": 2.4, "tolerance": 0.1, "hold": 12}
+    }
+  ]
+}

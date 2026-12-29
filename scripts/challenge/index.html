@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Game collage</title>
+<link rel="icon" href="data:,">
+<style>
+  * {box-sizing:border-box}
+  [hidden] {display:none!important}
+  :root {--ink:#120f2a;--paper:#fff9ec;--gold:#ffda71;--mint:#7bf2db;--pad:clamp(18px,4vw,78px);--mono:ui-monospace,monospace}
+  body {margin:0;background:var(--ink);font:600 15px system-ui,sans-serif;color:var(--paper);user-select:none}
+  main {position:relative;isolation:isolate;overflow:hidden;touch-action:none;height:100dvh;min-height:300px}
+  canvas,main::after,#sky,#sky svg {position:absolute;width:100%;height:100%;inset:0;pointer-events:none}
+  #sky {z-index:-3;background:linear-gradient(#17183e 1%,#483d88 17%,#c46eaf 39%,#ffb077 57%,#42295e 90%)}
+  #sky svg {height:100%;width:100%}
+  canvas {z-index:-2;pointer-events:auto}
+  .fps canvas {cursor:grab} .fps canvas:active {cursor:grabbing}
+  #crosshair {position:absolute;left:50%;top:50%;width:36px;transform:translate(-50%,-50%);filter:drop-shadow(0 1px 2px var(--ink));pointer-events:none}
+  #marker {position:absolute;transform:translate(-50%,calc(-100% - 14px));background:var(--gold);color:var(--ink);padding:7px 11px;border-radius:7px;filter:drop-shadow(0 2px 3px #130d3166);font:800 13px var(--mono);text-transform:uppercase;white-space:nowrap;pointer-events:none}
+  #marker:not(.near)::after {content:'';position:absolute;top:100%;left:50%;transform:translateX(-50%);border:8px solid transparent;border-top:10px solid var(--gold)}
+  #marker.near {background:var(--mint);font-size:16px}
+  main::after {content:'';z-index:-1;background:linear-gradient(#100d2ad9,transparent 24%,transparent 58%,#100e28bf 81%,#100e28 100%)}
+  main[data-mode=playing]::after {background:linear-gradient(#100d2adb,transparent 19%,transparent 74%,#100e28df)}
+  svg {width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+  button {display:inline-flex;gap:9px;align-items:center;justify-content:center;border:1px solid #ffffff36;background:#16132e94;color:inherit;font:inherit;min-height:44px;border-radius:10px;cursor:pointer;touch-action:none;padding:0 16px;transition:transform .12s}
+  button:hover:not(:disabled),button:focus-visible {background:#514271;border-color:var(--paper)}
+  button:active:not(:disabled) {transform:translateY(2px)}
+  button:disabled {cursor:default;opacity:.48}
+  :focus-visible {outline:3px solid var(--gold);outline-offset:4px}
+  header,nav,#brand,#hud,#commands,#prompt,#buttons,#controls,.keys,#scrub,#time, #label,.result {display:flex;align-items:center;gap:10px}
+  header {justify-content:space-between;padding:max(21px,env(safe-area-inset-top)) var(--pad) 0}
+  #brand,h2,h1 {margin:0;font-style:italic;font-weight:950;letter-spacing:-.055em;line-height:1.04;text-wrap:balance}
+  #brand {font-size:clamp(20px,2vw,36px);text-transform:uppercase;white-space:nowrap;transform:skew(-5deg);text-shadow:0 3px #0f0f27}
+  #brand svg {width:1.45em;height:1em;fill:var(--gold);stroke:none}
+  #commands {gap:6px}
+  .icon {width:44px;padding:0}
+  #rounds {position:absolute;left:50%;transform:translateX(-50%);gap:2px;background:#100d2996;border:1px solid #ffffff24;border-radius:13px;padding:4px}
+  #rounds button {border:none;border-radius:9px;background:none;font-size:14px;min-height:36px;color:#ded9f3;white-space:nowrap}
+  #rounds button[aria-pressed=true] {background:var(--paper);color:var(--ink)}
+  #rounds button:hover:not([aria-pressed=true]) {background:#ffffff24;color:white}
+  #rounds b {font:800 12px var(--mono);letter-spacing:-.04em}
+  #rounds button.done b {color:#11a985}
+  #hud {position:absolute;left:var(--pad);top:clamp(88px,13vh,140px);align-items:flex-start;flex-direction:column;gap:5px;pointer-events:none;text-shadow:0 2px 8px #150932ab}
+  #time {font-size:clamp(26px,3vw,56px);font-weight:850;letter-spacing:-.035em;line-height:1;font-variant-numeric:tabular-nums;gap:7px}
+  #time small {letter-spacing:0;font-size:.5em;align-self:flex-end;padding-bottom:.1em}
+  #stamp,#label,#tries,#medal {font:800 12px/1.25 var(--mono);text-transform:uppercase;letter-spacing:.12em}
+  #stamp {font-size:11px}
+  #meter {width:clamp(124px,13vw,245px);height:5px;background:#17112b77;border-radius:3px;margin-top:3px;overflow:hidden}
+  #meter i {display:block;background:var(--gold);width:100%;height:100%;transform-origin:left}
+  #dock {position:absolute;inset:auto var(--pad) max(22px,env(safe-area-inset-bottom));pointer-events:none}
+  #dock button,#dock input {pointer-events:auto}
+  #prompt,#controls {justify-content:space-between;align-items:flex-end;gap:18px}
+  #label {color:var(--mint);gap:8px;margin-bottom:9px}
+  #label::before {content:'';width:9px;height:9px;border-radius:50%;background:currentColor}
+  [data-mode=lost] #label,[data-mode=watch] #label,[data-mode=fall] #label {color:#ff9a95}
+  [data-mode=missed] #label,[data-mode=paused] #label {color:var(--gold)}
+  h2,h1 {font-size:clamp(34px,min(4.6vw,7.6vh),86px);text-shadow:0 3px 0 #120c2a99;transform:skew(-4deg);padding-right:.1em}
+  p {margin:10px 0 0;line-height:1.45;color:#e9e4f7;font-size:clamp(15px,1.25vw,22px);font-weight:550;text-shadow:0 1px 3px #13132e}
+  #buttons {flex-shrink:0}
+  .primary {background:var(--gold);color:var(--ink);font-size:clamp(17px,1.45vw,25px);font-weight:850;border:none;min-height:56px;padding:0 22px;box-shadow:0 4px #c67a42;gap:16px;letter-spacing:-.025em}
+  .primary:hover:not(:disabled),.primary:focus-visible {background:#ffeaa8}
+  button kbd {font:700 12px var(--mono);border:1px solid #26163a5c;border-radius:5px;padding:4px 6px}
+  #controls {align-items:center;margin-top:clamp(19px,3.7vh,42px);padding-top:16px;border-top:1px solid #e6d9ff33}
+  .keys {gap:5px}
+  .keys span {color:#e0dcee;font-size:14px;margin:0 15px 0 4px}
+  .keys button {font:750 14px var(--mono);min-width:37px;min-height:36px;border-radius:7px;padding:0 10px;box-shadow:0 2px #ffffff42}
+  .keys button.down {background:var(--mint);color:var(--ink);transform:translateY(2px);box-shadow:none}
+  #tries {color:#cec9e0;text-align:right}
+  #scrub {margin-top:14px;gap:12px}
+  input {width:100%;height:28px;accent-color:var(--mint);cursor:pointer}
+  output {font:700 13px var(--mono);white-space:nowrap}
+  #scrub button {width:36px;min-height:36px}
+  [data-mode=playing] #prompt h2 {font-size:clamp(22px,2.2vw,38px)}
+  [data-mode=playing] #controls {margin-top:12px;padding:0;border:none}
+  [data-mode=playing] #label {margin-bottom:6px}
+  #results {color:inherit;border:none;max-width:none;max-height:none;width:100%;height:100%;margin:0}
+  #results[open],#loading {position:absolute;inset:0;display:grid;place-items:center;text-align:center;background:radial-gradient(ellipse at 50% 0,#3a307acc,#110e29 90%);backdrop-filter:blur(15px);padding:18px;overflow:auto}
+  #results article {width:min(600px,94vw)}
+  #medal {color:var(--mint);margin-bottom:14px}
+  #scores {margin:clamp(16px,5vh,48px) 0;border-top:1px solid #ffffff36}
+  .result {padding:18px 0;gap:14px;border-bottom:1px solid #ffffff36}
+  .result strong {font-size:clamp(16px,1.6vw,25px);margin-right:auto}
+  .result strong::before {content:'✓';color:var(--mint);margin-right:12px}
+  .result span {font:700 14px var(--mono);color:#dfdaf3}
+  #loading {font-size:22px;font-weight:800}
+  @media(max-width:980px) {
+    #prompt {align-items:flex-start;flex-direction:column;gap:14px}
+    .primary {min-height:48px}
+    #rounds button {padding:0 9px}
+    #rounds {left:52%}
+    .keys span {margin-right:6px}
+    #tries {letter-spacing:.02em}
+  }
+  @media(max-width:760px) {
+    #brand {font-size:18px}
+    #rounds {top:74px;left:var(--pad);transform:none}
+    #hud {top:76px;left:auto;right:var(--pad);align-items:flex-end}
+    #meter {width:78px}
+    #tries,.extra:not([data-bit="32"]) {display:none}
+    #controls {margin-top:15px;padding-top:12px}
+    #stamp {display:none}
+    .result {gap:8px;padding:10px 0}.result span {font-size:12px}.result button {padding:0 9px}
+    .keys span {font-size:12px;margin:0 6px 0 1px}
+    .keys button {min-height:44px;min-width:40px;padding:0 8px}
+    #rounds button {min-height:32px;gap:5px;font-size:12px}
+    #buttons button {gap:6px;padding:0 12px}
+    #buttons kbd {display:none}
+    h2 {font-size:clamp(26px,7.7vw,40px)}
+    p {font-size:14px;margin-top:6px}
+    #label {font-size:11px;margin-bottom:6px}
+    .fps .keys span:not(#jumpLabel) {display:none}
+  }
+  @media(max-width:370px) {
+    #brand span,#rounds b,#jumpLabel {display:none}
+    .keys button {min-width:35px}
+  }
+  @media(max-height:610px) {
+    header {padding-top:10px} #dock {bottom:12px}
+    #rounds {top:11px;left:50%;transform:translateX(-50%)} #rounds b {display:none}
+    #hud {top:62px;left:var(--pad);align-items:flex-start} #stamp {display:none}
+    #prompt {flex-direction:row;align-items:flex-end;gap:6px}
+    #controls {margin-top:10px;border:none;padding-top:0}
+    .keys button {min-height:32px} #label {margin-bottom:3px}
+    h2 {font-size:26px} p {font-size:13px;margin-top:4px}
+    #buttons kbd {display:none} #buttons button {padding:0 12px;font-size:14px;min-height:38px}
+    #scrub {margin-top:4px} .result {padding:8px 0}
+  }
+  @media(max-width:640px) and (max-height:610px) {
+    #brand span,#buttons kbd {display:none} #rounds {left:15%;transform:none}
+    #prompt {flex-wrap:wrap}
+  }
+  @media(prefers-reduced-motion:reduce) {button {transition:none}}
+</style>
+<body>
+<main>
+  <div id="sky" aria-hidden="true">
+    <svg viewBox="0 0 1440 800" preserveAspectRatio="xMidYMid slice" stroke="none">
+      <defs>
+        <linearGradient id="sun" x2="0" y2="1"><stop stop-color="#fff4b3"/><stop offset="1" stop-color="#ff827a"/></linearGradient>
+        <radialGradient id="glow"><stop stop-color="#ffc677" stop-opacity=".84"/><stop offset="1" stop-color="#ffab9c" stop-opacity="0"/></radialGradient>
+        <path id="star" d="M0-7 1-1 6 0 1 1 0 7-1 1-6 0-1-1Z"/>
+      </defs>
+      <g stroke="none">
+        <g id="stars" fill="#fff5cd"></g>
+        <circle fill="url(#glow)" cx="1110" cy="298" r="360"/>
+        <circle fill="url(#sun)" cx="1110" cy="298" r="126"/>
+        <path fill="#ffe2cd" opacity=".57" d="M814 310h425l-42 6H860ZM986 328h361l-24 7H963ZM0 283h412l-77 7H0ZM0 302h216l-53 6H0Z"/>
+        <path fill="#895498" d="M0 278l47 14 104 72 69-33 65 49 264-113 244 97 146-45 140 80 69-37 89 20 104-93 99 51v460H0Z"/>
+        <path fill="#563e82" d="M0 353l167 100 220-77 198 62 205-105 259 100 139-30 43 16 146-79 63-11v471H0Z"/>
+        <path fill="#332859" d="M0 404l197 92 226-57 249 115 213-123 198 89 210-70 147-58v408H0Z"/>
+        <path fill="#201a44" d="M0 519l284 75 361-31 393-2 202 15 200-63v287H0Z"/>
+      </g>
+    </svg>
+  </div>
+  <canvas aria-label="Game"></canvas><img alt="" id="crosshair" hidden>
+  <div id="marker" hidden></div>
+  <header>
+    <div id="brand"><svg viewBox="0 0 40 28" aria-hidden="true"><path d="M0 14 22 0l-5 14-5 14zM18 14 40 0l-5 14-5 14z"/></svg><span></span></div>
+    <nav id="rounds" aria-label="Switch round (F1)"></nav>
+    <nav id="commands" aria-label="Playback">
+      <button class="icon" id="sound" title="Turn sound off (M)" aria-label="Sound" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3Z"/><path id="waves" d="M16 8q4 4 0 8M19 5q7 7 0 14"/></svg></button>
+      <button class="icon" id="pause" title="Pause (P)" aria-label="Pause"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="4"/></svg></button>
+      <button class="icon" id="retry" title="Retry from the decision (R)" aria-label="Retry"><svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg></button>
+    </nav>
+  </header>
+  <div id="hud"><div id="stamp"></div><div id="time"><span></span><small>s</small></div><div id="meter"><i></i></div></div>
+  <div id="dock">
+    <div id="prompt">
+      <div role="status"><div id="label"></div><h2></h2><p></p></div>
+      <div id="buttons">
+        <button id="miss" hidden title="Download inputs only. Nothing uploads automatically.">Save missed move</button>
+        <button id="watch" hidden>Watch miss</button>
+        <button id="play" class="primary"><span></span><kbd>Enter</kbd></button>
+      </div>
+    </div>
+    <nav id="scrub" aria-label="Rewind your attempt" hidden>
+      <button id="back" class="icon" title="Previous frame (,)" aria-label="Previous frame"><svg viewBox="0 0 24 24"><path d="M5 5v14m13-13-8 6 8 6Z"/></svg></button>
+      <input id="seek" aria-label="Select frame" type="range" step="1"><output for="seek"></output>
+      <button id="ahead" class="icon" title="Next frame (.)" aria-label="Next frame"><svg viewBox="0 0 24 24"><path d="M19 5v14M6 6l8 6-8 6Z"/></svg></button>
+    </nav>
+    <div id="controls">
+      <div class="keys">
+        <button data-bit="2">A</button><button data-bit="1">D</button><span id="turn">Turn</span>
+        <button data-bit="4">W</button><button data-bit="8">S</button><span id="roll">Roll</span>
+        <button data-bit="16">Space</button><span id="jumpLabel">Jump</span>
+        <button class="extra" data-bit="32">F</button><span class="extra">Fire</span>
+        <button class="extra" data-bit="64">Q</button><span class="extra">Swap</span>
+      </div>
+      <div id="tries"></div>
+    </div>
+  </div>
+  <dialog id="results" aria-labelledby="headline">
+    <article>
+      <div id="medal"></div><h1 id="headline">Both runs saved!</h1>
+      <div id="scores"></div>
+      <button class="primary" id="again">Play again <kbd>Enter</kbd></button>
+    </article>
+  </dialog>
+  <div id="loading" role="status">Loading both games…</div>
+</main>
+<script id="data" type="application/json">__CUT__</script>
+<script id="bundle" type="application/octet-stream">__BUNDLE__</script>
+__WASM__
+<script id="credits" type="text/plain">__CREDITS__</script>
+<script type="module">
+  async function unpack(id) {
+    const bytes = Uint8Array.fromBase64(document.getElementById(id).textContent);
+    return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+  }
+  try {
+    const url = URL.createObjectURL(new Blob([await unpack('bundle')], {type:'text/javascript'}));
+    const {play} = await import(url);
+    URL.revokeObjectURL(url);
+    await play(JSON.parse(document.getElementById('data').textContent), name => unpack('wasm-' + name));
+    document.getElementById('loading').hidden = true;
+  } catch (error) {
+    document.getElementById('loading').textContent = 'Cannot play this challenge: ' + error.message;
+    console.error(error);
+  }
+</script>
+</body></html>

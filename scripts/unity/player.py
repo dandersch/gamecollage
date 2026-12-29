@@ -26,13 +26,13 @@ def pack_native(path):
         return pack(guarded if instrument(path, guarded) else path)
 
 
-def package(out, data, entry, wasm):
+def package(out, data, entry, wasm, *, template='index.html'):
     deps = SRC.parents[1] / '.cache/unity/deps/node_modules'
     subprocess.run([deps / '.bin/esbuild', SRC / entry, '--bundle', '--format=esm', '--minify',
                     f'--outfile={out}/play.js'], check=True, env=dict(os.environ, NODE_PATH=str(deps)))
     site = out / 'site'
     site.mkdir(exist_ok=True)
-    page = (SRC / 'index.html').read_text()
+    page = (SRC / template).read_text()
     page = page.replace('__BUNDLE__', pack(out / 'play.js'))
     encode = pack_native if entry == 'native-play.mjs' else pack
     page = page.replace('__WASM__', '\n'.join(

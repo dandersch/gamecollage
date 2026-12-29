@@ -17,6 +17,13 @@ their own physics workers. You can also [choose a frame or interval from
 the command line](docs/scenes.md#build-and-recut). Support is limited to
 specific Linux players and a subset of Godot 4 packs.
 
+[Make two challenges from the same cuts](docs/scenes.md#make-a-two-round-challenge).
+Watch a failed attempt rewind, then take over. In **On the Edge**, stay on
+the island and land a double jump. **Power Play** reverses the order:
+shoot down a drone, then grab the growth pickup. The games run the physics
+and the collage checks the objectives. A move outside the captured paths
+stops the attempt without changing the input or counting a loss.
+
 ## Extract a moment from a Unity release
 
 [Build a playable cut without a game recipe](docs/unity.md#discover-a-unity-cut-without-a-recipe).
