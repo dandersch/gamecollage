@@ -126,14 +126,14 @@ class CodeSliceTest(unittest.TestCase):
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
     def test_wasm_survey_finds_untrained_reads_without_shipping_whole_pages(self):
         from sparse import Trace
-        from survey import probe
-        # Every input takes the same code path. Only the byte offset changes.
-        # The new four-byte value spans two previously visited pages.
+        from survey import expand, probe
+        # Accumulate inputs into a byte offset in EBX. The first new
+        # four-byte value spans two previously visited pages.
         entry, table = 0x400000, 0x500000
         pages = {
-            entry: b'\x48\xb8' + struct.pack('<Q', table) + bytes.fromhex('8b0f 8b0408 8907 c3'),
+            entry: b'\x48\xb8' + struct.pack('<Q', table) + bytes.fromhex('031f 8b0418 8907 c3'),
             table: b'left private data'.ljust(PAGE-1, b'\0') + b'W',
-            table + PAGE: b'XYZ!more private data',
+            table + PAGE: b'XYZ!more private data'.ljust(6000-PAGE, b'\0') + b'held',
         }
         trace = Trace(entry, 0, 0x1f80, lambda a: pages[a].ljust(PAGE, b'\0'))
         list(trace.train([struct.pack('<I', n) for n in (0, PAGE+9)]))
@@ -161,6 +161,19 @@ class CodeSliceTest(unittest.TestCase):
             self.assertEqual(probe(check, routes, wasm=wasm), full)
             self.assertIn(b'XYZ\0', wasm.read_bytes())
             self.assertNotIn(b'private data', wasm.read_bytes())
+
+            # Holding 3000 reaches 6000, then traps on an unmapped page.
+            # Keep the second read, without requiring the third or letting
+            # it enter the mandatory comparison or x86 expansion queue.
+            held = [[3000, 3000]]
+            self.assertTrue(probe(check, held, wasm=wasm)[2])
+            required = [[3000], [17]]
+            report = expand(check, trace, required, [17, 17, 17], None, None)
+            trace.lift(wasm)
+            self.assertEqual(probe(check, required, wasm=wasm), report)
+            self.assertEqual(probe(check, held, wasm=wasm), probe(check, held, trace=trace))
+            bounds = [[5999], [6001], [9000]]
+            self.assertEqual([keys for _, _, keys in probe(check, bounds, wasm=wasm)[2]], bounds)
 
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
     def test_pose_relocation_requires_observed_zeros(self):

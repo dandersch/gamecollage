@@ -449,12 +449,20 @@ stack and changed pages back to the x86 emulator. It traces up to 24
 frames per new address and checks those observations on the next pass.
 This avoids tracing hundreds of already covered frames at each miss.
 
+Once every required route passes, the builder tries up to 192 more
+takeovers in the same private Wasm module. It recombines the controls it
+already tested, varying how long each input lasts. This can reach different
+table entries without taking a new branch. If a sample hits missing code
+or a missing page, the builder keeps the reads up to that point. It neither
+traces the rest on x86 nor counts the sample as a verified route.
+
 The builder retains the initial bytes the runs read and compares the
 stripped module with the full-page survey. Some instructions update just
 one field in a byte. For example, after replacing the low five bits, the
-player can test bit four even if it never saw the original byte. In strict
-playback, testing an unknown bit or reading that whole byte still stops
-the run. The player doesn't need the missing initial data for the update.
+player can test bit four even if it never saw the original byte. The guest
+can also push that register onto its private stack for alignment and then
+discard it. In strict playback, testing an unknown bit or reading the whole
+byte still stops the run, including on the stack.
 
 Separate controls compare observations with emulated x86 from the start
 of the cut and the chosen run with the desktop CPU. These checks do not

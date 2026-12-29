@@ -10,7 +10,30 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 
-def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(), frontier=None, verify=None):
+def memory_routes(routes, demo):
+    # Recombine whole control words, including any packed aim or action
+    # bits. Varying the hold time can change a table index without ever
+    # reaching new code. Bound the work independently of the corpus size.
+    rng = random.Random(11981)
+    words = sorted({key for route in routes for key in route})
+    seen = set(map(tuple, routes))
+    seen.add(tuple(demo))
+    samples = []
+    for i in range(192):
+        at = 0 if i % 3 == 0 else rng.randrange(len(demo))
+        keys = demo[:at]
+        end = min(len(demo), at + 240)
+        while len(keys) < end:
+            keys.extend([rng.choice(words)] * rng.randint(4, 45))
+        route = tuple(keys[:end])
+        if route not in seen:
+            seen.add(route)
+            samples.append(list(route))
+    return samples
+
+
+def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(), frontier=None, verify=None,
+          harvest=False):
     # Keep even the instrumented build away from the site directory. Only
     # the authoring checks see full pages, never a browser or a download.
     with TemporaryDirectory() as tmp:
@@ -25,22 +48,34 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(
                     image.write(trace.pages[addr])
         count = min(len(routes), workers)
 
-        def run(i, prefixes=None):
+        def run(i, inputs=routes, save=False):
             command = ['node', check, wasm, 'probe', *setup]
-            if surveying or prefixes is not None:
+            if surveying or save:
                 command.extend([root / 'image', root / str(i)])
-            cases = (routes if prefixes is None else prefixes)[i::count]
+            cases = inputs[i::count]
             batch = dict(routes=cases, demo=demo)
-            if prefixes is not None:
+            if save:
                 from sparse import SAVED, STACK
                 batch['save'] = dict(stack=STACK, registers=list(SAVED))
-            elif verify:
+            elif verify and inputs is routes:
                 batch['verify'] = [verify.get(tuple(keys)) for keys in cases]
             return json.loads(subprocess.check_output(command, input=json.dumps(batch).encode()))
 
         with ThreadPoolExecutor(count) as pool:
             results = list(pool.map(run, range(count)))
             missing = [case for r in results for case in r['missing']]
+            if surveying:
+                for i in range(count):
+                    trace.collect_reads((root / str(i)).read_bytes())
+                if harvest and not missing:
+                    # Reuse the final instrumented module. Keep reads up to
+                    # a trap, but never turn these optional samples into x86
+                    # repair jobs or count them in the release comparison.
+                    samples = memory_routes(routes, demo)
+                    jobs = [pool.submit(run, i, samples) for i in range(min(count, len(samples)))]
+                    for i, job in enumerate(jobs):
+                        job.result()
+                        trace.collect_reads((root / str(i)).read_bytes())
             if frontier is not None and missing:
                 # A trapping step may already have made writes. Replay just
                 # the known-good prefix, once per distinct missing address.
@@ -50,7 +85,7 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(
                 selected = list(retry.values())
                 prefixes = [keys[:tick] for tick, keys in selected]
                 pages = sorted(trace.pages)
-                jobs = [pool.submit(run, i, prefixes) for i in range(min(count, len(prefixes)))]
+                jobs = [pool.submit(run, i, prefixes, save=True) for i in range(min(count, len(prefixes)))]
                 for i, job in enumerate(jobs):
                     result = job.result()
                     if result['missing']:
@@ -60,9 +95,6 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(
                         dirty = {pages[int(index)]: b64decode(data) for index, data in changed.items()}
                         saved = list(map(int, active)), list(map(int, parked)), b64decode(stack), dirty
                         frontier.append((*case, saved, prefix))
-        if surveying:
-            for i in range(count):
-                trace.collect_reads((root / str(i)).read_bytes())
     return sum(r['steps'] for r in results), [r['digest'] for r in results], missing
 
 
@@ -79,7 +111,8 @@ def expand(check, trace, routes, demo, submit, observations, setup=()):
     verify = {}
     for _ in range(24):
         frontier = []
-        report = probe(check, pending, trace=trace, demo=demo, setup=setup, frontier=frontier, verify=verify)
+        report = probe(check, pending, trace=trace, demo=demo, setup=setup, frontier=frontier, verify=verify,
+                       harvest=pending is routes)
         steps, _, missing = report
         print(f'{steps} frames, {len(missing)}/{len(pending)} routes need x86 expansion', flush=True)
         if not missing:
