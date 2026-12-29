@@ -55,6 +55,39 @@ def data_routes(samples, discoveries):
     return variants
 
 
+def verify_empty_slots(trace, tables, ranges):
+    from lift import PAGE
+
+    spans = {}
+    for site, base, count, lo, hi in ranges:
+        pc, width, masked = tables[site]
+        base = int(base)
+        if base % width or not 0 <= lo <= hi < count or (masked and count & (count-1)):
+            continue
+        key = pc, base, count, width
+        first, last = spans.get(key, (lo, hi))
+        spans[key] = min(first, lo), max(last, hi)
+
+    # Bounds alone don't prove an allocation or the contents of a hole.
+    # Check only complete slots between witnessed indices on captured
+    # pages. Never copy a nonzero byte or fetch an adjacent page.
+    verified = 0
+    for (_, base, _, width), (lo, hi) in spans.items():
+        empty = bytes(width)
+        mask = (1 << (8*width)) - 1
+        for index in range(lo+1, hi):
+            addr = base + index*width
+            page = addr & -PAGE
+            offset = addr - page
+            if page in trace.pages and trace.pages[page][offset:offset+width] == empty:
+                new = (mask << (8*offset)) & ~trace.reads.get(page, 0)
+                if new:
+                    trace.reads[page] = trace.reads.get(page, 0) | new
+                    verified += new.bit_count() // 8
+    if verified:
+        print(f'Verified {verified} additional zero bytes in bounded lookups', flush=True)
+
+
 def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(), frontier=None, verify=None,
           harvest=False):
     # Keep even the instrumented build away from the site directory. Only
@@ -64,7 +97,8 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(
         surveying = wasm is None
         if surveying:
             wasm = root / 'survey.wasm'
-            trace.lift(wasm, survey=True)
+            tables = [] if harvest else None
+            trace.lift(wasm, survey=True, tables=tables)
         if trace is not None:
             with (root / 'image').open('wb') as image:
                 for addr in sorted(trace.pages):
@@ -100,11 +134,12 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(
                     with (root / 'known').open('wb') as known:
                         for addr in sorted(trace.pages):
                             known.write(trace.reads.get(addr, 0).to_bytes(len(trace.pages[addr]), 'little'))
-                    discoveries = []
+                    discoveries, ranges = [], []
                     jobs = [pool.submit(run, i, samples, profile=True) for i in range(min(count, len(samples)))]
                     for i, job in enumerate(jobs):
                         result = job.result()
                         targets.extend(result['missing'])
+                        ranges.extend(result['ranges'])
                         # Undo the worker stride in cases = inputs[i::count].
                         discoveries.extend((j*count+i, tick, n) for j, tick, n in result['discoveries'])
                         trace.collect_reads((root / str(i)).read_bytes())
@@ -115,6 +150,7 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(
                     for i, job in enumerate(jobs):
                         job.result()
                         trace.collect_reads((root / str(i)).read_bytes())
+                    verify_empty_slots(trace, tables, ranges)
             if frontier is not None and (missing or targets):
                 # A trapping step may already have made writes. Replay just
                 # the known-good prefix, once per distinct missing address.

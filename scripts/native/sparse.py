@@ -54,6 +54,40 @@ def low_register(reg):
         return Reg.full_register(reg)
 
 
+def indexed_loads(program):
+    # Follow the last definition of each address register within a block.
+    # A partial or implicit write also kills the previous definition.
+    info = InstructionInfoFactory()
+    for block in program.blocks.values():
+        bounds, pointers = {}, {}
+        for pc in block:
+            i = program.code[pc]
+            pointer = None
+            if i.op1_kind == OpKind.MEMORY and not i.memory_displacement and i.memory_segment not in (R.FS, R.GS):
+                if not i.memory_index:
+                    pointer = pointers.get(i.memory_base)
+                elif (i.memory_index in bounds and i.memory_base != i.memory_index
+                      and Reg.is_gpr64(i.memory_base)):
+                    pointer = bounds[i.memory_index], i
+                if (pointer and i.mnemonic in (Mnemonic.MOV, Mnemonic.MOVZX, Mnemonic.MOVSXD)
+                        and pointer[1].memory_index_scale == amd64.width(i, 1)):
+                    yield (*pointer, i)
+            for u in info.info(i).used_registers():
+                if Reg.is_gpr(u.register) and u.access not in (OpAccess.READ, OpAccess.COND_READ):
+                    bounds.pop(Reg.full_register(u.register), None)
+                    pointers.pop(Reg.full_register(u.register), None)
+            # x & (n-1) is below n. The high half of unsigned x*n
+            # is also below n, even when the low half overflows.
+            if i.op0_kind != OpKind.REGISTER or Reg.size(i.op0_register) < 4:
+                continue
+            if i.mnemonic == Mnemonic.AND and i.op1_kind != OpKind.MEMORY:
+                bounds[Reg.full_register(i.op0_register)] = i
+            elif i.mnemonic == Mnemonic.MUL:
+                bounds[R.RDX] = i
+            elif pointer and i.mnemonic == Mnemonic.LEA and Reg.is_gpr64(i.op0_register):
+                pointers[i.op0_register] = pointer
+
+
 def field_loads(code):
     # Compilers preserve neighboring fields when assigning just a few
     # bits. Only defer a missing byte when a mask immediately follows.
@@ -410,7 +444,7 @@ class Trace:
             anchors[index] = str(pages[index])
         stage['posePages'] = dict(image=self.image, pages=anchors)
 
-    def lift(self, path, *, survey=False):
+    def lift(self, path, *, survey=False, tables=None):
         self.decode()
         # Two full-width dictionaries. A PC and a page from unrelated
         # libraries may share all 32 low bits. Probe until an exact match
@@ -423,10 +457,31 @@ class Trace:
         # An unaligned 16-byte load fits in a 32-bit window of the validity
         # bitmap. Pad the last window even when it ends on a Wasm page.
         size = start + space + (space if survey else (space + STOP - STACK)//8 + 3)
+        before = {}
+        if survey and tables is not None:
+            # Sample the last lookup at each load PC per completed step.
+            # Capture operands before MUL/AND or LEA overwrites them.
+            for source, address, load in indexed_loads(self):
+                slot = size + 24*len(tables)
+                tables.append((load.ip, address.memory_index_scale, source.mnemonic == Mnemonic.AND))
+                if source.mnemonic == Mnemonic.AND:
+                    mask = amd64.operand(self, source, 1)
+                    if source.op1_kind == OpKind.REGISTER:
+                        low = f'(i64.eqz (i64.and {mask} (i64.add {mask} (i64.const 1))))'
+                        mask = f'(select {mask} {amd64.reg(source.op0_register)} {low})'
+                    bound = f'(i64.add {mask} (i64.const 1))'
+                else:
+                    bound = amd64.reg(source.op0_register)
+                before.setdefault(source.ip, []).append(f'(i64.store (i32.const {slot}) {bound})')
+                before.setdefault(address.ip, []).append(f'''(i64.store (i32.const {slot+8}) {amd64.reg(address.memory_base)})
+                    (i64.store (i32.const {slot+16}) {amd64.reg(address.memory_index)})''')
+            size += 24*len(tables)
         module = ['(module (type $block (func))',
                   '(import "host" "miss" (func $miss (param i64)))',
                   f'(memory (export "memory") {(size + 65535)//65536})',
                   f'(table {len(self.blocks)} funcref)']
+        if before:
+            module.append(f'(global (export "lookups") i32 (i32.const {len(tables)}))')
         for name, keys, values in [('code', self.blocks, range(len(self.blocks))),
                                    ('page', pages, range(start, start + PAGE*len(pages), PAGE))]:
             bits = len(keys).bit_length() + 1
@@ -464,9 +519,8 @@ class Trace:
                     (i32.sub (i32.const 4096) (local.get $limit)))))
                 (local.get $at))''')
         else:
-            # A missing byte used to look like an observed zero. Track the
-            # *reads*, never the pattern of nonzero bytes in private memory.
-            # Only the former are safe to publish alongside the slice.
+            # The mask covers actual reads and explicitly verified empty
+            # slots. Zero padding elsewhere is still unknown to the player.
             valid = start + space
             # Bound pose searches to translated pages, excluding the call
             # stack, exchange page, dispatch tables and byte validity map.
@@ -604,6 +658,8 @@ class Trace:
                 (global.set $budget (i32.sub (global.get $budget) (i32.const 1)))''')
             for pc in block:
                 i = self.code[pc]
+                if pc in before:
+                    module.extend(before[pc])
                 if loads:
                     checks, replacement = field_checks(self, i, info, pending, loads.get(pc))
                     module.extend(checks)

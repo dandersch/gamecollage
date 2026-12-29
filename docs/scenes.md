@@ -459,13 +459,21 @@ During those takeovers, each survey worker records which frame last read
 each newly observed byte. The builder picks frames with the most new bytes
 and tries up to 96 variations, changing a short stretch of input leading
 into each frame. For example, releasing a button earlier can change an
-index into a physics table. The timing is a hint, not proof of a dependency:
-only entries the runs actually read become available offline. The frame
-markers stay on the build machine.
+index into a physics table. The frame markers stay on the build machine.
+
+The compiler also follows x86 register writes inside each basic block.
+It recognizes an index bounded by a low-bit mask or the high half of an
+unsigned multiply, even if `lea` computes the address before the load.
+The private survey samples the last lookup per instruction per completed
+step. It groups indices only when the instruction, table base and bound
+agree. Between two observed indices, the builder checks entire aligned
+slots against the original checkpoint. It marks a slot valid only if every
+byte is zero. This adds no new nonzero data. Missing pages, nonzero gaps
+and slots outside the sampled range still require actual reads.
 
 The builder then targets up to 16 distinct addresses that stopped the
-original samples. It ranks them by how many samples they blocked, breaking ties by
-the earliest failed frame. For each address it resumes one run on x86 for
+original samples. It ranks them by how many samples they blocked, breaking
+ties by the earliest failed frame. For each address it resumes one run on x86 for
 up to 24 frames. It skips unsupported runs and keeps the expanded module
 only if the stripped build matches both the required survey and the new
 x86 frames. Those short checks do not count as verified full routes.

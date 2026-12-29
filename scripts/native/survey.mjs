@@ -36,6 +36,7 @@ export function probe(module, start, finished, pages, mask) {
   const batch = JSON.parse(readFileSync(0));
   const {routes = batch, demo, save, verify, known} = batch;
   const marks = [], prefixes = [], discoveries = [];
+  const ranges = new Map();
   if (known) new Uint8Array(used.buffer).set(readFileSync(known));
   // Walk a known-good run once. Fork a fresh guest (including the read
   // mask and parked worker) wherever the player's buttons diverge.
@@ -63,6 +64,8 @@ export function probe(module, start, finished, pages, mask) {
     }
     const advance = start(module, offset ? fork : initial ? prepare : undefined, offset);
     const prefix = save && advance.guest.valid ? [] : null;
+    const {memory, reads, lookups} = advance.guest;
+    const slots = known && lookups && new BigUint64Array(memory.buffer, reads.value + initial.length, 3*lookups.value);
     let i = offset;
     const expected = verify?.[index];
     try {
@@ -72,6 +75,22 @@ export function probe(module, start, finished, pages, mask) {
         if (known) advance.guest.stamp.value = Math.min(255, keys.length-i);
         const frame = advance(keys[i]);
         if (!frame.every(Number.isFinite)) throw Error(`Invalid pose at ${i}`);
+        // Only combine observations of the same instruction, base and
+        // bound. A single load PC can serve many independent tables.
+        if (slots) for (let j = 0; j < slots.length; j += 3) {
+          const count = Number(slots[j]);
+          if (!count) continue;
+          slots[j] = 0n;
+          const index = Number(slots[j+2]);
+          if (count > 16384 || index >= count) continue;
+          const base = String(slots[j+1]);
+          const key = `${j}:${base}:${count}`;
+          const range = ranges.get(key);
+          if (range) {
+            range[3] = Math.min(range[3], index);
+            range[4] = Math.max(range[4], index);
+          } else if (ranges.size < 4096) ranges.set(key, [j/3, base, count, index, index]);
+        }
         if (expected?.[i] && Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength).toString('base64') !== expected[i])
           throw Error(`Resumed x86 disagrees with Wasm at frame ${i}`);
         prefix?.push([...new Uint32Array(frame.buffer, frame.byteOffset, frame.length)]);
@@ -108,5 +127,5 @@ export function probe(module, start, finished, pages, mask) {
     } else if (initial) for (let j = 0; j < used.length; j++) used[j] |= loads[j];
   }
   if (initial && !save) writeFileSync(mask, used);
-  console.log(JSON.stringify({missing, steps, marks, prefixes, discoveries, digest:digest.digest('hex')}));
+  console.log(JSON.stringify({missing, steps, marks, prefixes, discoveries, ranges:[...ranges.values()], digest:digest.digest('hex')}));
 }

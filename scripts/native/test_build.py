@@ -209,6 +209,24 @@ class CodeSliceTest(unittest.TestCase):
             tap = [[1, 0]]
             self.assertEqual(probe(check, tap, wasm=wasm), probe(check, tap, trace=lookup))
 
+            # Only slots 0, 1 and 6 are visited. Index 2 is provably
+            # empty, 3 holds private data and 7 lies outside the samples.
+            # MUL writes the high half into EDX; LEA then reuses RDX.
+            pages[table] = bytes(12) + b'seal'
+            for code, shift, bounded in [
+                    ('8b0f 83e107 8b048e', 0, True),
+                    ('8b07 b908000000 f7e1 488d1496 8b02', 29, True),
+                    ('8b0f 83e107 8a0f 8b048e', 0, False)]:  # CL clobbers the masked index
+                pages[entry] = b'\x48\xbe' + struct.pack('<Q', table) + bytes.fromhex(code + ' 8907 c3')
+                lookup = Trace(entry, 0, 0x1f80, trace.read_page)
+                list(lookup.train([bytes(4)]))
+                probe(check, [[1 << shift], [6 << shift]], trace=lookup, workers=1, demo=[0]*4, harvest=True)
+                lookup.lift(wasm)
+                self.assertNotIn(b'seal', wasm.read_bytes())
+                cases = [[n << shift] for n in (2, 3, 7)]
+                misses = probe(check, cases, wasm=wasm)[2]
+                self.assertEqual([keys for _, _, keys in misses], cases[1:] if bounded else cases, code)
+
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
     def test_pose_relocation_requires_observed_zeros(self):
         from sparse import Trace
