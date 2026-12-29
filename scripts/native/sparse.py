@@ -1,4 +1,5 @@
 """Lift a warmed System V function across disjoint DSOs and anonymous JIT code."""
+from copy import copy
 import ctypes
 from functools import cache
 import gc
@@ -211,6 +212,13 @@ class Trace:
         self.regs = [0] * 16 + [fs]
         self.pages, self.reads, self.sizes = {}, {}, {}
         self.changed_code = None
+
+    def fork(self):
+        # Page contents are immutable. A lift decodes into fresh tables,
+        # so only the three dictionaries changed by merge need copying.
+        candidate = copy(self)
+        candidate.pages, candidate.reads, candidate.sizes = self.pages.copy(), self.reads.copy(), self.sizes.copy()
+        return candidate
 
     def merge(self, pages, reads, sizes):
         """Union reads from alternate executions of the same stopped process."""

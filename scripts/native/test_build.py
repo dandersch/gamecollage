@@ -125,7 +125,8 @@ class CodeSliceTest(unittest.TestCase):
 
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
     def test_wasm_survey_finds_untrained_reads_without_shipping_whole_pages(self):
-        from sparse import Trace
+        from concurrent.futures import ThreadPoolExecutor
+        from sparse import SAVED, Trace
         from survey import expand, probe
         # Accumulate inputs into a byte offset in EBX. The first new
         # four-byte value spans two previously visited pages.
@@ -134,8 +135,10 @@ class CodeSliceTest(unittest.TestCase):
             entry: b'\x48\xb8' + struct.pack('<Q', table) + bytes.fromhex('031f 8b0418 8907 c3'),
             table: b'left private data'.ljust(PAGE-1, b'\0') + b'W',
             table + PAGE: b'XYZ!more private data'.ljust(6000-PAGE, b'\0') + b'held',
+            table + 2*PAGE: bytes(9000-2*PAGE) + b'goal private data',
         }
-        trace = Trace(entry, 0, 0x1f80, lambda a: pages[a].ljust(PAGE, b'\0'))
+        worker = dict.fromkeys(SAVED, 0)  # parked throughout the test
+        trace = Trace(entry, 0, 0x1f80, lambda a: pages[a].ljust(PAGE, b'\0'), worker)
         list(trace.train([struct.pack('<I', n) for n in (0, PAGE+9)]))
         with TemporaryDirectory() as tmp:
             wasm = Path(tmp) / 'step.wasm'
@@ -148,7 +151,7 @@ class CodeSliceTest(unittest.TestCase):
                   const g = new WebAssembly.Instance(mod, {{host:{{miss(p) {{throw RangeError(String(p));}}}}}}).exports;
                   prepare?.(g);
                   const io = new Uint32Array(g.memory.buffer, g.io.value, 1);
-                  return n => {{ io[0] = n; g.step(); return io; }};
+                  return Object.assign(n => {{ io[0] = n; g.step(); return io; }}, {{guest:g}});
                 }}, () => false, ...process.argv.slice(4));
             ''')
             routes = [[PAGE-1], [PAGE+12, 0]]
@@ -163,17 +166,34 @@ class CodeSliceTest(unittest.TestCase):
             self.assertNotIn(b'private data', wasm.read_bytes())
 
             # Holding 3000 reaches 6000, then traps on an unmapped page.
-            # Keep the second read, without requiring the third or letting
-            # it enter the mandatory comparison or x86 expansion queue.
+            # Even an unsupported target must preserve the second read.
             held = [[3000, 3000]]
             self.assertTrue(probe(check, held, wasm=wasm)[2])
             required = [[3000], [17]]
-            report = expand(check, trace, required, [17, 17, 17], None, None)
-            trace.lift(wasm)
-            self.assertEqual(probe(check, required, wasm=wasm), report)
-            self.assertEqual(probe(check, held, wasm=wasm), probe(check, held, trace=trace))
-            bounds = [[5999], [6001], [9000]]
-            self.assertEqual([keys for _, _, keys in probe(check, bounds, wasm=wasm)[2]], bounds)
+
+            def resume(keys, tick, mark):
+                if mode == 'cold':
+                    raise ValueError('Cold code')
+                branch = Trace(entry, 0, 0x1f80, trace.read_page, worker)
+                frames = list(branch.train((struct.pack('<I', k) for k in keys[tick:]), resume=mark))
+                if mode == 'incomplete':
+                    branch.reads.clear()  # The candidate still traps after stripping.
+                return branch.pages, branch.reads, branch.sizes, frames, {}
+
+            with ThreadPoolExecutor(1) as pool:
+                def submit(*args):
+                    return pool.submit(resume, *args)
+
+                for mode in ('cold', 'incomplete', 'valid'):
+                    expanded, report = expand(check, trace, required, [17]*3, submit, lambda k, f: f, wasm=wasm)
+                    self.assertEqual(probe(check, required, wasm=wasm), report)
+                    self.assertEqual(probe(check, held, wasm=wasm), probe(check, held, trace=trace))
+                    bounds = [[5999], [6001], [9001]]
+                    self.assertEqual([keys for _, _, keys in probe(check, bounds, wasm=wasm)[2]], bounds)
+                    self.assertEqual(bool(probe(check, [[9000]], wasm=wasm)[2]), mode != 'valid')
+                    self.assertEqual(table + 2*PAGE in expanded.pages, mode == 'valid')
+                    self.assertNotIn(b'private data', wasm.read_bytes())
+            self.assertNotIn(table + 2*PAGE, trace.pages)
 
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
     def test_pose_relocation_requires_observed_zeros(self):

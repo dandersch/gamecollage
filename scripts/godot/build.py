@@ -185,10 +185,11 @@ def compile_cut(out, args):
                         raise ValueError('The selected interval diverged from the recorded desktop take')
                     print(f'{len(frames)} frames matched the original recording', flush=True)
                 print(f'{name}: {len(frames)} frames, {len(trace.sizes)} blocks', flush=True)
-            if not args.on_demand:
-                report = expand_routes(CHECK, trace, routes, demo, partial(pool.submit, run), observations_for)
-            trace.lift(wasm)
-            if not args.on_demand:
+            if args.on_demand:
+                trace.lift(wasm)
+            else:
+                trace, report = expand_routes(CHECK, trace, routes, demo, partial(pool.submit, run),
+                                              observations_for, wasm=wasm)
                 # Test the stripped build before looking at the x86 traces.
                 # Reuse a failing control for repair, but never count it as
                 # independent. A numerical difference still fails the build.
@@ -211,9 +212,9 @@ def compile_cut(out, args):
                     references[name] = reference(samples[i], frames)
                 if failed:
                     trace.lift(wasm)
+                    if probe(CHECK, routes, wasm=wasm, demo=demo) != report:
+                        raise ValueError('Repairing the controls changed the probe results')
         if not args.on_demand:
-            if probe(CHECK, routes, wasm=wasm, demo=demo) != report:
-                raise ValueError('Stripping the checkpoint changed the probe results')
             print(f'{report[0]} frames on {len(routes)} routes matched the full-page survey; {wasm.stat().st_size} bytes')
         fixtures = out / 'references.json'
         fixtures.write_text(json.dumps(references, separators=(',', ':')))

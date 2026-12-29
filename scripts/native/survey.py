@@ -64,25 +64,31 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(
         with ThreadPoolExecutor(count) as pool:
             results = list(pool.map(run, range(count)))
             missing = [case for r in results for case in r['missing']]
+            targets = []
             if surveying:
                 for i in range(count):
                     trace.collect_reads((root / str(i)).read_bytes())
                 if harvest and not missing:
-                    # Reuse the final instrumented module. Keep reads up to
-                    # a trap, but never turn these optional samples into x86
-                    # repair jobs or count them in the release comparison.
+                    # Keep the reads even if an optional route later traps.
+                    # Never count these samples in the required comparison.
                     samples = memory_routes(routes, demo)
                     jobs = [pool.submit(run, i, samples) for i in range(min(count, len(samples)))]
                     for i, job in enumerate(jobs):
-                        job.result()
+                        targets.extend(job.result()['missing'])
                         trace.collect_reads((root / str(i)).read_bytes())
-            if frontier is not None and missing:
+            if frontier is not None and (missing or targets):
                 # A trapping step may already have made writes. Replay just
                 # the known-good prefix, once per distinct missing address.
                 retry = {}
-                for reason, tick, keys in sorted(missing, key=lambda m: m[1]):
+                for reason, tick, keys in sorted(missing or targets, key=lambda m: m[1]):
                     retry.setdefault(reason, (tick, keys))
-                selected = list(retry.values())
+                if targets:
+                    # Prefer gaps that blocked multiple routes, breaking
+                    # ties by earliest hit. Never limit required repairs.
+                    hits = Counter(reason for reason, _, _ in targets)
+                    selected = [retry[r] for r in sorted(retry, key=hits.get, reverse=True)[:16]]
+                else:
+                    selected = list(retry.values())
                 prefixes = [keys[:tick] for tick, keys in selected]
                 pages = sorted(trace.pages)
                 jobs = [pool.submit(run, i, prefixes, save=True) for i in range(min(count, len(prefixes)))]
@@ -102,7 +108,32 @@ class Stalled(ValueError):
     """A route still trapped in a frame already traced on x86."""
 
 
-def expand(check, trace, routes, demo, submit, observations, setup=()):
+def trace_edges(trace, frontier, submit, observations, verify, *, optional=False):
+    from unicorn import UcError
+
+    jobs = [(keys, tick, submit(keys[:tick+24], tick, mark)) for tick, keys, mark, _ in frontier]
+    count = 0
+    for keys, tick, job in jobs:
+        try:
+            pages, reads, sizes, frames, _ = job.result()
+        except (ValueError, RuntimeError, UcError, OSError) as error:
+            if not optional:
+                raise
+            print(f'Skipping optional trace at frame {tick}: {error}', flush=True)
+            continue
+        trace.merge(pages, reads, sizes)
+        # Only the suffix came from x86. Required routes must eventually
+        # finish; for a target we only promise the part actually traced.
+        if optional:
+            keys = keys[:tick+len(frames)]
+        expected = verify.setdefault(tuple(keys), {})
+        for i, frame in enumerate(observations(keys[tick:], frames), tick):
+            expected[i] = b64encode(frame).decode()
+            count += 1
+    return count
+
+
+def expand(check, trace, routes, demo, submit, observations, setup=(), *, wasm):
     # Use Wasm for covered prefixes and return to x86 only at a novel
     # edge. Never use a partially executed trapping frame as a checkpoint.
     # Resolve common misses before sending a large corpus down the same
@@ -117,26 +148,41 @@ def expand(check, trace, routes, demo, submit, observations, setup=()):
         print(f'{steps} frames, {len(missing)}/{len(pending)} routes need x86 expansion', flush=True)
         if not missing:
             if pending is routes:
-                return report
+                break
             pending = routes
             continue
         stalled = [keys for _, tick, keys in missing if tick in verify.get(tuple(keys), {})]
         if stalled:
             raise Stalled(*stalled)
-        jobs = [(keys, tick, submit(keys[:tick+24], tick, mark)) for tick, keys, mark, _ in frontier]
-        count = 0
-        for keys, tick, job in jobs:
-            pages, reads, sizes, frames, _ = job.result()
-            trace.merge(pages, reads, sizes)
-            # Check the newly translated suffix when retrying. The prefix
-            # came from Wasm, so don't count it as an independent x86 run.
-            expected = verify.setdefault(tuple(keys), {})
-            for i, frame in enumerate(observations(keys[tick:], frames), tick):
-                expected[i] = b64encode(frame).decode()
-                count += 1
-        print(f'Resumed x86 at {len(jobs)} edges for {count} frames', flush=True)
+        count = trace_edges(trace, frontier, submit, observations, verify)
+        print(f'Resumed x86 at {len(frontier)} edges for {count} frames', flush=True)
         pending = [keys for _, _, keys in missing]
-    raise ValueError('Coverage did not converge')
+    else:
+        raise ValueError('Coverage did not converge')
+
+    # Stage one bounded pass over gaps seen during harvesting. A cold JIT
+    # path or unsupported instruction must not spoil a working release.
+    def compile_release(candidate):
+        candidate.lift(wasm)
+        if probe(check, routes, wasm=wasm, demo=demo, setup=setup) != report:
+            raise ValueError('Stripping the checkpoint changed the probe results')
+
+    if frontier:
+        candidate = trace.fork()
+        targets = {}
+        count = trace_edges(candidate, frontier, submit, observations, targets, optional=True)
+        if count:
+            try:
+                compile_release(candidate)
+                _, _, stops = probe(check, list(targets), wasm=wasm, demo=demo, setup=setup, verify=targets)
+                if not stops:
+                    print(f'Covered {len(targets)} targeted gaps, checked {count} x86 frames', flush=True)
+                    return candidate, report
+                print(f'Discarding optional expansion: {len(stops)} targets still trapped', flush=True)
+            except (ValueError, subprocess.CalledProcessError) as error:
+                print(f'Discarding optional expansion: {error}', flush=True)
+    compile_release(trace)
+    return trace, report
 
 
 if __name__ == '__main__':

@@ -261,14 +261,11 @@ def lift(out, pid, entry, worker, game, shots, words, on_demand=False, origin=0,
 
                 setup = [game, str(words + 2)]
                 try:
-                    report = survey.expand(probe[1], trace, probes, demo, submit, frames, setup)
+                    trace, _ = survey.expand(probe[1], trace, probes, demo, submit, frames, setup, wasm=wasm)
                 except survey.Stalled as error:
                     if 'neutral' in shots:
                         raise ColdRoutes(*map(buttons, error.args[:12])) from None
                     raise
-                trace.lift(wasm)
-                if survey.probe(probe[1], probes, wasm=wasm, demo=demo, setup=setup) != report:
-                    raise ValueError('Stripping the checkpoint changed the probe results')
                 break
             trace.lift(wasm)
             print(f'{len(trace.blocks)} blocks, {len(trace.reads)} data pages, {wasm.stat().st_size} bytes', flush=True)

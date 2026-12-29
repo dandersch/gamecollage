@@ -453,8 +453,14 @@ Once every required route passes, the builder tries up to 192 more
 takeovers in the same private Wasm module. It recombines the controls it
 already tested, varying how long each input lasts. This can reach different
 table entries without taking a new branch. If a sample hits missing code
-or a missing page, the builder keeps the reads up to that point. It neither
-traces the rest on x86 nor counts the sample as a verified route.
+or a missing page, the builder keeps the reads up to that point.
+
+The builder then targets up to 16 distinct addresses that stopped those
+samples. It ranks them by how many samples they blocked, breaking ties by
+the earliest failed frame. For each address it resumes one run on x86 for
+up to 24 frames. It skips unsupported runs and keeps the expanded module
+only if the stripped build matches both the required survey and the new
+x86 frames. Those short checks do not count as verified full routes.
 
 The builder retains the initial bytes the runs read and compares the
 stripped module with the full-page survey. Some instructions update just

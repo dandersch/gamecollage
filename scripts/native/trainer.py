@@ -1,5 +1,4 @@
 """Local authoring server. Its only input is a bounded sequence of buttons."""
-from copy import copy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import secrets
@@ -47,8 +46,7 @@ def serve(port, out, trace, references, check, expand):
             raise ValueError('Trace terminated before the requested input')
         # Decode into new dictionaries. A compiler failure or a different
         # outcome on a previously verified route must not poison the union.
-        candidate = copy(trace)
-        candidate.pages, candidate.reads, candidate.sizes = trace.pages.copy(), trace.reads.copy(), trace.sizes.copy()
+        candidate = trace.fork()
         candidate.merge(pages, reads, sizes)
         binary = out / 'candidate.wasm'
         candidate.lift(binary)
