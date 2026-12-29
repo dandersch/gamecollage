@@ -123,6 +123,24 @@ class CodeSliceTest(unittest.TestCase):
             ''', timeout=10)
             self.assertEqual(result.split(), ['131073', '131090', '131094'])
 
+    def test_branch_practice_explores_other_histories_within_budget(self):
+        from survey import branch_routes
+        # Every comparison favors the first route. The last route is too
+        # short to supply the prefix of any full-length alternative.
+        samples = [[key]*240 for key in (1, 2, 4, 8, 16, 32)] + [[64]*80]
+        approaches = {i: ((i, 0, 144+i), 128, 6) for i in range(96)}
+        directed, exploration = branch_routes(samples, approaches)
+        prefix = 240 - 132
+        histories = [keys[:prefix] for keys in samples]
+        self.assertEqual(len(directed), 96)
+        self.assertTrue(all(keys[:prefix] == histories[0] for keys in directed))
+        self.assertEqual(len(exploration), 48)
+        self.assertTrue(any(keys[:prefix] != histories[0] for keys in exploration))
+        self.assertTrue(all(keys[:prefix] in histories for keys in exploration))
+        variants = directed + exploration
+        self.assertEqual(len(set(map(tuple, variants))), len(variants))
+        self.assertTrue(all(len(keys) == 240 and keys not in samples for keys in variants))
+
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
     def test_wasm_survey_finds_untrained_reads_without_shipping_whole_pages(self):
         from concurrent.futures import ThreadPoolExecutor

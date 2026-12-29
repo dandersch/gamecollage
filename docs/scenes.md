@@ -487,17 +487,25 @@ keeps the input and frame that came closest to the decision boundary.
 It measures the difference between compared numbers or counts the bits
 set by a mask test. It compares distances within each jump, skips common
 decisions whose distance never changes, and also tries rarely reached
-decisions without a measurable distance. It tries up to 96 variations
-of the controls around those frames. It never forces the jump.
+decisions without a measurable distance. It never forces the jump.
+
+The builder tries up to 96 control variations around those frames.
+Several jumps can favor the same stretch of play, so it also tries up to
+48 variations starting from randomly chosen samples. Each matches the
+length of a directed variation. The builder changes the controls and
+their hold times only within the last 132 frames. A fixed seed makes
+the choices repeatable.
 
 All practice rounds share a budget of 16 distinct addresses that stopped
-play. The builder keeps the original samples first, then fills unused
-slots from the variations. Within each group it prefers addresses that
-blocked more runs, breaking ties by the earliest failed frame.
-For each address it resumes one run on x86 for
-up to 24 frames. It skips unsupported runs and keeps the expanded module
-only if the stripped build matches both the required survey and the new
-x86 frames. Those short checks do not count as verified full routes.
+play. The builder keeps the original samples first, then the directed
+variations. Random variations can only fill unused slots. This keeps a
+random run from displacing the input that reached a rare branch.
+Within each group the builder prefers addresses that blocked more runs,
+breaking ties by the earliest failed frame. For each address it resumes
+one run on x86 for up to 24 frames. It skips unsupported runs and keeps
+the expanded module only if the stripped build matches both the required
+survey and the new x86 frames. Those short checks do not count as
+verified full routes.
 
 The builder retains the initial bytes the runs read and compares the
 stripped module with the full-page survey. Some instructions update just

@@ -107,8 +107,26 @@ def branch_routes(samples, approaches):
                 seen.add(tuple(branch))
                 variants.append(branch)
                 if len(variants) == 96:
-                    return variants
-    return variants
+                    break
+        if len(variants) == 96:
+            break
+
+    # Several comparisons can favor the same input history. Try other
+    # histories over similar time spans without dropping any near misses.
+    rng = random.Random(613728)
+    exploration = []
+    for route in variants[-48:]:
+        end = len(route)
+        eligible = [keys for keys in samples if len(keys) >= end]
+        for _ in range(4):
+            keys = rng.choice(eligible)
+            at = rng.randrange(max(0, end-132), end)  # 36 frames before, 96 after
+            branch = vary_holds(rng, words, keys, at, end)
+            if branch != keys[:end] and tuple(branch) not in seen:
+                seen.add(tuple(branch))
+                exploration.append(branch)
+                break
+    return variants, exploration
 
 
 def verify_empty_slots(trace, tables, ranges):
@@ -180,7 +198,7 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(
         with ThreadPoolExecutor(count) as pool:
             results = list(pool.map(run, range(count)))
             missing = [case for r in results for case in r['missing']]
-            targets, extra = [], []
+            targets, extra, random_stops = [], [], []
             if surveying:
                 for i in range(count):
                     trace.collect_reads((root / str(i)).read_bytes())
@@ -207,10 +225,10 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(
                         trace.collect_reads((root / str(i)).read_bytes())
 
                     # All practice rounds share the same x86 repair budget.
-                    def practice(variants):
+                    def practice(variants, stops=extra):
                         jobs = [pool.submit(run, i, variants) for i in range(min(count, len(variants)))]
                         for i, job in enumerate(jobs):
-                            extra.extend(job.result()['missing'])
+                            stops.extend(job.result()['missing'])
                             trace.collect_reads((root / str(i)).read_bytes())
 
                     practice(data_routes(samples, discoveries))
@@ -218,14 +236,16 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(
                     if hints:
                         practice(field_routes(trace, samples, hints))
                     if approaches:
-                        practice(branch_routes(samples, approaches))
-            if frontier is not None and (missing or targets or extra):
+                        branches, exploration = branch_routes(samples, approaches)
+                        practice(branches)
+                        practice(exploration, random_stops)
+            if frontier is not None and (missing or targets or extra or random_stops):
                 # A trapping step may already have made writes. Replay just
                 # the known-good prefix, once per distinct missing address.
                 retry = {}
                 # Keep the original witnesses: a different route to the
                 # same address may read different data after the repair.
-                for batch in ([missing] if missing else [targets, extra]):
+                for batch in ([missing] if missing else [targets, extra, random_stops]):
                     hits = Counter(reason for reason, _, _ in batch) if not missing else Counter()
                     for reason, tick, keys in sorted(batch, key=lambda m: (-hits[m[0]], m[1])):
                         retry.setdefault(reason, (tick, keys))
