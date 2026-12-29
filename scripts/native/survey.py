@@ -32,6 +32,29 @@ def memory_routes(routes, demo):
     return samples
 
 
+def data_routes(samples, discoveries):
+    # Change a short hold before a frame that reached new data. Keep
+    # whole input words and the original timing of the following moves.
+    rng = random.Random(1931)
+    words = sorted({key for route in samples for key in route})
+    seen = set(map(tuple, samples))
+    variants = []
+    ranked = sorted(discoveries, key=lambda d: -d[2])
+    for lead in (12, 36, 6, 24):
+        for index, tick, _ in ranked:
+            keys = samples[index]
+            at = max(0, tick-lead)
+            end = min(tick+1, at+rng.randint(2, 12))
+            key = rng.choice(words)
+            branch = keys[:at] + [key]*(end-at) + keys[end:tick+25]
+            if branch != keys[:len(branch)] and tuple(branch) not in seen:
+                seen.add(tuple(branch))
+                variants.append(branch)
+                if len(variants) == 96:
+                    return variants
+    return variants
+
+
 def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(), frontier=None, verify=None,
           harvest=False):
     # Keep even the instrumented build away from the site directory. Only
@@ -48,12 +71,14 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(
                     image.write(trace.pages[addr])
         count = min(len(routes), workers)
 
-        def run(i, inputs=routes, save=False):
+        def run(i, inputs=routes, save=False, profile=False):
             command = ['node', check, wasm, 'probe', *setup]
             if surveying or save:
                 command.extend([root / 'image', root / str(i)])
             cases = inputs[i::count]
             batch = dict(routes=cases, demo=demo)
+            if profile:
+                batch['known'] = str(root / 'known')
             if save:
                 from sparse import SAVED, STACK
                 batch['save'] = dict(stack=STACK, registers=list(SAVED))
@@ -72,9 +97,23 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(
                     # Keep the reads even if an optional route later traps.
                     # Never count these samples in the required comparison.
                     samples = memory_routes(routes, demo)
-                    jobs = [pool.submit(run, i, samples) for i in range(min(count, len(samples)))]
+                    with (root / 'known').open('wb') as known:
+                        for addr in sorted(trace.pages):
+                            known.write(trace.reads.get(addr, 0).to_bytes(len(trace.pages[addr]), 'little'))
+                    discoveries = []
+                    jobs = [pool.submit(run, i, samples, profile=True) for i in range(min(count, len(samples)))]
                     for i, job in enumerate(jobs):
-                        targets.extend(job.result()['missing'])
+                        result = job.result()
+                        targets.extend(result['missing'])
+                        # Undo the worker stride in cases = inputs[i::count].
+                        discoveries.extend((j*count+i, tick, n) for j, tick, n in result['discoveries'])
+                        trace.collect_reads((root / str(i)).read_bytes())
+                    # These variants only extend data coverage. Leave the
+                    # bounded x86 repair budget for the original samples.
+                    variants = data_routes(samples, discoveries)
+                    jobs = [pool.submit(run, i, variants) for i in range(min(count, len(variants)))]
+                    for i, job in enumerate(jobs):
+                        job.result()
                         trace.collect_reads((root / str(i)).read_bytes())
             if frontier is not None and (missing or targets):
                 # A trapping step may already have made writes. Replay just

@@ -34,8 +34,9 @@ export function probe(module, start, finished, pages, mask) {
     if (reads) loads = new Uint32Array(memory.buffer, reads.value, used.length);
   }
   const batch = JSON.parse(readFileSync(0));
-  const {routes = batch, demo, save, verify} = batch;
-  const marks = [], prefixes = [];
+  const {routes = batch, demo, save, verify, known} = batch;
+  const marks = [], prefixes = [], discoveries = [];
+  if (known) new Uint8Array(used.buffer).set(readFileSync(known));
   // Walk a known-good run once. Fork a fresh guest (including the read
   // mask and parked worker) wherever the player's buttons diverge.
   const cases = routes.map((keys, index) => {
@@ -66,6 +67,9 @@ export function probe(module, start, finished, pages, mask) {
     const expected = verify?.[index];
     try {
       for (; i < keys.length; i++) {
+        // Index backwards so even a long recording can label the last
+        // 240 takeover frames. 255 marks reads in the common prefix.
+        if (known) advance.guest.stamp.value = Math.min(255, keys.length-i);
         const frame = advance(keys[i]);
         if (!frame.every(Number.isFinite)) throw Error(`Invalid pose at ${i}`);
         if (expected?.[i] && Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength).toString('base64') !== expected[i])
@@ -84,8 +88,25 @@ export function probe(module, start, finished, pages, mask) {
     if (save) {
       marks[index] = bookmark(advance.guest, initial, save);
       prefixes[index] = prefix;
+    } else if (known) {
+      // A stamp records the last frame that loaded this byte. Count a
+      // byte once per worker, then restore the ordinary 00/ff read mask.
+      const hits = new Uint32Array(256);
+      for (let j = 0; j < used.length; j++) {
+        const fresh = loads[j] & ~used[j];
+        if (!fresh) continue;
+        for (let shift = 0; shift < 32; shift += 8) {
+          const stamp = fresh >>> shift & 255;
+          if (!stamp) continue;
+          used[j] |= 255 << shift;
+          hits[stamp]++;
+        }
+      }
+      for (let age = 1; age < 255; age++) {
+        if (hits[age]) discoveries.push([index, keys.length-age, hits[age]]);
+      }
     } else if (initial) for (let j = 0; j < used.length; j++) used[j] |= loads[j];
   }
   if (initial && !save) writeFileSync(mask, used);
-  console.log(JSON.stringify({missing, steps, marks, prefixes, digest:digest.digest('hex')}));
+  console.log(JSON.stringify({missing, steps, marks, prefixes, discoveries, digest:digest.digest('hex')}));
 }

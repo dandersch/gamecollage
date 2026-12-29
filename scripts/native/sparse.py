@@ -456,10 +456,11 @@ class Trace:
             # reads, including split loads and those before a later trap.
             module.append(f'''(global (export "image") i32 (i32.const {start}))
               (global (export "reads") i32 (i32.const {start+space}))
+              (global $stamp (export "stamp") (mut i32) (i32.const 255))
               (func $read (param $p i64) (param $limit i32) (result i32) (local $at i32)
                 (local.set $at (call $ptr (local.get $p) (local.get $limit)))
                 (if (i32.ge_u (local.get $at) (i32.const {start})) (then
-                  (memory.fill (i32.add (local.get $at) (i32.const {space})) (i32.const 255)
+                  (memory.fill (i32.add (local.get $at) (i32.const {space})) (global.get $stamp)
                     (i32.sub (i32.const 4096) (local.get $limit)))))
                 (local.get $at))''')
         else:

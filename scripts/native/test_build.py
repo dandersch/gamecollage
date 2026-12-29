@@ -195,6 +195,20 @@ class CodeSliceTest(unittest.TestCase):
                     self.assertNotIn(b'private data', wasm.read_bytes())
             self.assertNotIn(table + 2*PAGE, trace.pages)
 
+            # This table is indexed by the history of the last eight
+            # buttons. Varying a hold should find a short tap followed by
+            # release, without making the unused half of each row valid.
+            pages[entry] = b'\x48\xb8' + struct.pack('<Q', table) + bytes.fromhex('01db 031f 8b04d8 8907 c3')
+            pages[table] = b''.join(struct.pack('<I', i+256) + b'hide' for i in range(256))
+            lookup = Trace(entry, 0, 0x1f80, trace.read_page)
+            list(lookup.train([bytes(4)]))
+            probe(check, [[0], [1]], trace=lookup, workers=1, demo=[0]*8, harvest=True)
+            lookup.lift(wasm)
+            self.assertNotIn(b'hide', wasm.read_bytes())
+            self.assertNotIn(b'stamp', wasm.read_bytes())
+            tap = [[1, 0]]
+            self.assertEqual(probe(check, tap, wasm=wasm), probe(check, tap, trace=lookup))
+
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
     def test_pose_relocation_requires_observed_zeros(self):
         from sparse import Trace

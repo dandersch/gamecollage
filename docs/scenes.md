@@ -455,8 +455,16 @@ already tested, varying how long each input lasts. This can reach different
 table entries without taking a new branch. If a sample hits missing code
 or a missing page, the builder keeps the reads up to that point.
 
-The builder then targets up to 16 distinct addresses that stopped those
-samples. It ranks them by how many samples they blocked, breaking ties by
+During those takeovers, each survey worker records which frame last read
+each newly observed byte. The builder picks frames with the most new bytes
+and tries up to 96 variations, changing a short stretch of input leading
+into each frame. For example, releasing a button earlier can change an
+index into a physics table. The timing is a hint, not proof of a dependency:
+only entries the runs actually read become available offline. The frame
+markers stay on the build machine.
+
+The builder then targets up to 16 distinct addresses that stopped the
+original samples. It ranks them by how many samples they blocked, breaking ties by
 the earliest failed frame. For each address it resumes one run on x86 for
 up to 24 frames. It skips unsupported runs and keeps the expanded module
 only if the stripped build matches both the required survey and the new
