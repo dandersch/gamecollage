@@ -440,14 +440,16 @@ class CodeSliceTest(unittest.TestCase):
     def test_partial_push_can_be_discarded_but_not_read_before_overwrite(self):
         from sparse import Trace
         # Replace AL, mask it, then push RAX. Read byte 0 or 1 of the
-        # alignment slot, optionally overwriting byte 0 first.
-        entry, table = 0x400000, 0x500000
-        code = b'\x48\xbe' + struct.pack('<Q', table) + bytes.fromhex(
+        # alignment slot, optionally overwriting byte 0 first. Switch RSP
+        # between the scratch stack and a mapped stack above 4 GiB.
+        entry, table, stack = 0x400000, 0x500000, 0x100500000
+        code = bytes.fromhex('4889e2 807f0900 740a 48bc') + struct.pack('<Q', stack+512)
+        code += b'\x48\xbe' + struct.pack('<Q', table) + bytes.fromhex(
             '8b0f b800560000 8a040e 24e0 50 807f0800 7404 c6042479 '
-            '8b4f04 0fb6040c 8907 4883c408 c3')
-        pages = {entry: code, table: b'\xb9\x6d'}
+            '8b4f04 0fb6040c 8907 4889d4 c3')
+        pages = {entry: code, table: b'\xb9\x6d', stack: b''}
         trace = Trace(entry, 0, 0x1f80, lambda a: pages[a].ljust(PAGE, b'\0'))
-        list(trace.train([struct.pack('<III', 0, 0, n) for n in (0, 1)]))
+        list(trace.train([struct.pack('<III', 0, 0, n) for n in (0, 257)]))
         with TemporaryDirectory() as tmp:
             wasm = Path(tmp) / 'step.wasm'
             trace.lift(wasm)
@@ -455,12 +457,14 @@ class CodeSliceTest(unittest.TestCase):
                 import assert from 'node:assert/strict';
                 import {readFileSync} from 'node:fs';
                 const mod = new WebAssembly.Module(readFileSync(process.argv[2]));
-                const g = new WebAssembly.Instance(mod, {host:{miss() {throw RangeError();}}}).exports;
-                const io = new Uint32Array(g.memory.buffer, g.io.value, 3);
-                io.set([1, 1, 0]); g.step(); assert.equal(io[0], 0x56);
-                io.set([0, 0, 0]); g.step(); assert.equal(io[0], 0xa0);
-                io.set([1, 0, 1]); g.step(); assert.equal(io[0], 0x79);
-                io.set([1, 0, 0]); assert.throws(g.step, RangeError);
+                for (const stack of [0, 256]) {
+                  const g = new WebAssembly.Instance(mod, {host:{miss() {throw RangeError();}}}).exports;
+                  const io = new Uint32Array(g.memory.buffer, g.io.value, 3);
+                  io.set([1, 1, stack]); g.step(); assert.equal(io[0], 0x56);
+                  io.set([0, 0, stack]); g.step(); assert.equal(io[0], 0xa0);
+                  io.set([1, 0, stack+1]); g.step(); assert.equal(io[0], 0x79);
+                  io.set([1, 0, stack]); assert.throws(g.step, RangeError);
+                }
             ''')
 
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')

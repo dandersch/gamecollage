@@ -466,9 +466,9 @@ The builder retains the initial bytes the runs read and compares the
 stripped module with the full-page survey. Some instructions update just
 one field in a byte. For example, after replacing the low five bits, the
 player can test bit four even if it never saw the original byte. The guest
-can also push that register onto its private stack for alignment and then
-discard it. In strict playback, testing an unknown bit or reading the whole
-byte still stops the run, including on the stack.
+can also push that register onto either thread's stack for alignment and
+then discard it. In strict playback, testing an unknown bit or reading the
+whole byte still stops the run, including on the stack.
 
 Separate controls compare observations with emulated x86 from the start
 of the cut and the chosen run with the desktop CPU. These checks do not

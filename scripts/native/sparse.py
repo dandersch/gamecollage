@@ -568,12 +568,13 @@ class Trace:
                 (select (i32.load offset=4 (local.get $s)) (i32.const 255)
                   (i32.eq (i32.load (local.get $s)) (local.get $at))))
               (func $spill (param $p i64) (param $u i32) (local $at i32) (local $s i32)
-                (if (i64.gt_u (i64.sub (local.get $p) (i64.const {STACK})) (i64.const {IO-STACK-8}))
-                  (then (call $miss (local.get $p)) unreachable))
-                (if (i32.ne (global.get $checked) (i32.const {STACK})) (then
-                  (memory.fill (i32.const {stack_bits}) (i32.const 255) (i32.const {(STOP-STACK)//8}))
-                  (global.set $checked (i32.const {STACK}))))
-                (local.set $at (i32.wrap_i64 (local.get $p)))
+                ;; A worker pushes into mapped pages with an existing bitmap.
+                (local.set $at (call $ptr (local.get $p) (i32.const 4088)))
+                (if (i32.lt_u (local.get $at) (i32.const {start})) (then
+                  (if (i32.gt_u (local.get $at) (i32.const {IO-8})) (then (call $miss (local.get $p)) unreachable))
+                  (if (i32.ne (global.get $checked) (i32.const {STACK})) (then
+                    (memory.fill (i32.const {stack_bits}) (i32.const 255) (i32.const {(STOP-STACK)//8}))
+                    (global.set $checked (i32.const {STACK}))))))
                 (local.set $s (call $bitmap (local.get $at)))
                 (i32.store8 (local.get $s) (i32.and (i32.load8_u (local.get $s))
                   (i32.rotl (i32.const -2) (i32.and (local.get $at) (i32.const 7)))))
