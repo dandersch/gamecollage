@@ -34,9 +34,9 @@ export function probe(module, start, finished, pages, mask) {
     if (reads) loads = new Uint32Array(memory.buffer, reads.value, used.length);
   }
   const batch = JSON.parse(readFileSync(0));
-  const {routes = batch, demo, save, verify, known} = batch;
+  const {routes = batch, demo, save, verify, known, widths} = batch;
   const marks = [], prefixes = [], discoveries = [];
-  const ranges = new Map();
+  const ranges = new Map(), hints = new Map();
   if (known) new Uint8Array(used.buffer).set(readFileSync(known));
   // Walk a known-good run once. Fork a fresh guest (including the read
   // mask and parked worker) wherever the player's buttons diverge.
@@ -81,15 +81,24 @@ export function probe(module, start, finished, pages, mask) {
           const count = Number(slots[j]);
           if (!count) continue;
           slots[j] = 0n;
-          const index = Number(slots[j+2]);
-          if (count > 16384 || index >= count) continue;
+          const slot = Number(slots[j+2]);
+          if (count > 16384 || slot >= count) continue;
           const base = String(slots[j+1]);
           const key = `${j}:${base}:${count}`;
           const range = ranges.get(key);
           if (range) {
-            range[3] = Math.min(range[3], index);
-            range[4] = Math.max(range[4], index);
-          } else if (ranges.size < 4096) ranges.set(key, [j/3, base, count, index, index]);
+            range[3] = Math.min(range[3], slot);
+            range[4] = Math.max(range[4], slot);
+          } else if (ranges.size < 4096) ranges.set(key, [j/3, base, count, slot, slot]);
+          // A changed hold may also reach a neighboring slot. Only use
+          // its address to schedule practice, never to supply its value.
+          if (widths && hints.size < 16384) {
+            for (const neighbor of [slot-1, slot+1]) {
+              if (neighbor < 0 || neighbor >= count) continue;
+              const addr = slots[j+1] + BigInt(widths[j/3]*neighbor);
+              if (!hints.has(addr)) hints.set(addr, [String(addr), index, i]);
+            }
+          }
         }
         if (expected?.[i] && Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength).toString('base64') !== expected[i])
           throw Error(`Resumed x86 disagrees with Wasm at frame ${i}`);
@@ -108,6 +117,16 @@ export function probe(module, start, finished, pages, mask) {
       marks[index] = bookmark(advance.guest, initial, save);
       prefixes[index] = prefix;
     } else if (known) {
+      // Address formation is not a read. Keep a route to each predicted
+      // field, separate from the actual read mask, even on a later trap.
+      if (advance.guest.hints) {
+        const entries = new BigUint64Array(memory.buffer, advance.guest.hints.value, 4096*2);
+        for (let j = 0; j < entries.length && hints.size < 16384; j += 2) {
+          const age = Number(entries[j+1]);
+          if (age && age < 255 && !hints.has(entries[j]))
+            hints.set(entries[j], [String(entries[j]), index, keys.length-age]);
+        }
+      }
       // A stamp records the last frame that loaded this byte. Count a
       // byte once per worker, then restore the ordinary 00/ff read mask.
       const hits = new Uint32Array(256);
@@ -127,5 +146,6 @@ export function probe(module, start, finished, pages, mask) {
     } else if (initial) for (let j = 0; j < used.length; j++) used[j] |= loads[j];
   }
   if (initial && !save) writeFileSync(mask, used);
-  console.log(JSON.stringify({missing, steps, marks, prefixes, discoveries, ranges:[...ranges.values()], digest:digest.digest('hex')}));
+  console.log(JSON.stringify({missing, steps, marks, prefixes, discoveries, ranges:[...ranges.values()],
+    hints:[...hints.values()], digest:digest.digest('hex')}));
 }

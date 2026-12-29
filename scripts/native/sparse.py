@@ -54,38 +54,101 @@ def low_register(reg):
         return Reg.full_register(reg)
 
 
-def indexed_loads(program):
-    # Follow the last definition of each address register within a block.
-    # A partial or implicit write also kills the previous definition.
+def address_sources(program):
+    # A register must have the same producer on every incoming path. Start
+    # with no facts, including at loop headers and indirect entry points.
+    parents = {entry: [] for entry in program.blocks}
+    roots = {program.entry}
+    operations = {}
     info = InstructionInfoFactory()
-    for block in program.blocks.values():
-        bounds, pointers = {}, {}
+    for entry, block in program.blocks.items():
+        ops = operations[entry] = []
         for pc in block:
             i = program.code[pc]
-            pointer = None
-            if i.op1_kind == OpKind.MEMORY and not i.memory_displacement and i.memory_segment not in (R.FS, R.GS):
-                if not i.memory_index:
-                    pointer = pointers.get(i.memory_base)
-                elif (i.memory_index in bounds and i.memory_base != i.memory_index
-                      and Reg.is_gpr64(i.memory_base)):
-                    pointer = bounds[i.memory_index], i
-                if (pointer and i.mnemonic in (Mnemonic.MOV, Mnemonic.MOVZX, Mnemonic.MOVSXD)
-                        and pointer[1].memory_index_scale == amd64.width(i, 1)):
-                    yield (*pointer, i)
-            for u in info.info(i).used_registers():
-                if Reg.is_gpr(u.register) and u.access not in (OpAccess.READ, OpAccess.COND_READ):
-                    bounds.pop(Reg.full_register(u.register), None)
-                    pointers.pop(Reg.full_register(u.register), None)
-            # x & (n-1) is below n. The high half of unsigned x*n
-            # is also below n, even when the low half overflows.
-            if i.op0_kind != OpKind.REGISTER or Reg.size(i.op0_register) < 4:
+            writes = [Reg.full_register(u.register) for u in info.info(i).used_registers()
+                      if Reg.is_gpr(u.register) and u.access not in (OpAccess.READ, OpAccess.COND_READ)]
+            if writes or i.op1_kind == OpKind.MEMORY:
+                ops.append((i, writes))
+        # A call target may have other callers. Only propagate to the
+        # return site, and only through System V nonvolatile registers.
+        call = i.flow_control in (Flow.CALL, Flow.INDIRECT_CALL)
+        if i.flow_control == Flow.CALL:
+            roots.add(i.near_branch_target)
+        if i.mnemonic == Mnemonic.SYSCALL:
+            roots.add(i.next_ip)
+        for target in ([i.next_ip] if call else program.edges[entry]):
+            if target in parents:
+                parents[target].append(entry)
+    for root in roots:
+        parents[root] = []
+
+    outputs, sources = {}, {}
+    pending = program.blocks
+    while pending:
+        changed = set()
+        for entry in pending:
+            pred = parents[entry]
+            live = outputs.get(pred[0], {}).copy() if pred else {}
+            for other in pred[1:]:
+                live = {r: pc for r, pc in live.items() if outputs.get(other, {}).get(r) == pc}
+            for i, writes in operations[entry]:
+                if i.op1_kind == OpKind.MEMORY:
+                    sources[i.ip] = entry, live.get(i.memory_index or i.memory_base)
+                src = live.get(Reg.full_register(i.op1_register)) if Reg.is_gpr(i.op1_register) else None
+                for r in writes:  # includes partial and implicit writes
+                    live.pop(r, None)
+                dst = i.op0_register
+                if i.mnemonic == Mnemonic.MOV and src is not None:
+                    # A 32-bit move is lossless only for a 32-bit result.
+                    if Reg.is_gpr64(dst) or (Reg.is_gpr32(dst) and amd64.width(program.code[src], 0) == 4):
+                        live[Reg.full_register(dst)] = src
+                elif i.mnemonic == Mnemonic.LEA and Reg.is_gpr64(dst):
+                    live[dst] = i.ip
+                elif (i.mnemonic == Mnemonic.AND and Reg.is_gpr(dst) and Reg.size(dst) >= 4
+                      and i.op1_kind != OpKind.MEMORY):
+                    live[Reg.full_register(dst)] = i.ip
+                elif i.mnemonic in (Mnemonic.MUL, Mnemonic.DIV) and amd64.width(i, 0) >= 4:
+                    live[R.RDX] = i.ip
+            last = program.code[program.blocks[entry][-1]]
+            if last.flow_control in (Flow.CALL, Flow.INDIRECT_CALL):
+                live = {r: pc for r, pc in live.items() if r in (R.RBX, R.RBP, R.R12, R.R13, R.R14, R.R15)}
+            if live != outputs.get(entry, {}):
+                outputs[entry] = live
+                changed.update(target for target in program.edges[entry] if target in operations)
+        pending = sorted(changed)
+    return sources
+
+
+def indexed_loads(program):
+    sources = address_sources(program)
+    for pc, (entry, origin) in sources.items():
+        load = program.code[pc]
+        if load.mnemonic not in (Mnemonic.MOV, Mnemonic.MOVZX, Mnemonic.MOVSXD) or load.memory_segment in (R.FS, R.GS):
+            continue
+        address = load
+        if not load.memory_index:
+            address = program.code.get(origin)
+            if not address or address.mnemonic != Mnemonic.LEA:
                 continue
-            if i.mnemonic == Mnemonic.AND and i.op1_kind != OpKind.MEMORY:
-                bounds[Reg.full_register(i.op0_register)] = i
-            elif i.mnemonic == Mnemonic.MUL:
-                bounds[R.RDX] = i
-            elif pointer and i.mnemonic == Mnemonic.LEA and Reg.is_gpr64(i.op0_register):
-                pointers[i.op0_register] = pointer
+        if (address.memory_displacement or not address.memory_index
+                or address.memory_base == address.memory_index or not Reg.is_gpr64(address.memory_base)):
+            continue
+        block, producer = sources[address.ip]
+        source = program.code.get(producer)
+        if not source:
+            continue
+        width = amd64.width(load, 1)
+        scale = address.memory_index_scale
+        # A mask, high half of unsigned x*n or remainder of x/n bounds the index.
+        if (source.mnemonic in (Mnemonic.AND, Mnemonic.MUL, Mnemonic.DIV)
+                and not load.memory_displacement and scale == width):
+            yield source, address, load
+        # lea i,[j+j*k]; lea p,[base+i*s] selects a record, not a
+        # bounded array. Its conditional fields are hints, never reads.
+        elif (source.mnemonic == Mnemonic.LEA and source.memory_base == source.memory_index
+              and not source.memory_displacement and block != entry
+              and 0 < load.memory_displacement <= (1 + source.memory_index_scale)*scale - width):
+            yield source, address, load
 
 
 def field_loads(code):
@@ -457,11 +520,15 @@ class Trace:
         # An unaligned 16-byte load fits in a 32-bit window of the validity
         # bitmap. Pad the last window even when it ends on a Wasm page.
         size = start + space + (space if survey else (space + STOP - STACK)//8 + 3)
-        before = {}
+        before, profile = {}, []
         if survey and tables is not None:
             # Sample the last lookup at each load PC per completed step.
-            # Capture operands before MUL/AND or LEA overwrites them.
+            # Capture operands before arithmetic or LEA overwrites them.
+            fields = set()
             for source, address, load in indexed_loads(self):
+                if source.mnemonic == Mnemonic.LEA:
+                    fields.add((address.ip, load.memory_displacement))
+                    continue
                 slot = size + 24*len(tables)
                 tables.append((load.ip, address.memory_index_scale, source.mnemonic == Mnemonic.AND))
                 if source.mnemonic == Mnemonic.AND:
@@ -471,17 +538,42 @@ class Trace:
                         mask = f'(select {mask} {amd64.reg(source.op0_register)} {low})'
                     bound = f'(i64.add {mask} (i64.const 1))'
                 else:
-                    bound = amd64.reg(source.op0_register)
-                before.setdefault(source.ip, []).append(f'(i64.store (i32.const {slot}) {bound})')
-                before.setdefault(address.ip, []).append(f'''(i64.store (i32.const {slot+8}) {amd64.reg(address.memory_base)})
-                    (i64.store (i32.const {slot+16}) {amd64.reg(address.memory_index)})''')
+                    bound = amd64.operand(self, source, 0)
+                # A branch may skip the load. Publish only at the consumer,
+                # and discard a saved LEA if a nested call replaced it.
+                profile.append(f'(global $bound{slot} (mut i64) (i64.const 0))')
+                before.setdefault(source.ip, []).append(f'(global.set $bound{slot} {bound})')
+                base, index = amd64.reg(address.memory_base), amd64.reg(address.memory_index)
+                if address is not load:
+                    profile.append(f'(global $base{slot} (mut i64) (i64.const 0)) (global $index{slot} (mut i64) (i64.const 0))')
+                    before.setdefault(address.ip, []).append(f'(global.set $base{slot} {base}) (global.set $index{slot} {index})')
+                    base, index = f'(global.get $base{slot})', f'(global.get $index{slot})'
+                sample = f'''(i64.store (i32.const {slot}) (global.get $bound{slot}))
+                    (i64.store (i32.const {slot+8}) {base})
+                    (i64.store (i32.const {slot+16}) {index})'''
+                if address is not load:
+                    expected = f'(i64.add {base} (i64.mul {index} (i64.const {address.memory_index_scale})))'
+                    sample = f'(if (i64.eq {expected} {amd64.address(self, load)}) (then {sample}))'
+                before.setdefault(load.ip, []).append(sample)
             size += 24*len(tables)
+            profile.append(f'(global (export "lookups") i32 (i32.const {len(tables)}))')
+            for pc, displacement in sorted(fields):
+                ptr = amd64.address(self, self.code[pc])
+                before.setdefault(pc, []).append(f'(call $hint (i64.add {ptr} (i64.const {displacement})))')
+            if fields:
+                # A collision only costs an input probe. Never dereference
+                # a predicted field or put it in the read bitmap.
+                profile.append(f'''(global (export "hints") i32 (i32.const {size}))
+                  (func $hint (param $p i64) (local $at i32)
+                    (local.set $at (i32.add (i32.const {size}) (i32.and (i32.const 65520)
+                      (i32.shr_u (i32.mul (i32.wrap_i64 (local.get $p)) (i32.const 2654435761)) (i32.const 16)))))
+                    (i64.store (local.get $at) (local.get $p))
+                    (i32.store offset=8 (local.get $at) (global.get $stamp)))''')
+                size += 4096*16
         module = ['(module (type $block (func))',
                   '(import "host" "miss" (func $miss (param i64)))',
                   f'(memory (export "memory") {(size + 65535)//65536})',
-                  f'(table {len(self.blocks)} funcref)']
-        if before:
-            module.append(f'(global (export "lookups") i32 (i32.const {len(tables)}))')
+                  f'(table {len(self.blocks)} funcref)', *profile]
         for name, keys, values in [('code', self.blocks, range(len(self.blocks))),
                                    ('page', pages, range(start, start + PAGE*len(pages), PAGE))]:
             bits = len(keys).bit_length() + 1

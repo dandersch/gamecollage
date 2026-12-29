@@ -209,23 +209,46 @@ class CodeSliceTest(unittest.TestCase):
             tap = [[1, 0]]
             self.assertEqual(probe(check, tap, wasm=wasm), probe(check, tap, trace=lookup))
 
-            # Only slots 0, 1 and 6 are visited. Index 2 is provably
+            # Only slots 0, 1 and 6 are selected. Index 2 is provably
             # empty, 3 holds private data and 7 lies outside the samples.
-            # MUL writes the high half into EDX; LEA then reuses RDX.
-            pages[table] = bytes(12) + b'seal'
+            # MUL writes the high half into EDX, DIV the remainder.
+            pages[table] = bytes(12) + b'seal' + bytes(16) + struct.pack('<I', 8)
             for code, shift, bounded in [
                     ('8b0f 83e107 8b048e', 0, True),
                     ('8b07 b908000000 f7e1 488d1496 8b02', 29, True),
+                    ('8b07 31d2 f77620 89d1 eb00 8b048e', 0, True),
+                    # The masked index crosses a jump. Only RBX survives
+                    # the helper by contract, even when it just returns.
+                    ('8b0f 83e107 eb00 488d1c8e e802000000 eb01 c3 4889da 8b02', 0, True),
+                    ('8b0f 83e107 eb00 488d148e e802000000 eb01 c3 8b02', 0, False),
+                    ('8b0f 83e107 7402 8a0f 8b048e', 0, False),  # one incoming edge clobbers CL
+                    ('8b0f 83e107 83f906 7403 8b048e', 0, False),  # slot 6 never loaded
                     ('8b0f 83e107 8a0f 8b048e', 0, False)]:  # CL clobbers the masked index
                 pages[entry] = b'\x48\xbe' + struct.pack('<Q', table) + bytes.fromhex(code + ' 8907 c3')
                 lookup = Trace(entry, 0, 0x1f80, trace.read_page)
-                list(lookup.train([bytes(4)]))
-                probe(check, [[1 << shift], [6 << shift]], trace=lookup, workers=1, demo=[0]*4, harvest=True)
+                list(lookup.train([struct.pack('<I', n << shift) for n in (0, 1, 6)]))
+                report = probe(check, [[1 << shift], [6 << shift]], trace=lookup, workers=1, demo=[0]*4, harvest=True)
+                self.assertFalse(report[2], code)
                 lookup.lift(wasm)
                 self.assertNotIn(b'seal', wasm.read_bytes())
                 cases = [[n << shift] for n in (2, 3, 7)]
                 misses = probe(check, cases, wasm=wasm)[2]
                 self.assertEqual([keys for _, _, keys in misses], cases[1:] if bounded else cases, code)
+
+            # The previous button selects a 36-byte record. A helper call
+            # and a release check separate its LEA from the final field.
+            # Only a press followed by release actually reads record 1.
+            pages[table] = bytes(32) + b'zero' + b'hide'*8 + b'goal' + bytes(32) + b'seal'
+            pages[entry] = b'\x48\xbe' + struct.pack('<Q', table) + bytes.fromhex(
+                '488d04db 488d2c86 8b1f e802000000 eb01 c3 31c0 85db 7503 8b4520 8907 c3')
+            records = Trace(entry, 0, 0x1f80, trace.read_page)
+            list(records.train([bytes(4), struct.pack('<I', 1)]))
+            probe(check, [[0], [1]], trace=records, workers=1, demo=[0]*4, harvest=True)
+            records.lift(wasm)
+            self.assertNotIn(b'hide', wasm.read_bytes())
+            self.assertNotIn(b'hints', wasm.read_bytes())
+            self.assertEqual(probe(check, tap, wasm=wasm), probe(check, tap, trace=records))
+            self.assertEqual(probe(check, [[2, 0]], wasm=wasm)[2], [[str(table+104), 1, [2, 0]]])
 
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
     def test_pose_relocation_requires_observed_zeros(self):

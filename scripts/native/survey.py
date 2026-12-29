@@ -10,6 +10,13 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 
+def vary_holds(rng, words, keys, at, end):
+    branch = keys[:at]
+    while len(branch) < end:
+        branch.extend([rng.choice(words)] * rng.randint(4, 45))
+    return branch[:end]
+
+
 def memory_routes(routes, demo):
     # Recombine whole control words, including any packed aim or action
     # bits. Varying the hold time can change a table index without ever
@@ -21,38 +28,50 @@ def memory_routes(routes, demo):
     samples = []
     for i in range(192):
         at = 0 if i % 3 == 0 else rng.randrange(len(demo))
-        keys = demo[:at]
-        end = min(len(demo), at + 240)
-        while len(keys) < end:
-            keys.extend([rng.choice(words)] * rng.randint(4, 45))
-        route = tuple(keys[:end])
+        route = tuple(vary_holds(rng, words, demo, at, min(len(demo), at+240)))
         if route not in seen:
             seen.add(route)
             samples.append(list(route))
     return samples
 
 
-def data_routes(samples, discoveries):
-    # Change a short hold before a frame that reached new data. Keep
-    # whole input words and the original timing of the following moves.
-    rng = random.Random(1931)
+def data_routes(samples, discoveries, *, fields=False):
+    # Perturb a short hold to revisit a known read. For a skipped field,
+    # give the simulation longer to take a different path through the data.
+    rng = random.Random(8191 if fields else 1931)
     words = sorted({key for route in samples for key in route})
     seen = set(map(tuple, samples))
     variants = []
     ranked = sorted(discoveries, key=lambda d: -d[2])
-    for lead in (12, 36, 6, 24):
+    for lead in ((3, 12, 1, 24) if fields else (12, 36, 6, 24)):
         for index, tick, _ in ranked:
             keys = samples[index]
             at = max(0, tick-lead)
-            end = min(tick+1, at+rng.randint(2, 12))
-            key = rng.choice(words)
-            branch = keys[:at] + [key]*(end-at) + keys[end:tick+25]
+            if fields:
+                branch = vary_holds(rng, words, keys, at, min(len(keys), tick+96))
+            else:
+                end = min(tick+1, at+rng.randint(2, 12))
+                key = rng.choice(words)
+                branch = keys[:at] + [key]*(end-at) + keys[end:tick+25]
             if branch != keys[:len(branch)] and tuple(branch) not in seen:
                 seen.add(tuple(branch))
                 variants.append(branch)
                 if len(variants) == 96:
                     return variants
     return variants
+
+
+def field_routes(trace, samples, hints):
+    from lift import PAGE
+
+    # A conditional load may have been skipped on one route but reached on
+    # another. Only perturb inputs near fields still missing after practice.
+    gaps = Counter()
+    for address, index, tick in hints:
+        page = address & -PAGE
+        if page in trace.pages and not (trace.reads.get(page, 0) & (255 << (8*(address-page)))):
+            gaps[index, tick] += 1
+    return data_routes(samples, [(i, tick, n) for (i, tick), n in gaps.items()], fields=True)
 
 
 def verify_empty_slots(trace, tables, ranges):
@@ -113,6 +132,7 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(
             batch = dict(routes=cases, demo=demo)
             if profile:
                 batch['known'] = str(root / 'known')
+                batch['widths'] = [width for _, width, _ in tables]
             if save:
                 from sparse import SAVED, STACK
                 batch['save'] = dict(stack=STACK, registers=list(SAVED))
@@ -134,7 +154,7 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(
                     with (root / 'known').open('wb') as known:
                         for addr in sorted(trace.pages):
                             known.write(trace.reads.get(addr, 0).to_bytes(len(trace.pages[addr]), 'little'))
-                    discoveries, ranges = [], []
+                    discoveries, ranges, hints = [], [], []
                     jobs = [pool.submit(run, i, samples, profile=True) for i in range(min(count, len(samples)))]
                     for i, job in enumerate(jobs):
                         result = job.result()
@@ -142,15 +162,20 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(
                         ranges.extend(result['ranges'])
                         # Undo the worker stride in cases = inputs[i::count].
                         discoveries.extend((j*count+i, tick, n) for j, tick, n in result['discoveries'])
+                        hints.extend((int(addr), j*count+i, tick) for addr, j, tick in result['hints'])
                         trace.collect_reads((root / str(i)).read_bytes())
                     # These variants only extend data coverage. Leave the
                     # bounded x86 repair budget for the original samples.
-                    variants = data_routes(samples, discoveries)
-                    jobs = [pool.submit(run, i, variants) for i in range(min(count, len(variants)))]
-                    for i, job in enumerate(jobs):
-                        job.result()
-                        trace.collect_reads((root / str(i)).read_bytes())
+                    def practice(variants):
+                        jobs = [pool.submit(run, i, variants) for i in range(min(count, len(variants)))]
+                        for i, job in enumerate(jobs):
+                            job.result()
+                            trace.collect_reads((root / str(i)).read_bytes())
+
+                    practice(data_routes(samples, discoveries))
                     verify_empty_slots(trace, tables, ranges)
+                    if hints:
+                        practice(field_routes(trace, samples, hints))
             if frontier is not None and (missing or targets):
                 # A trapping step may already have made writes. Replay just
                 # the known-good prefix, once per distinct missing address.

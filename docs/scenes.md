@@ -461,15 +461,26 @@ and tries up to 96 variations, changing a short stretch of input leading
 into each frame. For example, releasing a button earlier can change an
 index into a physics table. The frame markers stay on the build machine.
 
-The compiler also follows x86 register writes inside each basic block.
-It recognizes an index bounded by a low-bit mask or the high half of an
-unsigned multiply, even if `lea` computes the address before the load.
+The compiler follows x86 address calculations across branches and register
+copies. At a join it keeps only definitions shared by all known incoming
+paths. Across a call it follows only registers the System V convention
+requires the callee to preserve. It recognizes indices bounded by a low-bit
+mask, the high half of an unsigned multiply or an unsigned remainder.
+
 The private survey samples the last lookup per instruction per completed
-step. It groups indices only when the instruction, table base and bound
-agree. Between two observed indices, the builder checks entire aligned
-slots against the original checkpoint. It marks a slot valid only if every
-byte is zero. This adds no new nonzero data. Missing pages, nonzero gaps
-and slots outside the sampled range still require actual reads.
+step, at the load itself. It groups indices only when the instruction,
+table base and bound agree. Between two observed indices, the builder
+checks entire aligned slots against the original checkpoint. It marks a
+slot valid only if every byte is zero. Missing pages, nonzero gaps and
+slots outside the sampled range still require actual reads.
+
+The compiler also recognizes pairs of `lea` instructions that select a
+record by index. For example, a collision query may compute a tree node's
+address, call a helper and skip the node's child fields. The survey records
+when it computed those addresses, as well as slots next to table lookups.
+For addresses still unread on captured pages, the builder tries up to 96
+more input variations starting just before those frames. A predicted address
+alone never makes a byte readable. The profiler stays out of the player.
 
 The builder then targets up to 16 distinct addresses that stopped the
 original samples. It ranks them by how many samples they blocked, breaking
