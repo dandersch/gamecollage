@@ -36,7 +36,7 @@ export function probe(module, start, finished, pages, mask) {
   const batch = JSON.parse(readFileSync(0));
   const {routes = batch, demo, save, verify, known, widths} = batch;
   const marks = [], prefixes = [], discoveries = [];
-  const ranges = new Map(), hints = new Map();
+  const ranges = new Map(), hints = new Map(), branches = new Map();
   if (known) new Uint8Array(used.buffer).set(readFileSync(known));
   // Walk a known-good run once. Fork a fresh guest (including the read
   // mask and parked worker) wherever the player's buttons diverge.
@@ -117,6 +117,27 @@ export function probe(module, start, finished, pages, mask) {
       marks[index] = bookmark(advance.guest, initial, save);
       prefixes[index] = prefix;
     } else if (known) {
+      // A loop may pass the same predicate thousands of times. Report
+      // one witness per site and worker, not a log of every comparison.
+      if (advance.guest.branches) {
+        const {branches: at, branchCount} = advance.guest;
+        const entries = new Float32Array(memory.buffer, at.value, branchCount.value*2);
+        for (let j = 0; j < entries.length; j += 2) {
+          const gap = entries[j], age = entries[j+1];
+          if (!age || !Number.isFinite(gap)) continue;
+          const best = branches.get(j);
+          if (!best) branches.set(j, [j, gap, gap, 1, index, keys.length-age]);
+          else {
+            best[2] = Math.max(best[2], gap);
+            best[3]++;
+            if (gap < best[1]) {
+              best[1] = gap;
+              best[4] = index;
+              best[5] = keys.length-age;
+            }
+          }
+        }
+      }
       // Address formation is not a read. Keep a route to each predicted
       // field, separate from the actual read mask, even on a later trap.
       if (advance.guest.hints) {
@@ -147,5 +168,5 @@ export function probe(module, start, finished, pages, mask) {
   }
   if (initial && !save) writeFileSync(mask, used);
   console.log(JSON.stringify({missing, steps, marks, prefixes, discoveries, ranges:[...ranges.values()],
-    hints:[...hints.values()], digest:digest.digest('hex')}));
+    hints:[...hints.values()], branches:[...branches.values()], digest:digest.digest('hex')}));
 }

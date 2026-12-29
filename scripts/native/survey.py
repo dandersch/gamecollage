@@ -74,6 +74,43 @@ def field_routes(trace, samples, hints):
     return data_routes(samples, [(i, tick, n) for (i, tick), n in gaps.items()], fields=True)
 
 
+def branch_routes(samples, approaches):
+    # Compare distances only within one decision: a float threshold and
+    # the number of bits set in a mask don't have comparable units.
+    ranked = {}
+    for best, far, hits in approaches.values():
+        gap, index, tick = best
+        if gap == far and hits * 8 > len(samples):
+            continue  # Common and insensitive to the controls we tried.
+        score = (gap / far if gap < far else 1, hits)
+        point = index, tick
+        if point not in ranked or score < ranked[point]:
+            ranked[point] = score
+
+    rng = random.Random(3721)
+    words = sorted({key for route in samples for key in route})
+    seen = set(map(tuple, samples))
+    variants = []
+    points = sorted(ranked, key=ranked.get)
+    for lead in (3, 12, 0, 24, 1, 36):
+        for index, tick in points:
+            keys = samples[index]
+            at = max(0, tick-lead)
+            # Try both a brief change and a sustained new direction. Keep
+            # the prefix that reached the comparison, never edit its result.
+            end = min(len(keys), tick+96)
+            if lead <= 1:
+                branch = keys[:at] + [rng.choice(words)] + keys[at+1:end]
+            else:
+                branch = vary_holds(rng, words, keys, at, end)
+            if branch != keys[:end] and tuple(branch) not in seen:
+                seen.add(tuple(branch))
+                variants.append(branch)
+                if len(variants) == 96:
+                    return variants
+    return variants
+
+
 def verify_empty_slots(trace, tables, ranges):
     from lift import PAGE
 
@@ -143,7 +180,7 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(
         with ThreadPoolExecutor(count) as pool:
             results = list(pool.map(run, range(count)))
             missing = [case for r in results for case in r['missing']]
-            targets = []
+            targets, extra = [], []
             if surveying:
                 for i in range(count):
                     trace.collect_reads((root / str(i)).read_bytes())
@@ -154,7 +191,7 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(
                     with (root / 'known').open('wb') as known:
                         for addr in sorted(trace.pages):
                             known.write(trace.reads.get(addr, 0).to_bytes(len(trace.pages[addr]), 'little'))
-                    discoveries, ranges, hints = [], [], []
+                    discoveries, ranges, hints, approaches = [], [], [], {}
                     jobs = [pool.submit(run, i, samples, profile=True) for i in range(min(count, len(samples)))]
                     for i, job in enumerate(jobs):
                         result = job.result()
@@ -163,32 +200,38 @@ def probe(check, routes, *, trace=None, wasm=None, workers=6, demo=None, setup=(
                         # Undo the worker stride in cases = inputs[i::count].
                         discoveries.extend((j*count+i, tick, n) for j, tick, n in result['discoveries'])
                         hints.extend((int(addr), j*count+i, tick) for addr, j, tick in result['hints'])
+                        for site, gap, far, hits, j, tick in result['branches']:
+                            point = gap, j*count+i, tick
+                            best, high, total = approaches.get(site, (point, far, 0))
+                            approaches[site] = min(best, point), max(high, far), total+hits
                         trace.collect_reads((root / str(i)).read_bytes())
-                    # These variants only extend data coverage. Leave the
-                    # bounded x86 repair budget for the original samples.
+
+                    # All practice rounds share the same x86 repair budget.
                     def practice(variants):
                         jobs = [pool.submit(run, i, variants) for i in range(min(count, len(variants)))]
                         for i, job in enumerate(jobs):
-                            job.result()
+                            extra.extend(job.result()['missing'])
                             trace.collect_reads((root / str(i)).read_bytes())
 
                     practice(data_routes(samples, discoveries))
                     verify_empty_slots(trace, tables, ranges)
                     if hints:
                         practice(field_routes(trace, samples, hints))
-            if frontier is not None and (missing or targets):
+                    if approaches:
+                        practice(branch_routes(samples, approaches))
+            if frontier is not None and (missing or targets or extra):
                 # A trapping step may already have made writes. Replay just
                 # the known-good prefix, once per distinct missing address.
                 retry = {}
-                for reason, tick, keys in sorted(missing or targets, key=lambda m: m[1]):
-                    retry.setdefault(reason, (tick, keys))
-                if targets:
-                    # Prefer gaps that blocked multiple routes, breaking
-                    # ties by earliest hit. Never limit required repairs.
-                    hits = Counter(reason for reason, _, _ in targets)
-                    selected = [retry[r] for r in sorted(retry, key=hits.get, reverse=True)[:16]]
-                else:
-                    selected = list(retry.values())
+                # Keep the original witnesses: a different route to the
+                # same address may read different data after the repair.
+                for batch in ([missing] if missing else [targets, extra]):
+                    hits = Counter(reason for reason, _, _ in batch) if not missing else Counter()
+                    for reason, tick, keys in sorted(batch, key=lambda m: (-hits[m[0]], m[1])):
+                        retry.setdefault(reason, (tick, keys))
+                selected = list(retry.values())
+                if not missing:
+                    selected = selected[:16]
                 prefixes = [keys[:tick] for tick, keys in selected]
                 pages = sorted(trace.pages)
                 jobs = [pool.submit(run, i, prefixes, save=True) for i in range(min(count, len(prefixes)))]

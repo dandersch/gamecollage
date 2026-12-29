@@ -570,6 +570,47 @@ class Trace:
                     (i64.store (local.get $at) (local.get $p))
                     (i32.store offset=8 (local.get $at) (global.get $stamp)))''')
                 size += 4096*16
+            # Only score decisions with an uncompiled arm. Keep the best
+            # approach per route, outside both the image and the read mask.
+            start_branches = size
+            for entry, block in self.blocks.items():
+                jump = self.code[block[-1]]
+                if not jump.is_jcc_short_or_near or all(t in self.blocks for t in self.edges[entry]):
+                    continue
+                # Even without a comparable predicate, reaching a rare
+                # decision gives us a useful prefix to mutate.
+                gap = '(f32.const 0)'
+                prev = self.code[block[-2]] if len(block) > 1 else None
+                if prev and prev.mnemonic == Mnemonic.CMP:
+                    # The lowerer has already narrowed both CMP operands.
+                    # Subtract before converting so nearby pointers stay distinct.
+                    a, b = '(local.get $a)', '(local.get $b)'
+                    if jump.condition_code in (amd64.CC.L, amd64.CC.LE, amd64.CC.G, amd64.CC.GE):
+                        width = amd64.width(prev, 0)
+                        a, b = amd64.signed(width, a), amd64.signed(width, b)
+                    gap = f'(f32.convert_i64_s (i64.sub {a} {b}))'
+                elif prev and prev.mnemonic == Mnemonic.TEST:
+                    gap = '(f32.convert_i64_u (i64.popcnt (local.get $r)))'
+                elif prev and prev.mnemonic in (Mnemonic.COMISS, Mnemonic.UCOMISS, Mnemonic.COMISD, Mnemonic.UCOMISD):
+                    t = 'f32' if prev.mnemonic in (Mnemonic.COMISS, Mnemonic.UCOMISS) else 'f64'
+                    lanes = 'f32x4' if t == 'f32' else 'f64x2'
+                    x = f'({lanes}.extract_lane 0 {amd64.reg(prev.op0_register)})'
+                    y = amd64.scalar(prev, amd64.operand(self, prev, 1), t)
+                    gap = f'({t}.sub {x} {y})'
+                    if t == 'f64':
+                        gap = f'(f32.demote_f64 {gap})'
+                before.setdefault(jump.ip, []).append(f'(call $approach (i32.const {size}) (f32.abs {gap}))')
+                size += 8
+            if size > start_branches:
+                profile.append(f'''(global (export "branches") i32 (i32.const {start_branches}))
+                  (global (export "branchCount") i32 (i32.const {(size-start_branches)//8}))
+                  (func $approach (param $at i32) (param $gap f32)
+                    (if (i32.eq (global.get $stamp) (i32.const 255)) (then return))
+                    (if (f32.ne (local.get $gap) (local.get $gap)) (then return))
+                    (if (f32.gt (f32.load offset=4 (local.get $at)) (f32.const 0)) (then
+                      (if (f32.ge (local.get $gap) (f32.load (local.get $at))) (then return))))
+                    (f32.store (local.get $at) (local.get $gap))
+                    (f32.store offset=4 (local.get $at) (f32.convert_i32_u (global.get $stamp))))''')
         module = ['(module (type $block (func))',
                   '(import "host" "miss" (func $miss (param i64)))',
                   f'(memory (export "memory") {(size + 65535)//65536})',

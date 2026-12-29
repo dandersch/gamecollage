@@ -482,9 +482,19 @@ For addresses still unread on captured pages, the builder tries up to 96
 more input variations starting just before those frames. A predicted address
 alone never makes a byte readable. The profiler stays out of the player.
 
-The builder then targets up to 16 distinct addresses that stopped the
-original samples. It ranks them by how many samples they blocked, breaking
-ties by the earliest failed frame. For each address it resumes one run on x86 for
+For a conditional jump with an uncompiled destination, the survey also
+keeps the input and frame that came closest to the decision boundary.
+It measures the difference between compared numbers or counts the bits
+set by a mask test. It compares distances within each jump, skips common
+decisions whose distance never changes, and also tries rarely reached
+decisions without a measurable distance. It tries up to 96 variations
+of the controls around those frames. It never forces the jump.
+
+All practice rounds share a budget of 16 distinct addresses that stopped
+play. The builder keeps the original samples first, then fills unused
+slots from the variations. Within each group it prefers addresses that
+blocked more runs, breaking ties by the earliest failed frame.
+For each address it resumes one run on x86 for
 up to 24 frames. It skips unsupported runs and keeps the expanded module
 only if the stripped build matches both the required survey and the new
 x86 frames. Those short checks do not count as verified full routes.

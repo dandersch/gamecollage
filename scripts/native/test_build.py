@@ -126,6 +126,7 @@ class CodeSliceTest(unittest.TestCase):
     @unittest.skipUnless(find_spec('unicorn') and find_spec('iced_x86'), 'requires sparse x86-64 tools')
     def test_wasm_survey_finds_untrained_reads_without_shipping_whole_pages(self):
         from concurrent.futures import ThreadPoolExecutor
+        from hashlib import sha256
         from sparse import SAVED, Trace
         from survey import expand, probe
         # Accumulate inputs into a byte offset in EBX. The first new
@@ -193,7 +194,21 @@ class CodeSliceTest(unittest.TestCase):
                     self.assertEqual(bool(probe(check, [[9000]], wasm=wasm)[2]), mode != 'valid')
                     self.assertEqual(table + 2*PAGE in expanded.pages, mode == 'valid')
                     self.assertNotIn(b'private data', wasm.read_bytes())
-            self.assertNotIn(table + 2*PAGE, trace.pages)
+                self.assertNotIn(table + 2*PAGE, trace.pages)
+
+                # Shift each button into EBX. The four-frame samples can
+                # approach 0b110 by holding to 0b111, but never release
+                # early enough to reach the reward. No table reads to guide us.
+                pages[entry] = bytes.fromhex('01db 031f 83fb06 7506 c7072a000000 c3')
+                buttons = Trace(entry, 0, 0x1f80, trace.read_page, worker)
+                list(buttons.train([bytes(4)]))
+                release = [[1, 1, 0]]
+                buttons.lift(wasm)
+                self.assertEqual(probe(check, release, wasm=wasm)[2], [[str(entry+9), 2, release[0]]])
+                expand(check, buttons, [[0], [1]], [0]*4, submit, lambda k, f: f, wasm=wasm)
+                reward = sha256(struct.pack('<3I', 1, 1, 42)).hexdigest()
+                self.assertEqual(probe(check, release, wasm=wasm), (3, [reward], []))
+                self.assertNotIn(b'branches', wasm.read_bytes())
 
             # This table is indexed by the history of the last eight
             # buttons. Varying a hold should find a short tap followed by
