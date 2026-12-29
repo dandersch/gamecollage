@@ -58,7 +58,8 @@ def field_loads(code):
     # bits. Only defer a missing byte when a mask immediately follows.
     loads = {}
     for pc, i in code.items():
-        if i.mnemonic != Mnemonic.MOVZX or i.op1_kind != OpKind.MEMORY or amd64.width(i, 1) != 1:
+        if (i.mnemonic not in (Mnemonic.MOV, Mnemonic.MOVZX) or i.op1_kind != OpKind.MEMORY
+                or amd64.width(i, 1) != 1):
             continue
         mask = code.get(i.next_ip)
         if not mask or mask.mnemonic not in (Mnemonic.AND, Mnemonic.TEST) or mask.op1_kind != OpKind.IMMEDIATE8:
@@ -110,6 +111,12 @@ def field_checks(program, i, info, pending, load):
         elif (src == reg and i.mnemonic == Mnemonic.MOV and i.op0_kind == OpKind.MEMORY
               and amd64.width(i, 1) == 1 and reg not in (low_register(i.memory_base), low_register(i.memory_index))):
             replacement = f'(call $putfield {amd64.address(program, i)} {amd64.reg(i.op1_register)} (global.get {shadow}))'
+            continue
+        elif dst == reg and i.mnemonic == Mnemonic.PUSH:
+            # A push can reserve alignment space that is never read. Only
+            # the low byte of the register can carry an unknown field.
+            replacement = f'''(call $push {amd64.reg(i.op0_register)})
+                (if (global.get {shadow}) (then (call $spill (global.get $r4) (global.get {shadow}))))'''
             continue
         else:
             checks.append(f'(if (global.get {shadow}) (then (call $miss (i64.const {i.ip})) unreachable))')
@@ -407,7 +414,7 @@ class Trace:
         space = len(pages)*PAGE
         # An unaligned 16-byte load fits in a 32-bit window of the validity
         # bitmap. Pad the last window even when it ends on a Wasm page.
-        size = start + space + (space if survey else space//8 + 3)
+        size = start + space + (space if survey else (space + STOP - STACK)//8 + 3)
         module = ['(module (type $block (func))',
                   '(import "host" "miss" (func $miss (param i64)))',
                   f'(memory (export "memory") {(size + 65535)//65536})',
@@ -467,11 +474,16 @@ class Trace:
                 lanes = mask.to_bytes(PAGE, 'little')
                 bits = sum((int.from_bytes(lanes[i::8], 'little') & low) << i for i in range(8))
                 module.append(segment(valid + j * (PAGE//8), bits.to_bytes(PAGE//8, 'little')))
-            module.append(f'''(func $bitmap (param $at i32) (result i32)
-                (i32.add (i32.const {valid - start//8}) (i32.shr_u (local.get $at) (i32.const 3))))
+            # Leave the private stack on the fast path until a partial
+            # register spills. Its validity bits follow the image bitmap.
+            stack_bits = valid + space//8
+            module.append(f'''(global $checked (export "checked") (mut i32) (i32.const {start}))
+              (func $bitmap (param $at i32) (result i32)
+                (i32.add (select (i32.const {valid - start//8}) (i32.const {stack_bits - STACK//8})
+                  (i32.ge_u (local.get $at) (i32.const {start}))) (i32.shr_u (local.get $at) (i32.const 3))))
               (func $read (param $p i64) (param $limit i32) (result i32) (local $at i32) (local $bits i32)
                 (local.set $at (call $ptr (local.get $p) (local.get $limit)))
-                (if (i32.ge_u (local.get $at) (i32.const {start})) (then
+                (if (i32.ge_u (local.get $at) (global.get $checked)) (then
                   (local.set $bits (i32.shl
                     (i32.sub (i32.shl (i32.const 1) (i32.sub (i32.const 4096) (local.get $limit))) (i32.const 1))
                     (i32.and (local.get $at) (i32.const 7))))
@@ -479,7 +491,7 @@ class Trace:
                     (then (call $miss (local.get $p)) unreachable))))
                 (local.get $at))
               (func $mark (param $at i32) (param $bits i32) (local $word i32)
-                (if (i32.ge_u (local.get $at) (i32.const {start})) (then
+                (if (i32.ge_u (local.get $at) (global.get $checked)) (then
                   (local.set $word (call $bitmap (local.get $at)))
                   (i32.store (local.get $word) (i32.or (i32.load (local.get $word))
                     (i32.shl (local.get $bits) (i32.and (local.get $at) (i32.const 7))))))))''')
@@ -541,17 +553,30 @@ class Trace:
             module.append(f'''(func $slot (param $at i32) (result i32)
                 (i32.and (i32.shr_u (i32.mul (local.get $at) (i32.const 2654435761)) (i32.const 16)) (i32.const {STACK-8})))
               (func $unknown (param $at i32) (result i32) (local $s i32)
-                (if (i32.lt_u (local.get $at) (i32.const {start})) (then (return (i32.const 0))))
+                (if (i32.lt_u (local.get $at) (global.get $checked)) (then (return (i32.const 0))))
                 (if (i32.and (i32.load8_u (call $bitmap (local.get $at)))
                       (i32.shl (i32.const 1) (i32.and (local.get $at) (i32.const 7)))) (then (return (i32.const 0))))
                 (local.set $s (call $slot (local.get $at)))
                 (select (i32.load offset=4 (local.get $s)) (i32.const 255)
                   (i32.eq (i32.load (local.get $s)) (local.get $at))))
-              (func $putfield (param $p i64) (param $v i64) (param $u i32) (local $at i32) (local $s i32)
+              (func $spill (param $p i64) (param $u i32) (local $at i32) (local $s i32)
+                (if (i64.gt_u (i64.sub (local.get $p) (i64.const {STACK})) (i64.const {IO-STACK-8}))
+                  (then (call $miss (local.get $p)) unreachable))
+                (if (i32.ne (global.get $checked) (i32.const {STACK})) (then
+                  (memory.fill (i32.const {stack_bits}) (i32.const 255) (i32.const {(STOP-STACK)//8}))
+                  (global.set $checked (i32.const {STACK}))))
+                (local.set $at (i32.wrap_i64 (local.get $p)))
+                (local.set $s (call $bitmap (local.get $at)))
+                (i32.store8 (local.get $s) (i32.and (i32.load8_u (local.get $s))
+                  (i32.rotl (i32.const -2) (i32.and (local.get $at) (i32.const 7)))))
+                (call $remember (local.get $at) (local.get $u)))
+              (func $putfield (param $p i64) (param $v i64) (param $u i32) (local $at i32)
                 (local.set $at (call $ptr (local.get $p) (i32.const 4095)))
                 (if (i32.eqz (local.get $u)) (then (call $i64.store8 (local.get $at) (local.get $v)) (return)))
                 (if (i32.eqz (call $unknown (local.get $at))) (then (call $miss (local.get $p)) unreachable))
                 (i64.store8 (local.get $at) (local.get $v))
+                (call $remember (local.get $at) (local.get $u)))
+              (func $remember (param $at i32) (param $u i32) (local $s i32)
                 (local.set $s (call $slot (local.get $at)))
                 (i32.store (local.get $s) (local.get $at))
                 (i32.store offset=4 (local.get $s) (local.get $u)))''')
