@@ -268,7 +268,9 @@ export async function mount(data, save, restore) {
         $('#mark-out b').textContent = trim.to;
         $('#mark-in').disabled = state.tick >= trim.to;
         $('#mark-out').disabled = state.tick <= trim.from;
-        $('#export-clip').disabled = !!estimated(game) && !game.recording;
+        // In the recorder a single build spans both timelines. Only its
+        // progress handler can re-enable the button after a switch or scrub.
+        if (!game.compile) $('#export-clip').disabled = !!estimated(game) && !game.recording;
         $('#export-clip').textContent = estimated(game) ? 'Save inputs' : game.compile && slots.length > 1 ?
           (slots.every(s => s.game?.trim) ? 'Build both' : 'Trim next game') :
           `${game.compile ? 'Build' : 'Save'} ${((trim.to-trim.from)*state.dt).toFixed(2)} s`;

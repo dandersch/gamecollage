@@ -336,13 +336,50 @@ xvfb-run -a uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scri
 ```
 
 The [shared observer](../scripts/godot/world.gd) used by Racing and
-Platformer expects a playable main scene, 60 Hz physics, a perspective
-camera and exactly one character or rigid body. It discovers the actions
-bound to WASD, arrows, Space and Shift, plus first-person mouse movement.
-It reads meshes, GridMaps, basic materials, camera and object transforms,
-a numeric label and Ogg sounds. Dynamic poses and audio channels must fit
-in one 4 KiB observation. Menus, custom shaders, skinning, streaming and
-changing scene graphs can require a different observer or renderer.
+Platformer expects a playable main scene and a perspective camera. It
+accepts a single character or rigid body. With several bodies, exactly one
+must be an ancestor of the active camera. It discovers the actions bound
+to WASD, arrows, Space and Shift, plus first-person mouse movement. Each
+60 Hz input frame covers one or two physics steps (60 or 120 Hz).
+
+The mesh view reads meshes, GridMaps, basic materials, camera and object
+transforms, a numeric label and Ogg sounds. It reserves up to 16 extra
+poses for new copies of loose props. A copy must be a single-surface mesh
+directly under a non-player rigid body and share the opening mesh and
+material. All poses and audio channels must fit in one 4 KiB observation.
+Other new meshes and copies beyond that budget still interact in the
+simulation but won't appear. Menus, custom shaders, skinning and streaming
+can require a different observer or renderer.
+
+### Record two games without recipes
+
+For example, use the published [RigidBody Character 3D pack](https://godotengine.github.io/godot-demo-projects/3d/rigidbody_character/index.pck)
+and the `Ubuntu` directory from [Unity Minigames v1.0.0](https://github.com/PresidenteOG/unity-minigames/releases/tag/v1.0.0).
+These are the digests of the tested builds. The demo URL can change.
+Check both sources before trusting them and keep the result private.
+This example uses the Godot mesh view and captures Unity's OpenGL draws
+at export. Install `libgl-dev` and `libegl-dev` for the latter, or drop
+`--unity-graphics gpu` to keep the recorder's physics view.
+
+```sh
+xvfb-run -a uv run --with unicorn==2.1.4 --with iced-x86==1.21.0 python -Bu scripts/studio.py \
+  --source /games/index.pck --trust-pck 59b90368739ce06c6e0e3640e76a1067a00ce6ca5a04dd5ce6490da2b46405eb \
+  --source /games/Ubuntu --trust-unity bf874a128bab9294e7cea95940ce0d7cfabf9b4826a939d4b1f134cfb8ca7b60 \
+  --compile --unity-graphics gpu
+```
+
+Hold **D** to push the yellow cube, then pause with **P**. Trim from just
+before contact and choose **Save inputs**. Use **Trim next game** to roll
+right in Unity (titled *My project*), pause, trim and save its inputs too.
+Choose **Build both**, then **Download HTML**. Open the file offline and
+choose **Watch run**. Hold **D** and tap **Space** before contact to jump
+instead of pushing the cube. Press **F1** and try reversing with **A** in
+Unity. To compare both original runs with the recorder, pass the two saved
+JSON files in source order to the verifier with `agent-browser` installed:
+
+```sh
+node scripts/native/verify-take.mjs pair.html blocks.json corridor.json
+```
 
 ### Use the game's OpenGL draws
 
