@@ -82,6 +82,20 @@ def branches(game, demo, quick=False, *, action=True, moves=()):
         for key in buttons:
             checks.append(demo[:at] + [key] * span)
             checks.append(demo[:at] + [key] + demo[at+1:at+span])
+    if quick:
+        # Keep long opening holds even when cutting the takeover budget.
+        checks.extend([key] * min(300, ticks) for key in (1, 2, 4, 8) if key in buttons)
+    if game.startswith('unity-'):
+        # Contact can hit a different physics buffer one tick later. Sweep
+        # the first second, allowing a key-up between opposite directions.
+        opposite = {1: 2, 2: 1, 4: 8, 8: 4}
+        for at, key in enumerate(demo[:50], 1):
+            reverse = opposite.get(key & 15)
+            if reverse and at < ticks:
+                span = min(180, ticks-at)
+                checks.append(demo[:at] + [reverse] * span)
+                if not quick and span > 1:
+                    checks.append(demo[:at] + [0] + [reverse] * (span-1))
     rng = random.Random(135)
     # Even on identical code paths, different contacts can read different
     # elements of the simulation's data structures. Keep the short probes

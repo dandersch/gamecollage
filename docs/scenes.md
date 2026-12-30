@@ -120,11 +120,15 @@ require a fresh launch. Physics contacts can differ. The compiler refuses
 an export if the selected observations don't match the original take.
 
 Use `--quick` only to preview a recording. It tries fewer alternate
-inputs. For selections longer than 180 frames it also tests sustained
-changes of direction for up to 300 frames after takeover. A rebuild can
-play the exact move that stopped an earlier cut and still lose many
-other moves. It does not inherit the previous module's coverage. Keep
-the original download until you have tested the new one.
+inputs, but still holds each available axis direction for up to 300
+frames from the start. For selections longer than 180 frames it also
+tests sustained changes of direction. For discovered Unity movement games,
+both modes try reversing after each single-axis input in the first second.
+Full builds also try a one-frame pause between directions.
+
+A rebuild can play the exact move that stopped an earlier cut and still
+lose many other moves. It does not inherit the previous module's coverage.
+Keep the original download until you have tested the new one.
 
 **Save inputs** downloads a small JSON file containing the buttons and
 mouse deltas from frame zero through the out point, the selection and a

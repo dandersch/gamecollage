@@ -123,6 +123,17 @@ class CodeSliceTest(unittest.TestCase):
             ''', timeout=10)
             self.assertEqual(result.split(), ['131073', '131090', '131094'])
 
+    def test_steering_practice_keeps_the_recorded_run_up_to_a_turn(self):
+        from window import branches
+        demo = [1]*17 + [20] + [0]*150
+        for quick in (True, False):
+            _, probes = branches('unity-test', demo, quick)
+            self.assertIn([2]*len(demo), probes)
+            self.assertIn(demo[:17] + [2]*151, probes)
+            self.assertIn(demo[:18] + [8]*150, probes)
+            if not quick:
+                self.assertIn(demo[:17] + [0] + [2]*150, probes)
+
     def test_branch_practice_explores_other_histories_within_budget(self):
         from survey import branch_routes
         # Every comparison favors the first route. The last route is too
