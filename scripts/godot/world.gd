@@ -1,12 +1,13 @@
 extends SceneTree
 
-# A scene-tree boundary for 3D packs with a single moving physics body.
+# A scene-tree boundary for 3D packs with one identifiable player body.
 # No node paths, script properties, asset names or action names are inputs.
 const Ogg = preload("audio.gd")
 const KEYS = [[KEY_D, KEY_RIGHT], [KEY_A, KEY_LEFT], [KEY_W, KEY_UP], [KEY_S, KEY_DOWN], [KEY_SPACE], [KEY_SHIFT]]
 const HIDDEN = Transform3D(Basis(Vector3.ZERO, Vector3.ZERO, Vector3.ZERO), Vector3.ZERO)
 var stream
 var tick := 0
+var sent_input := false
 var stage = {"mesh": [], "world": [], "textures": [], "actions": []}
 var geometries = {}
 var textures = {}
@@ -39,7 +40,11 @@ func _initialize():
 	change_scene_to_file(ProjectSettings.get_setting("application/run/main_scene"))
 
 func _physics_process(_dt):
-	tick += 1
+	# One input per 60 Hz frame. Held actions survive a second physics
+	# step, but sending the mouse delta twice would double the turn.
+	if sent_input:
+		return false
+	sent_input = true
 	var keys = OS.get_environment("CUT_KEYS").hex_to_int()
 	for i in KEYS.size():
 		for action in stage.actions[i]:
@@ -107,6 +112,36 @@ func draw(mesh, transform: Transform3D, node = null):
 	if node:
 		instances.append(node)
 
+func reserve_props(capacity):
+	# The mesh view and audio offset are fixed at the cut. Reserve hidden
+	# transforms for copies of loose props, sharing their original artwork.
+	var props = {}
+	for part in stage.world:
+		if not part.has("slot"):
+			continue
+		var node = instances[part.slot]
+		if node.get_parent() is RigidBody3D and node.get_parent() != body and node.mesh.get_surface_count() == 1:
+			props.get_or_add([node.mesh, node.get_active_material(0)], []).append(part)
+	if not props:
+		return
+	var groups = props.values()
+	for i in mini(capacity - instances.size(), 16):
+		var group = groups[i % groups.size()]
+		var copy = group[0].duplicate()
+		copy.slot = instances.size()
+		group.append(copy)
+		stage.world.append(copy)
+		instances.append(null)
+	node_added.connect(func(node):
+		if not (node is MeshInstance3D and node.get_parent() is RigidBody3D and node.mesh):
+			return
+		if node.mesh.get_surface_count() != 1 or node in instances:
+			return
+		for part in props.get([node.mesh, node.get_active_material(0)], []):
+			if not is_instance_valid(instances[part.slot]):
+				instances[part.slot] = node
+				break)
+
 func capture():
 	var gpu = OS.has_environment("CUT_GPU")
 	stage.title = ProjectSettings.get_setting("application/config/name")
@@ -114,20 +149,17 @@ func capture():
 	stage.background = RenderingServer.get_default_clear_color().to_html(false)
 	stage.ambient = "aaaaaa"
 	stage.light = [0, 1, 0]
-	var camera = null if discover else root.get_camera_3d()
-	if Engine.physics_ticks_per_second != 60 or (not discover and (not camera or camera.projection != Camera3D.PROJECTION_PERSPECTIVE)):
-		push_error("Expected 60 Hz physics and a perspective camera at the cut")
+	var camera = root.get_camera_3d()
+	if Engine.physics_ticks_per_second not in [60, 120] or (not discover and (not camera or camera.projection != Camera3D.PROJECTION_PERSPECTIVE)):
+		push_error("Expected 60 or 120 Hz physics and a perspective camera at the cut")
 		quit(1)
 		return false
+	var bodies = []
 	for node in root.find_children("*", "", true, false):
 		if node is StaticBody3D:
 			floor_y = minf(floor_y, node.global_position.y)
 		if node is CharacterBody3D or node is RigidBody3D:
-			if body:
-				push_error("Ambiguous player body")
-				quit(1)
-				return false
-			body = node
+			bodies.append(node)
 		if node is Label and node.text.is_valid_int():
 			counter = node
 		if node is AudioStreamPlayer or node is AudioStreamPlayer3D:
@@ -158,14 +190,25 @@ func capture():
 				elif sky is ProceduralSkyMaterial:
 					stage.background = sky.sky_horizon_color.to_html(false)
 					stage.zenith = sky.sky_top_color.to_html(false)
-	if not body or (not discover and not (instances if gpu else stage.world)) or 21 + instances.size()*12 + audio.size()*3 > 1023:
-		push_error("Expected one moving body and a visible scene fitting the observation page")
+	# Lifts and loose props can use the same physics classes as the player.
+	if bodies.size() > 1 and camera:
+		bodies = bodies.filter(func(node): return node.is_ancestor_of(camera))
+	if bodies.size() != 1:
+		push_error("Expected one player body or a camera attached to exactly one of the bodies")
 		quit(1)
 		return false
+	body = bodies[0]
+	var capacity = floori((1023 - 21 - audio.size()*3) / 12.0)
+	if (not discover and not (instances if gpu else stage.world)) or instances.size() > capacity:
+		push_error("Expected a visible scene fitting the observation page")
+		quit(1)
+		return false
+	if not gpu:
+		reserve_props(capacity)
 	stage.firstPerson = not discover and body.is_ancestor_of(camera) and body.global_position.distance_to(camera.global_position) < 2
-	# Begin first-person play with the pointer inside the game. A visible
-	# system cursor would query the X server for its position every frame.
-	if stage.firstPerson:
+	# Even keyboard-only games poll the X server for a visible cursor.
+	# The recorder supplies all pointer motion through the input tape.
+	if DisplayServer.get_name() == "X11":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	# End a fall below the playfield before Godot unloads the scene.
 	floor_y = minf(floor_y, body.global_position.y) - 4
@@ -183,6 +226,8 @@ func capture():
 	return true
 
 func _process(_dt):
+	sent_input = false
+	tick += 1
 	if tick < 35:
 		return false
 	if tick == 35 and not capture():
@@ -206,5 +251,8 @@ func _process(_dt):
 		stage.frame = data.to_byte_array().to_float32_array()
 		var meta = FileAccess.open(OS.get_environment("HOME").path_join("stage.json"), FileAccess.WRITE)
 		meta.store_string(JSON.stringify(stage))
+		# Keep startup diagnostics, but the captured loop has no terminal.
+		# Even a camera warning would make the Unix logger call isatty().
+		Engine.print_error_messages = false
 		OS.set_environment("CUT_ARM", "1")
 	return false

@@ -18,6 +18,7 @@ Unity Minigames v1.0.0 · https://github.com/PresidenteOG/unity-minigames
 Copyright (c) 2026 Daniel Adanegbe
 
 Godot Engine and Squash the Creeps (gameplay) · https://godotengine.org/license/
+RigidBody Character 3D · https://github.com/godotengine/godot-demo-projects/tree/master/3d/rigidbody_character
 Copyright (c) 2014-present Godot Engine contributors
 Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 

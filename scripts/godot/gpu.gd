@@ -4,7 +4,7 @@ extends SceneTree
 # transforms, or place the objects at a previously observed pose.
 var pose: PackedVector3Array
 var tape
-var physics := 0
+var sent_input := false
 var tick := 0
 
 func _initialize():
@@ -20,8 +20,11 @@ func _initialize():
 	change_scene_to_file(ProjectSettings.get_setting("application/run/main_scene"))
 
 func _physics_process(_dt):
-	physics += 1
-	var index = physics - 36
+	# Match world.gd even when the game steps physics twice per frame.
+	if sent_input:
+		return false
+	sent_input = true
+	var index = tick - 35
 	if tape and index >= 0 and index < tape.keys.size():
 		OS.set_environment("CUT_GRAPHICS_TICK", str(index+1))
 		var keys = int(tape.keys[index])
@@ -63,6 +66,7 @@ func batch_grid(grid):
 		node.global_transform = grid.global_transform
 
 func _process(_dt):
+	sent_input = false
 	tick += 1
 	if tick != (30 if tape else 35):
 		return false
